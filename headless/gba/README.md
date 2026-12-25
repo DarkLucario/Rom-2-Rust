@@ -17,6 +17,7 @@ It is the "original" side of the last step of Rom-2-Rust: the same button presse
 | `--bios FILE` | A real BIOS instead of mGBA's replacement. The start-up logo is skipped either way |
 | `--no-sound` | No `sound.wav` |
 | `--hear 1234AB` | Only these sound channels: 1 and 2 tones, 3 wave, 4 noise, A and B samples. For comparing a port's sound channel by channel |
+| `--always AT:MASK=VALUE` | Before every frame, set these bits of a byte in the game's memory, all in hexadecimal. `03005044+14:7=3` means: 14 after the place that the pointer at 03005044 holds. For settings that save time, such as a game's own instant text speed. Up to 8 times |
 | `--watch` | Also write `watch.tsv`: what the game did with each part of the ROM. The game itself runs exactly as without it |
 | `--try FILE` | After the last frame, call functions of the game, each from the same moment. Lines of `FUNCTION R0 R1 R2 R3 STEPS`, all hexadecimal, an odd address for Thumb code |
 

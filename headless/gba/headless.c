@@ -24,6 +24,8 @@ static const char USAGE[] =
 	"  --bios FILE       use this BIOS instead of mGBA's own replacement\n"
 	"  --no-sound        do not write sound.wav\n"
 	"  --hear 1234AB     only these sound channels: 1 and 2 tones, 3 wave, 4 noise, A and B samples\n"
+	"  --always AT:MASK=VALUE   before every frame, set these bits of a byte, all in hexadecimal: 0200A014:7=3. With 03005044+14:7=3\n"
+	"                    the byte is 14 after the place that the pointer at 03005044 holds. For settings such as the text speed. Up to 8 times\n"
 	"  --watch           write watch.tsv: what the game did with each part of the ROM\n"
 	"  --try FILE        after the last frame, call functions of the game: lines of FUNCTION R0 R1 R2 R3 STEPS in hexadecimal\n"
 	"Exit code: 0 done, 1 wrong arguments or files, 3 the game crashed\n";
@@ -122,6 +124,48 @@ static void checkpoint(struct mCore* core, const uint16_t* pixels, bool ram) {
 	}
 }
 
+/* ---- Values that stay ---- */
+
+static struct Always { uint32_t at, offset; bool pointer; uint8_t mask, value; } always[8];
+static size_t alwaysCount;
+
+static void readAlways(const wchar_t* text) {
+	struct Always a = { 0 };
+	wchar_t* end;
+	unsigned long mask, value = 0;
+	a.at = wcstoul(text, &end, 16);
+	bool good = end != text;
+	if (*end == L'+') {
+		a.pointer = true;
+		a.offset = wcstoul(end + 1, &end, 16);
+	}
+	good = good && *end == L':';
+	mask = good ? wcstoul(end + 1, &end, 16) : 0;
+	good = good && *end == L'=';
+	if (good) {
+		const wchar_t* start = end + 1;
+		value = wcstoul(start, &end, 16);
+		good = end != start && !*end;
+	}
+	if (!good || !mask || mask > 0xFF || (value & ~mask) || alwaysCount == 8) {
+		fail("--always needs AT:MASK=VALUE or POINTER+OFFSET:MASK=VALUE, up to 8 times", text);
+	}
+	a.mask = (uint8_t) mask;
+	a.value = (uint8_t) value;
+	always[alwaysCount++] = a;
+}
+
+static void setAlways(struct mCore* core) {
+	for (size_t i = 0; i < alwaysCount; ++i) {
+		const struct Always* a = &always[i];
+		uint32_t at = a->pointer ? core->rawRead32(core, a->at, -1) + a->offset : a->at;
+		if (at >> 24 != 2 && at >> 24 != 3) {
+			continue; /* the game has not set its pointer yet */
+		}
+		core->rawWrite8(core, at, -1, (uint8_t) ((core->rawRead8(core, at, -1) & ~a->mask) | a->value));
+	}
+}
+
 int wmain(int argc, wchar_t** argv) {
 	program = "gba-headless";
 	bool watch = false; /* only this console has it, so it is taken out before the common options are read */
@@ -136,6 +180,8 @@ int wmain(int argc, wchar_t** argv) {
 			tries = argv[++i];
 		} else if (!wcscmp(argv[i], L"--hear") && i + 1 < argc) {
 			hear = argv[++i];
+		} else if (!wcscmp(argv[i], L"--always") && i + 1 < argc) {
+			readAlways(argv[++i]);
 		} else {
 			argv[kept++] = argv[i];
 		}
@@ -203,6 +249,7 @@ int wmain(int argc, wchar_t** argv) {
 	for (frame = 1; frame <= o.frames && !crashed; ++frame) {
 		uint32_t keys = pressAt(&script, frame).keys;
 		core->setKeys(core, keys);
+		setAlways(core);
 		core->runFrame(core);
 		soundBytes += drainSound(core, wav);
 		if (watch) {

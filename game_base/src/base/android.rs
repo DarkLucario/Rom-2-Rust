@@ -72,7 +72,7 @@ pub fn run<G: Game>(app: AndroidApp) {
             report.between += m.halfway as u32;
             report.longest = report.longest.max(start.elapsed());
             report.frames += 1;
-            if let Some(s) = &mut speaker { s.sound.push(&m.sound) }
+            if let Some(s) = &mut speaker { s.sound.speed = clock.speed(); s.sound.push(&m.sound) }
         }
         if !gl.as_mut().is_some_and(|w| w.draw(m.picture(clock.part()), m.place, &m.touch)) { gl = open_window(&app, &mut m) }
         report.drawn += 1;

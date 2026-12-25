@@ -83,6 +83,14 @@ def hook(text: str) -> str:
     return WAITS.sub(wait, text)
 
 
+SONG = re.compile(r"^( *)(let (?:mut )?song: \*const Song = songTable\.wrapping_add\((\w+) as usize\);)$", re.M)
+
+
+def songs(text: str) -> str:
+    """Nintendo's functions that start and stop a song take any number. One behind the end of the table does nothing on the console: `no_song` in m4a.rs."""
+    return SONG.sub(lambda m: f"{m[1]}if crate::music::no_song({m[3]}) {{ return; }}\n{m[0]}", re.sub(r"^ *if crate::music::no_song\(\w+\) \{ return; \}\n", "", text, flags=re.M))
+
+
 def _start(src: Path) -> str | None:
     for name in ("AgbMain", "agbmain", "main"):
         for f in sorted(src.glob("port_*.rs")):
@@ -102,7 +110,7 @@ def music(src: Path, calls: str) -> tuple[str, str | None]:
         return calls, None
     text = (BASE / "m4a.rs").read_text("utf-8").replace("port_src_m4a_c_001a", pitch)
     at.write_text(text, "utf-8", newline="\n")
-    return lead(calls, missing & set(OWN.findall(text)), src, "music")[0], "Written: src/music.rs, Nintendo's music player with its mixer. Listen to a song and compare it with the original: gba-headless --hear"
+    return lead(calls, missing & set(OWN.findall(text)), src, "music")[0], "Written: src/music.rs, Nintendo's music player with its mixer. Set music::SONGS where the game's table of songs is made. Listen to a song and compare it with the original: gba-headless --hear"
 
 
 def install(project: Path) -> str:
@@ -147,10 +155,10 @@ def install(project: Path) -> str:
         said.append(told)
     _write(calls, text, new)
     said.append(f"{len(led)} functions of the console are led to src/gba/.")
-    changed = 0
+    changed, player = 0, (src / "music.rs").is_file() and "pub fn no_song(" in (src / "music.rs").read_text("utf-8")
     for f in src.glob("port_*.rs"):
         text = f.read_text("utf-8")
-        changed += _write(f, text, hook(text))
+        changed += _write(f, text, songs(hook(text)) if player else hook(text))
     said.append(f"{changed} ports changed: copies are done when they start, and time passes in loops that wait.")
     lib = src / "lib.rs"
     text = lib.read_text("utf-8")

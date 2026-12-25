@@ -37,6 +37,8 @@ impl Clock {
     }
     /// The display's refreshes per second, or 0 in the first second.
     pub fn display(&self) -> f64 { self.hz }
+    /// How fast the game runs compared with its own speed: 1, or a little more or less while it follows the display.
+    pub fn speed(&self) -> f64 { self.fps / self.game }
     /// Refreshes so fast that there is one between two frames of the game.
     pub fn smooth(&self) -> bool { self.hz > self.game * 1.6 }
     /// How much of the time until the next frame has passed, 0 to 1.
@@ -67,6 +69,7 @@ mod tests {
                 if i > 400 { runs.push((n, c.part() < 0.45)); }
             }
             assert!(c.smooth());
+            assert!((c.speed() - hz / 2.0 / 59.7275).abs() < 1e-3, "{hz} Hz: {}", c.speed());
             for two in runs.windows(2) { assert_eq!((two[0].0 + two[1].0, two[0].1 != two[1].1), (1, true), "{hz} Hz"); }
         }
     }

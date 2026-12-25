@@ -126,6 +126,15 @@ class Cartridge(Case):
         self.assertLess(len(rows), 25)
         self.assertTrue((out / f"{len(rows):06}.png").is_file())
 
+    def test_values_that_stay(self):
+        """The cartridge counts its frames at 0x03000200. Its pointer is the byte that we set there ourselves."""
+        out = self.play(self.rom, 20, "", "--always", "03000300:FF=10", "--always", "03000303:FF=3", "--always", "03000300+5:7=3", "--at", "20", "--ram")
+        memory = (out / "000020.iwram.bin").read_bytes()
+        self.assertEqual((memory[0x300], memory[0x15] & 7), (0x10, 3))
+        for wrong in ("0300:7", "xx:7=3", "03000300:7=9", "03000300:0=0"):
+            with self.subTest(wrong):
+                self.play(self.rom, 1, "", "--always", wrong, code=1)
+
     def test_wrong_input_is_refused(self):
         for script in ("5 X\n", "5\n", "0 A\n", "9 A\n5 B\n", "5 A B\n", "5 A+\n"):
             with self.subTest(script):

@@ -52,19 +52,24 @@ impl Queue {
     }
 }
 
-pub struct Sound { queue: Arc<Queue>, step: f64, at: f64, past: [[i16; 2]; 4] }
+pub struct Sound {
+    queue: Arc<Queue>, step: f64, at: f64, past: [[i16; 2]; 4],
+    /// How fast the game runs compared with its own speed: [`super::clock::Clock::speed`]. A game that follows the display makes
+    /// up to 1.5 percent less or more sound than the device plays, which is more than the stretching below makes up for.
+    pub speed: f64,
+}
 
 impl Sound {
     /// `latency` in seconds is how much sound to keep ready. 0.05 is a good start.
     pub fn new(game_rate: u32, device_rate: u32, latency: f64) -> Self {
-        Self { queue: Queue::new((device_rate as f64 * latency) as usize), step: game_rate as f64 / device_rate as f64, at: 0.0, past: [[0; 2]; 4] }
+        Self { queue: Queue::new((device_rate as f64 * latency) as usize), step: game_rate as f64 / device_rate as f64, at: 0.0, past: [[0; 2]; 4], speed: 1.0 }
     }
     pub fn queue(&self) -> Arc<Queue> { self.queue.clone() }
     /// Add what the game made this frame: left, right, left, right.
     pub fn push(&mut self, samples: &[i16]) {
         let target = self.queue.target as f64;
         let off = ((self.queue.len() as f64 - target) / target).clamp(-1.0, 1.0);
-        let step = self.step * (1.0 + off * 0.005);
+        let step = self.step * self.speed * (1.0 + off * 0.005);
         for s in samples.chunks_exact(2) {
             self.past = [self.past[1], self.past[2], self.past[3], [s[0], s[1]]];
             while self.at < 1.0 {
@@ -88,9 +93,12 @@ fn curve(p: [f64; 4], t: f64) -> i16 {
 mod tests {
     use super::*;
     /// One minute of a device that runs `drift` faster than it says, reading 192 frames at a time.
-    fn minute(drift: f64, stall_at: Option<usize>) -> (u32, Vec<i16>) {
-        let (fps, rate) = (59.7275, 32768.0);
+    fn minute(drift: f64, stall_at: Option<usize>) -> (u32, Vec<i16>) { minute_at(1.0, drift, stall_at) }
+    /// The same with a game that runs at `speed` to follow the display.
+    fn minute_at(speed: f64, drift: f64, stall_at: Option<usize>) -> (u32, Vec<i16>) {
+        let (fps, rate) = (59.7275 * speed, 32768.0 * speed);
         let mut s = Sound::new(32768, 48000, 0.05);
+        s.speed = speed;
         let q = s.queue();
         let (mut made, mut read, mut heard) = (0.0f64, 0.0f64, vec![]);
         let mut phase = 0u64;
@@ -115,6 +123,16 @@ mod tests {
             assert_eq!(gaps, 0, "{drift}");
             assert!(biggest_jump(&heard) < 600, "click at {drift}"); // a 440 Hz tone at this volume moves 461 at most
             assert!(heard.chunks_exact(2).all(|f| (f[0] as i32 + f[1] as i32).abs() <= 2), "left and right mixed up");
+        }
+    }
+    /// A game of 59.73 frames runs at 59.0 on a display of 118 Hz: 1.2 percent less sound than the device plays.
+    #[test] fn a_game_that_follows_the_display_has_no_gaps() {
+        for speed in [59.0 / 59.7275, 60.0 / 59.7275, 0.985, 1.015] {
+            for drift in [0.997, 1.0, 1.003] {
+                let (gaps, heard) = minute_at(speed, drift, None);
+                assert_eq!(gaps, 0, "speed {speed}, drift {drift}");
+                assert!(biggest_jump(&heard) < 600, "click at speed {speed}, drift {drift}");
+            }
         }
     }
     #[test] fn a_stall_fades_out_and_comes_back() {

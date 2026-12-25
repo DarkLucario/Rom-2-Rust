@@ -7,6 +7,7 @@ Random play (`rom2rust swarm`) only meets the events that chance leads to. Here 
   events SEED ROUND FROM TO [FRAMES]   play those events one after the other, each from the same beginning. Round 0 leaves the story as it is.
                                  In later rounds what scripts ask about is chosen by chance; every third round (3, 6, ...) may do what no player could.
                                  It gives up an event after FRAMES frames (9,000 or so, long enough for most)
+Let both play with the game's fastest texts and without its battle animations, if it has such settings: most of the time is waiting.
 It prints `event NUMBER NAME` before each, `ran NAME ...`, `stuck NUMBER` before it gives up, `end` at the end, and crashes as in `swarm.py`.
 """
 import collections

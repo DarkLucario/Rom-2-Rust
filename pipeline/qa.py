@@ -10,6 +10,8 @@ The project's `qa.json` says what belongs to this game. Everything in it is opti
   rom, frames, buttons, clock   what the emulator plays, how long, with which button file, and the time of its clock
   bios                          the BIOS file. A PlayStation 2 game needs one
   lag, late                     so many pictures the original is behind, and "FRAME:MORE,..." where the console needed more time for its work (for the port's program)
+  always                        for the emulator: a list for its --always, for example ["03005044+14:7=3"], the game's own instant text speed
+  settings                      for the port's program: the same as environment variables, for example {"TEXT": "3"}. With both, a longer run gets much further
   same                          so many pictures were the same at best. Fewer is a step back. A better result is written down here
   games, game_frames, rounds    how much to play
   known                         crashes, and events that never end, with an explanation: [{"place": "file.rs", "why": "..."}]. They are listed, and do not count. `place` is part of a line of the path or of the event
@@ -45,8 +47,8 @@ def pictures(project: Path, exe: Path, wants: dict) -> tuple[bool | None, str]:
         return None, "Not done: this project has no `examples/play.rs` that writes its pictures."
     clock, keys = str(wants.get("clock", 1766650000)), [str(project / wants["buttons"])] if wants.get("buttons") else []
     with tempfile.TemporaryDirectory(prefix="rom2rust-qa-") as t:
-        a = leash.output([str(emulator), str(rom), "--frames", str(frames + lag), "--clock", clock, "--out", t + "/original", *(["--bios", str(project / wants["bios"])] if wants.get("bios") else []), *(["--input", *keys] if keys else [])], project, 600)
-        b = leash.run([str(exe), t + "/port", str(frames), clock, *keys], cwd=project, env={**os.environ, "LATE": wants["late"]} if wants.get("late") else None, timeout=600,
+        a = leash.output([str(emulator), str(rom), "--frames", str(frames + lag), "--clock", clock, "--out", t + "/original", *(["--bios", str(project / wants["bios"])] if wants.get("bios") else []), *(["--input", *keys] if keys else []), *(x for a in wants.get("always", []) for x in ("--always", a))], project, 600)
+        b = leash.run([str(exe), t + "/port", str(frames), clock, *keys], cwd=project, env={**os.environ, **wants.get("settings", {}), **({"LATE": wants["late"]} if wants.get("late") else {})}, timeout=600,
                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf8", errors="replace")
         try:
             one, two = _pictures(Path(t) / "original"), _pictures(Path(t) / "port")

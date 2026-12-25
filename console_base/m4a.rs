@@ -22,6 +22,11 @@ pub unsafe extern "C-unwind" fn umul3232H32(a: u32, b: u32) -> u32 { (a as u64 *
 pub unsafe extern "C-unwind" fn MPlayJumpTableCopy(to: *mut usize) { core::ptr::copy(crate::c_data::find("gMPlayJumpTableTemplate").unwrap() as *const usize, to, 36); }
 pub unsafe extern "C-unwind" fn SoundMainBTM(at: *mut c_void) { core::ptr::write_bytes(at as *mut u8, 0, 64); }
 
+/// How many songs and sounds the game's table has. Whoever builds the table says it here; until then every number counts as good.
+pub static SONGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
+/// A number behind the end of the table. A GBA finds no music player in what lies there and does nothing. Some games do this: in Emerald two attacks.
+pub fn no_song(n: u16) -> bool { n as usize >= SONGS.load(std::sync::atomic::Ordering::Relaxed) }
+
 pub unsafe extern "C-unwind" fn m4aSoundVSync() {
     if (*sound::<u32>(SoundInfo::ident)).wrapping_sub(ID) > 1 { return; }
     let left = sound::<u8>(SoundInfo::pcmDmaCounter);

@@ -193,6 +193,13 @@ class Console(unittest.TestCase):
             if at < 50000 or at == 180000:
                 self.assertAlmostEqual(high(ours, at), high(theirs, at + 549), delta=2, msg=f"pitch at {at}")
 
+    def test_a_song_number_that_does_not_exist_does_nothing(self):
+        port = "pub fn start(n: u16) {\n    let mut song: *const Song = songTable.wrapping_add(n as usize);\n    MPlayStart((*song).header);\n}\n"
+        once = console.songs(port)
+        self.assertIn("    if crate::music::no_song(n) { return; }\n    let mut song", once)
+        self.assertEqual(console.songs(once), once)
+        self.assertEqual(console.songs("let song = other;\n"), "let song = other;\n")
+
     def test_the_music_player_is_written_when_the_game_has_the_rest_of_it(self):
         src = Path(self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True)))
         item = lambda name, body: f'// ITEM {name}\npub unsafe extern "C-unwind" fn {name}() {{\n    if let Some(at) = stand_in("{name}") {{\n        return x(at)();\n    }}\n    {body}\n}}\n// END\n'
