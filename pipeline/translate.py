@@ -523,7 +523,7 @@ def _translate(o: dict, ask) -> int:
     language = {x.lower(): x for x in LANGUAGES.values()}.get(language.lower(), language)
     print(f"Language: {language}", flush=True)
 
-    with tempfile.TemporaryDirectory(prefix="anyrust-", ignore_cleanup_errors=True) as tmp:
+    with tempfile.TemporaryDirectory(prefix="rom2rust-", ignore_cleanup_errors=True) as tmp:
         work, recorded, caller, why = Path(tmp), [], False, ""
         (work / "run").mkdir()
         if o["no-run"]:

@@ -81,7 +81,7 @@ window.show=d=>{if(d.at==stamp)return;stamp=d.at;D=d;hide();light();draw()};
 function light(){const on=B&&B.cards.length&&Date.now()-new Date(B.at)<36e5;lit=new Set(on?B.cards:D&&D.next?[D.next]:[]);$('batch').hidden=!on;
   if(on){$('batchname').textContent=`Current batch: ${fmt(B.cards.length)} card${B.cards.length==1?'':'s'}`;$('batchstep').textContent=`${B.step}, ${B.percent}%`;$('batchfill').style.width=B.percent+'%';$('batchbar').setAttribute('aria-valuenow',B.percent)}}
 window.now=b=>{const was=[...lit].join();B=b;light();if(D&&was!=[...lit].join()){hide();draw()}};
-function load(name){const s=el('script',{src:`.anyrust/${name}.js?`+Date.now()});s.onload=s.onerror=()=>s.remove();document.head.append(s)}
+function load(name){const s=el('script',{src:`.rom2rust/${name}.js?`+Date.now()});s.onload=s.onerror=()=>s.remove();document.head.append(s)}
 new ResizeObserver(e=>{const w=Math.floor(e[0].contentRect.width);if(w!=width){width=w;if(D)draw()}}).observe(document.querySelector('main'));
 width=document.querySelector('main').clientWidth;for(const [name,each] of [['now',2000],['progress',10000]]){load(name);setInterval(load,each,name)}
 </script></body></html>

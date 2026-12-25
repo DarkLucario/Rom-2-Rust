@@ -1208,7 +1208,7 @@ class Draft:
         if name == "return_address":
             return self.nothing(t)
         if name in ("__va_start", "va_start"):  # see _any_number in compare.py
-            return E(f"*{self.value(given[0]).at(UNARY)} = anyrust_more as _", VOID)
+            return E(f"*{self.value(given[0]).at(UNARY)} = rom2rust_more as _", VOID)
         if name == "frame_address":  # a place in this function's part of the stack
             here = self.fresh("here")
             self.tops.append(f"let mut {here}: u64 = 0;")
@@ -1829,7 +1829,7 @@ def drafts(plan: dict) -> tuple[dict[str, str], dict[str, str]]:
             why[name] = str(e)
         except (KeyError, IndexError, ValueError, StopIteration, TypeError, AttributeError) as e:
             why[name] = f"{type(e).__name__}: {e}"
-            if os.environ.get("ANYRUST_DRAFTS"):
+            if os.environ.get("ROM2RUST_DRAFTS"):
                 traceback.print_exc()
     return out, why
 

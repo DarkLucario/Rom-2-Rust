@@ -43,6 +43,6 @@ if ($Install) {
     $adb = "$sdk\platform-tools\adb.exe"
     $package = ([xml](Get-Content android\AndroidManifest.xml)).manifest.package
     Run { & $adb install -r "out\$name.apk" }
-    Run { & $adb shell am start -n "$package/anyrust.game.GameActivity" }
+    Run { & $adb shell am start -n "$package/rom2rust.game.GameActivity" }
     Write-Host "Follow its messages with:  adb logcat -s game"
 }

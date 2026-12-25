@@ -60,7 +60,7 @@ fn main() {
 fn play(seed: u32, frames: u32) {
     let mut x = seed.wrapping_mul(2654435761) | 1;
     let mut dice = move |n: u32| { x ^= x << 13; x ^= x >> 17; x ^= x << 5; x % n };
-    let folder = std::env::temp_dir().join(format!("anyrust-swarm-{}-{seed}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("rom2rust-swarm-{}-{seed}", std::process::id()));
     let new = |display| { let mut m = Machine::<MyGame>::new(Saves::new(folder.clone())); m.resize(display); m };
     let displays = [[1920.0, 1080.0], [1440.0, 1080.0], [2400.0, 1080.0], [1080.0, 1920.0]];
     let mut display = displays[dice(4) as usize];

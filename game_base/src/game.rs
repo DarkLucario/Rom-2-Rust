@@ -90,7 +90,7 @@ mod tests {
     use super::*;
     use crate::base::{touch::Kind, Machine};
     fn machine(name: &str, fresh: bool) -> Machine<MyGame> {
-        let p = std::env::temp_dir().join(format!("anyrust-demo-{name}-{}", std::process::id()));
+        let p = std::env::temp_dir().join(format!("rom2rust-demo-{name}-{}", std::process::id()));
         if fresh { let _ = std::fs::remove_dir_all(&p); }
         let mut m = Machine::new(Saves::new(p));
         m.resize([1920.0, 1080.0]);

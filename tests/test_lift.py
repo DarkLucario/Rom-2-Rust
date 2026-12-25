@@ -140,15 +140,15 @@ class WholeRun(unittest.TestCase):
             (t / "port/src").mkdir(parents=True)
             (t / "port/src/lib.rs").touch()
             (t / "port/Cargo.toml").write_text('[package]\nname = "port"\nversion = "0.1.0"\nedition = "2021"\n[profile.test]\noverflow-checks = false\ndebug-assertions = false\n', "utf-8")
-            def anyrust(*a):
+            def rom2rust(*a):
                 done = subprocess.run([sys.executable, str(ROOT / "rom2rust.py"), *map(str, a)], capture_output=True, text=True, encoding="utf8", timeout=280)
                 self.assertFalse(done.returncode, done.stdout[-2000:] + done.stderr[-2000:])
                 return done.stdout
-            anyrust("split", t / "cart.gba", t / "work")
-            said = anyrust("run", t / "work", t / "port", "--models", "none")
+            rom2rust("split", t / "cart.gba", t / "work")
+            said = rom2rust("run", t / "work", t / "port", "--models", "none")
             ports = "".join(f.read_text("utf-8") for f in (t / "port/src").glob("port_*.rs"))
-            state = json.loads((t / "work/.anyrust/status.json").read_text("utf-8"))
-            data = json.loads((t / "work/.anyrust/cards.json").read_text("utf-8"))
+            state = json.loads((t / "work/.rom2rust/status.json").read_text("utf-8"))
+            data = json.loads((t / "work/.rom2rust/cards.json").read_text("utf-8"))
             done = {n for c in data["cards"] if state.get(c["id"], {}).get("state") == "done" for n in c["defines"]}
             for name in ("mixed", "pick", "many", "wide", "fill", "through", "text", "deep", "blocks", "forever"):
                 self.assertIn(f"FUN_{names[name]:08x}", done, said[-3000:])

@@ -3,7 +3,7 @@
 Record  Twenty times a second, each process of the pipeline notes in which of its functions it is, and which programs it started are at work.
         It also adds up what they read and write. A process of the pipeline that another one starts notes its own part (`nested`).
 Add up  The first process shares each moment between all that is at work then, so that the widths add up to the real time. What only waits
-        for something else that is at work gets nothing. Every ten seconds the sums go to `.anyrust/flame/` in the project's work folder.
+        for something else that is at work gets nothing. Every ten seconds the sums go to `.rom2rust/flame/` in the project's work folder.
 Show    `flame_draw.js` draws them. It is put into PROGRESS.html by cards.py.
 
 Not counted as read or written: files that a program maps into its memory, which the Rust compiler and the linker do with some of theirs.
@@ -28,8 +28,8 @@ ALIVE = 2 * RATE  # a process that says nothing for this long has ended
 STALL = 30 * RATE  # but when it goes on within this time, it was only busy. After more, the PC was asleep
 KEEP = 20000  # different places in the sums
 HERE = Path(__file__).resolve().parent
-VAR = "ANYRUST_FLAME"
-TESTS = ("original_", "anyrust_together")  # what cards.py and batch.py call the programs that compare
+VAR = "ROM2RUST_FLAME"
+TESTS = ("original_", "rom2rust_together")  # what cards.py and batch.py call the programs that compare
 WAIT, OTHERS = "waiting", "smaller ones"
 
 if os.name == "nt":
@@ -517,7 +517,7 @@ def _kind(name: str, above: str) -> str:
         return "w" if name != OTHERS else above
     if BUILD.match(name) or name.startswith("rustc") or above == "b" and not name.startswith("run "):
         return "b"
-    return "p" if ": " in name or name.startswith(("rom2rust", "anyrust", "Python ", "in the background", "starting programs")) else "r"
+    return "p" if ": " in name or name.startswith(("rom2rust", "Python ", "in the background", "starting programs")) else "r"
 
 
 def tree(sums: dict[tuple, float | list], kind) -> list:
@@ -588,7 +588,7 @@ def _project(args: list[str], output: Path) -> tuple[Path, list[Path]]:
         if len(x) < 2 or not p.is_dir():
             continue
         p = p.resolve()
-        beside = [p] if (p / ".anyrust").is_dir() else [y.parent.parent for y in p.parent.glob("*/.anyrust/cards.json")] if (p / "Cargo.toml").is_file() else []
+        beside = [p] if (p / ".rom2rust").is_dir() else [y.parent.parent for y in p.parent.glob("*/.rom2rust/cards.json")] if (p / "Cargo.toml").is_file() else []
         if beside or (p / "Cargo.toml").is_file():
             places.append(p)
         if len(beside) == 1 and not work:
@@ -596,9 +596,9 @@ def _project(args: list[str], output: Path) -> tuple[Path, list[Path]]:
     if not work:
         return output / "flame", places
     places.append(work)
-    if source := _json(work / ".anyrust/cards.json", {}).get("root"):
+    if source := _json(work / ".rom2rust/cards.json", {}).get("root"):
         places.append(Path(source))
-    return work / ".anyrust/flame", places
+    return work / ".rom2rust/flame", places
 
 
 def _look_at_disk(store: Path, places: list[Path]) -> None:
@@ -697,7 +697,7 @@ def flame(folder: Path, more: list[str], output: Path) -> str:
     folder = folder.resolve(strict=True)
     store, _ = _project([str(folder)], output)
     where = output / "Start.html"
-    if store.parent.name == ".anyrust":
+    if store.parent.name == ".rom2rust":
         from pipeline import cards
         where = cards.draw_map(store.parent.parent)
     if (folder / "Cargo.toml").is_file():
@@ -723,6 +723,6 @@ def flame(folder: Path, more: list[str], output: Path) -> str:
             print(f"Built in {time.monotonic() - began:.0f} s. The files of this build take {size / 2**30:.2f} GB and are removed again.")
         finally:
             shutil.rmtree(fresh, ignore_errors=True)
-    elif not (folder / ".anyrust").is_dir():
+    elif not (folder / ".rom2rust").is_dir():
         raise ValueError(f"{folder} is neither a Rust project nor a work folder.")
-    return f"The flame graphs are in {where}" + ("" if store.parent.name == ".anyrust" else ", made by: rom2rust home")
+    return f"The flame graphs are in {where}" + ("" if store.parent.name == ".rom2rust" else ", made by: rom2rust home")

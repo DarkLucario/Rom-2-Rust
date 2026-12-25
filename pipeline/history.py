@@ -12,7 +12,7 @@ from pathlib import Path
 
 from pipeline import leash
 
-MARK = "anyrust.snapshots"
+MARK = "rom2rust.snapshots"
 IGNORE = """# written by `rom2rust history`: what can be made again
 target/
 /source/build/
@@ -29,7 +29,7 @@ __pycache__/
 *.lib
 *.exp
 *.old[0-9]*
-.anyrust/lock
+.rom2rust/lock
 HANDOFF*.md
 """
 
@@ -37,7 +37,7 @@ HANDOFF*.md
 def _git(folder: Path, *args: str, check: bool = True, text: str | None = None, env: dict | None = None) -> str:
     # The bytes stay as they are, no hooks run, and no window or editor can open.
     cmd = ["git", "-c", "core.autocrlf=false", "-c", "core.safecrlf=false", "-c", "core.longpaths=true", "-c", "core.hooksPath=" + os.devnull, "-c", "commit.gpgsign=false",
-           "-c", "user.name=rom2rust", "-c", "user.email=anyrust@localhost", *args]
+           "-c", "user.name=rom2rust", "-c", "user.email=rom2rust@localhost", *args]
     p = leash.run(cmd, cwd=folder, input=text, capture_output=True, encoding="utf8", errors="replace", timeout=1800, env=os.environ | {"GIT_TERMINAL_PROMPT": "0"} | (env or {}))
     if check and p.returncode:
         raise RuntimeError("Git: " + (p.stderr or p.stdout).strip()[-600:])

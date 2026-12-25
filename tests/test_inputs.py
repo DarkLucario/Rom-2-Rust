@@ -55,28 +55,28 @@ static int (*const sSome[6])(int *) = {[1] = Step_First, [4] = Step_Last}; int S
 SONG_INPUTS = """static u32 some_step(int task) { return task * 3u; }
 ANSWER(AddWord) { int n = (u32)p1 % 6; for (int i = 0; i < n; i++) p0[i] = p1 >> i & 1; *r = p0 + n; }
 ANSWER(TaskWord) {
-    *r = p1 == 1 ? anyrust_low(some_step) : 0;
+    *r = p1 == 1 ? rom2rust_low(some_step) : 0;
 }
 INPUT(Part_*) {  // for the first two
-    *a->a = 1 + anyrust_below(5);
+    *a->a = 1 + rom2rust_below(5);
 }
 INPUT(Part_Own) { *a->a = 9; }
-INPUT(Through) { gWhere = (u32)(unsigned long long)anyrust_room(4); }
+INPUT(Through) { gWhere = (u32)(unsigned long long)rom2rust_room(4); }
 INPUT(Far) { *a->a &= 3; }
-INPUT(Copy) { u8 *text = anyrust_room(4000); int n = anyrust_below(4) ? anyrust_below(9) : 3000; for (int i = 0; i < n; i++) text[i] = anyrust_below(255); text[n] = 255; a->from = text; }
+INPUT(Copy) { u8 *text = rom2rust_room(4000); int n = rom2rust_below(4) ? rom2rust_below(9) : 3000; for (int i = 0; i < n; i++) text[i] = rom2rust_below(255); text[n] = 255; a->from = text; }
 """
 INPUTS = """// a ring of up to five nodes
-static int often(void) { return anyrust_below(4) != 0; }
+static int often(void) { return rom2rust_below(4) != 0; }
 INPUT(Walk) {
-    int n = 1 + anyrust_below(5);
-    struct Node *all = anyrust_room(n * sizeof *all);
+    int n = 1 + rom2rust_below(5);
+    struct Node *all = rom2rust_room(n * sizeof *all);
     for (int i = 0; i < n; i++) {
         all[i].next = &all[(i + 1) % n];
-        all[i].size = anyrust_below(100);
+        all[i].size = rom2rust_below(100);
         all[i].magic = ((all[i].size + 1234567u) * 40503u >> 7) + 1 - often();
     }
     gFirst = all;
-    a->more = anyrust_below(1000);
+    a->more = rom2rust_below(1000);
 }
 INPUT(InAnotherCard) {
     a->missing = 1;
@@ -113,7 +113,7 @@ class Inputs(unittest.TestCase):
         cards._save(work, status)
         runner.run([str(work), str(port), "--models", "none", "--group", "blocked"], ask=None)
         data, status = cards._load(work)
-        log = (work / ".anyrust/run.log").read_text("utf-8")
+        log = (work / ".rom2rust/run.log").read_text("utf-8")
         self.assertEqual({n for c, g in data["generated"].items() if "list" in c for n in g["compared"]}, set(MISTAKES), log)
         self.assertEqual(status[cid]["state"], "done", log)
 

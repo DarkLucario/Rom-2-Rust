@@ -23,7 +23,7 @@ from pipeline import common, flame, history, leash, real, rom_calls, rom_data, s
 BASE = Path(__file__).resolve().parents[1]
 BUDGET = 5000  # tokens of original source per card
 BYTES_PER_TOKEN = 3.2
-DATA = ".anyrust"  # kept apart so a model opens START-HERE.md, not the raw data
+DATA = ".rom2rust"  # kept apart so a model opens START-HERE.md, not the raw data
 CLASS_LANGS = {".java", ".kt", ".cs", ".swift", ".php"}  # members sit one level inside a class
 BRACE_LANGS = CLASS_LANGS | {".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".go", ".js", ".ts", ".mjs", ".inc"}
 INDENT_LANGS = {".py", ".rb"}
@@ -287,7 +287,7 @@ def decompile(binary: Path, out: Path, minutes: int = 60) -> Path:
     _processors_ready(ghidra.parents[1])
     out.mkdir(parents=True, exist_ok=True)
     target, original = out / "recovered.c", binary
-    with tempfile.TemporaryDirectory(prefix="anyrust-ghidra-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="rom2rust-ghidra-") as tmp:
         if binary.suffix.lower() in (".dol", ".rel", ".rso"):  # this loader opens a window asking for a symbol map unless it finds one
             binary = Path(shutil.copy(binary, Path(tmp, binary.name)))
             binary.with_suffix(".map").touch()
@@ -437,7 +437,7 @@ def _prepared(data: dict, clang: Path) -> dict[str, str]:
             at += 1
         return {c["id"]: hashlib.sha256("\n".join(rows[n] for n in range(c["lines"][0], c["lines"][1] + 1) if n in rows).encode()).hexdigest() for c in files[file]}
 
-    with tempfile.TemporaryDirectory(prefix="anyrust-prepared-") as t, ThreadPoolExecutor(max(2, (os.cpu_count() or 4) // 3)) as pool:
+    with tempfile.TemporaryDirectory(prefix="rom2rust-prepared-") as t, ThreadPoolExecutor(max(2, (os.cpu_count() or 4) // 3)) as pool:
         for x in pool.map(lambda f: one(f, Path(t)), files):
             out |= x
         for f in files:  # a busy PC can make one too slow
@@ -826,7 +826,7 @@ def make_kit(job: dict) -> dict:
     from pipeline import compare as kit, draft
     root, dll, rules = Path(job["root"]), Path(job["dll"]), _rules(job["inputs"])
     _free(dll)
-    with tempfile.TemporaryDirectory(prefix="anyrust-compare-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="rom2rust-compare-") as tmp:
         try:
             given = (Path(job["clang"]), job["flags"], root, job["file"], job["lines"], Path(tmp), dll, job["prepare"], kit.through(root, job["file"]), job["calls"], job["inputs"])
             plan = kit.build(*given)
@@ -846,7 +846,7 @@ def make_kit(job: dict) -> dict:
                     _free(dll)
                     plan = max(kit.build(*given, wanted=stuck), plan, key=lambda p: -len(p["manual"]))
                 except Exception as e:  # it is only a second chance: whatever goes wrong here, the first result stays
-                    if os.environ.get("ANYRUST_TIMES"):
+                    if os.environ.get("ROM2RUST_TIMES"):
                         print("  the real game did not help:", str(e)[:3000])
                     kit.build(*given)
             made = {"why": "; ".join(f"{k}: {v}" for k, v in plan["manual"].items()), "entry": None}

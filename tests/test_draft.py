@@ -142,11 +142,11 @@ class Drafts(unittest.TestCase):
             raise AssertionError("a model was asked")
         runner.run([str(work), str(port), "--models", "none"], ask=nobody)
         data, status = cards._load(work)
-        log = (work / ".anyrust/run.log").read_text("utf-8")
+        log = (work / ".rom2rust/run.log").read_text("utf-8")
         compared, why = set(), {}
         for cid in data["generated"]:
             compared |= set(data["generated"][cid]["compared"])
-            why |= json.loads((work / ".anyrust/compare" / cid / "drafts.json").read_text("utf-8"))["why"]
+            why |= json.loads((work / ".rom2rust/compare" / cid / "drafts.json").read_text("utf-8"))["why"]
         self.assertEqual(why, {})
         self.assertEqual(set(NAMES) - compared, set(), log + str(data.get("why_manual")))
         self.assertEqual({v["state"] for k, v in status.items() if k in data["generated"]}, {"done"}, log)
@@ -297,7 +297,7 @@ void Back(void) { Copy((void *)(gHalf[0] | (gHalf[1] << 16))); }
         for prompt in asked:
             self.assertNotIn("The C of Twice:", prompt)
         self.assertIn("The C of Plus:", asked[0])
-        kept = (work / ".anyrust/run/game-c-001.json").read_text("utf-8")
+        kept = (work / ".rom2rust/run/game-c-001.json").read_text("utf-8")
         self.assertIn("Plus(a).wrapping_mul(2)", kept)
         self.assertIn("a.wrapping_add(*gOn.get())", kept)
 

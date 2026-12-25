@@ -140,7 +140,7 @@ class Real:
                     text = self._value(v, path, places)
                     one = "unsigned char" if raw else f"__typeof__(*{path})"
                     at = self.owner[path]
-                    out[g] += f"\n{{ static const {one} v[{n}] = {text}; void *p = anyrust_room(sizeof v); memcpy(p, v, sizeof v); *(void **)&{at} = p; }}"
+                    out[g] += f"\n{{ static const {one} v[{n}] = {text}; void *p = rom2rust_room(sizeof v); memcpy(p, v, sizeof v); *(void **)&{at} = p; }}"
                 found += [(g, *x) for x in places]
             if not found or depth == ROUNDS - 1:
                 break
@@ -186,11 +186,11 @@ class Real:
         wanted = sorted({g for used in names.values() for g in used})
         with ThreadPoolExecutor(6) as pool:
             said = list(pool.map(lambda k: Real.moment(copy.copy(self), k, wanted), range(len(self.moments))))
-        text = [f"static void anyrust_real{k}_{g}(void) {{ {body} }}" for k, all_ in enumerate(said) for g, body in all_.items()]
+        text = [f"static void rom2rust_real{k}_{g}(void) {{ {body} }}" for k, all_ in enumerate(said) for g, body in all_.items()]
         done = set()
         for f, used in names.items():
-            ways = [" ".join(f"anyrust_real{k}_{g}();" for g in used if g in all_) for k, all_ in enumerate(said)]
+            ways = [" ".join(f"rom2rust_real{k}_{g}();" for g in used if g in all_) for k, all_ in enumerate(said)]
             if any(ways):
                 done.add(f)
-                text.append(f"static void anyrust_real_{f}(void) {{ switch (anyrust_below({len(ways) + 1})) {{ " + " ".join(f"case {k}: {way} break;" for k, way in enumerate(ways)) + " } }")
+                text.append(f"static void rom2rust_real_{f}(void) {{ switch (rom2rust_below({len(ways) + 1})) {{ " + " ".join(f"case {k}: {way} break;" for k, way in enumerate(ways)) + " } }")
         return "\n".join(text) + "\n", done

@@ -74,7 +74,7 @@ class Split(unittest.TestCase):
             with self.assertRaises(ValueError): s.finish(self.w,cid,bad)
         crate=Path(self.t.name)/'crate'; (crate/'src').mkdir(parents=True); (crate/'Cargo.toml').write_text('[package]\nname="c"\nversion="0.1.0"\nedition="2021"\n')
         lib=crate/'src/lib.rs'
-        p=self.w/'.anyrust/cards.json'; d=json.loads(p.read_text()); d['original']={cid:'failed'}; p.write_text(json.dumps(d))
+        p=self.w/'.rom2rust/cards.json'; d=json.loads(p.read_text()); d['original']={cid:'failed'}; p.write_text(json.dumps(d))
         for body,ok in (('',False),('#[test] fn t(){assert_eq!(1,2)}',False),('#[test] fn t(){assert_eq!(2,2)}',True)):
             lib.write_text(body)
             if ok: self.assertIn('NOT DONE',s.finish(self.w,cid,['cargo','test','--offline'],crate))
@@ -97,7 +97,7 @@ class Split(unittest.TestCase):
         self.put('a.c','int slot[8];\nvoid Write(int x)\n{\n    slot[2] = x;\n}\n'); self.put('b.c','extern int slot[8];\nint Read(void)\n{\n    return slot[2];\n}\n'); self.put('c.c','int Other(int a)\n{\n    return a;\n}\n')
         s.split(self.r,self.w); d,_=s._load(self.w); ids={c['file']:c['id'] for c in d['cards']}; script=Path(self.t.name)/'prepare.py'
         copy='import sys\nt=open(sys.argv[1]).read()\n%sopen(sys.argv[2],"w").write(t)\n'; script.write_text(copy%'')
-        p=self.w/'.anyrust/cards.json'; d['prepare']=str(script); p.write_text(json.dumps(d)); s._save(self.w,{i:{'state':'done'} for i in ids.values()})
+        p=self.w/'.rom2rust/cards.json'; d['prepare']=str(script); p.write_text(json.dumps(d)); s._save(self.w,{i:{'state':'done'} for i in ids.values()})
         self.assertEqual(s.new_rules(self.w),''); self.assertEqual(s.new_rules(self.w),'')
         script.write_text(copy%'# only a remark\n'); self.assertEqual(s.new_rules(self.w),'')
         script.write_text(copy%'t=t.replace("slot[2]","slot[5]")\n'); said=s.new_rules(self.w); self.assertIn('2 finished',said)
@@ -127,7 +127,7 @@ class Split(unittest.TestCase):
         for v in (None,mine,other):
             with self.assertRaisesRegex(ValueError,'Not done'): s.finish(self.w,cid,['cargo','test'],port,v)
     def test_work_folder_shows_only_the_start_note_and_the_map(self):
-        self.game(); s.split(self.r,self.w); self.assertEqual([p.name for p in self.w.iterdir() if not p.name.startswith('.')],['PROGRESS.html','START-HERE.md']); self.assertIn('"status":{}',(self.w/'.anyrust/progress.js').read_text('utf-8'))
+        self.game(); s.split(self.r,self.w); self.assertEqual([p.name for p in self.w.iterdir() if not p.name.startswith('.')],['PROGRESS.html','START-HERE.md']); self.assertIn('"status":{}',(self.w/'.rom2rust/progress.js').read_text('utf-8'))
     def test_original_is_compiled_and_compared(self):
         self.put('m.c','#include <string.h>\nint clamp_it(int v)\n{\n    __asm__("nop");\n    return v > 9 ? 9 : v;\n}\n'); s.split(self.r,self.w); cid='m-c-001'; port=Path(self.t.name)/'port'; (port/'src').mkdir(parents=True)
         (port/'Cargo.toml').write_text('[package]\nname="port"\nversion="0.1.0"\nedition="2021"\n'); lib=port/'src/lib.rs'; lib.write_text('pub fn clamp_it(v:i32)->i32{v.min(10)}\n#[test] fn mine(){assert_eq!(clamp_it(3),3)}')
@@ -158,11 +158,11 @@ class Split(unittest.TestCase):
         self.assertTrue(s._note(self.w,a,done,done)); said=s.report(self.w)
         self.assertIn(f'New cards done: 1\n  {a}\nBlocked: 1\n  {b}: no',said)
         with self.assertRaisesRegex(ValueError,'done already'): s.block(self.w,a,'x')
-        js=(self.w/'.anyrust/progress.js').read_text('utf-8'); self.assertNotIn('</',js); d=json.loads(js[5:-2])
+        js=(self.w/'.rom2rust/progress.js').read_text('utf-8'); self.assertNotIn('</',js); d=json.loads(js[5:-2])
         self.assertEqual((d['status'][a]['s'],d['status'][b]['s'],len(d['log'])),('done','blocked',2)); self.assertEqual(len(d['cards']),len(s._load(self.w)[0]['cards']))
-        s.Now.begin(self.w,[a,b]); s.Now.at("Comparing every function"); now=json.loads((self.w/'.anyrust/now.js').read_text('utf-8')[4:-2]); self.assertEqual((now['cards'],now['percent']),([a,b],60)); s.Now.end(); self.assertIn('"cards": []',(self.w/'.anyrust/now.js').read_text('utf-8'))
+        s.Now.begin(self.w,[a,b]); s.Now.at("Comparing every function"); now=json.loads((self.w/'.rom2rust/now.js').read_text('utf-8')[4:-2]); self.assertEqual((now['cards'],now['percent']),([a,b],60)); s.Now.end(); self.assertIn('"cards": []',(self.w/'.rom2rust/now.js').read_text('utf-8'))
         s.work([str(self.w),'map']); self.assertTrue((self.w/'PROGRESS.html').is_file())
-        old=json.loads((self.w/'.anyrust/log.jsonl').read_text().splitlines()[0]); old['at']='2020-01-01T00:00:00+00:00'; (self.w/'.anyrust/log.jsonl').write_text(json.dumps(old)+'\n'+json.dumps({**old,'at':'2020-01-02T00:00:00+00:00','again':True})+'\n')
+        old=json.loads((self.w/'.rom2rust/log.jsonl').read_text().splitlines()[0]); old['at']='2020-01-01T00:00:00+00:00'; (self.w/'.rom2rust/log.jsonl').write_text(json.dumps(old)+'\n'+json.dumps({**old,'at':'2020-01-02T00:00:00+00:00','again':True})+'\n')
         self.assertIn('New cards done: 0',s.report(self.w)); self.assertIn('already done before: 1',s.report(self.w))
     def test_next_card_text_is_small(self):
         self.game(); s.split(self.r,self.w); self.assertLess(len(s.show(self.w)),1800)

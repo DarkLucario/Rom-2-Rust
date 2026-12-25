@@ -25,7 +25,7 @@ MOST, ROOM, EACH = 10, 2.5, 1.2  # comparisons at the same time; GB of memory th
 BUILD = 4.0  # GB for a build that goes on at the same time, until one has been measured
 SAME = 4  # cards of one file that one process does, one after the other
 ROUND = 48  # cards in one build. Memory limits how many comparisons are written at the same time, not this: the project itself takes nearly all the time of a build, a card adds about a second
-TOGETHER = "anyrust_together"  # the program with the comparisons of all cards of a round
+TOGETHER = "rom2rust_together"  # the program with the comparisons of all cards of a round
 WORKER = "import sys; sys.path.insert(0, sys.argv[1]); from pipeline import batch; batch.work(sys.argv[2], sys.argv[3])"
 
 
@@ -61,7 +61,7 @@ def free_memory() -> float:
 
 def build_room(project: Path, used: float = 0) -> float:
     """GB that this project's build and its check for Android need together. Without that much, both they and the comparisons come to a crawl."""
-    kept = project / "target/anyrust-memory-of-a-build.txt"
+    kept = project / "target/rom2rust-memory-of-a-build.txt"
     try:
         known = float(kept.read_text("utf-8"))
     except (OSError, ValueError):
@@ -118,8 +118,8 @@ def kits(dest: Path, data: dict, chosen: list[str], project: Path, most: int, ov
     todo = [c for c in data["cards"] if c["id"] in chosen and not cards.written(dest, have.get(c["id"], {}), c)]
     if len(todo) < 2 and most < 2 or not todo:
         return {}
-    share = os.environ | {"ANYRUST_PROBES": str(max(3, (os.cpu_count() or 4) * 3 // 4 // min(most, len(todo))))}  # a quarter of the processor stays free
-    with tempfile.TemporaryDirectory(prefix="anyrust-batch-", ignore_cleanup_errors=True) as tmp:
+    share = os.environ | {"ROM2RUST_PROBES": str(max(3, (os.cpu_count() or 4) * 3 // 4 // min(most, len(todo))))}  # a quarter of the processor stays free
+    with tempfile.TemporaryDirectory(prefix="rom2rust-batch-", ignore_cleanup_errors=True) as tmp:
         def one(part: list[dict]) -> dict[str, dict]:
             if over():
                 return {}

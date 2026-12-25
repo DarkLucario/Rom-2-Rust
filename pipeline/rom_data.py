@@ -102,7 +102,7 @@ def _play(rom: Path, out: Path, frames: int, *more) -> None:
 def watch(rom: Path, runs: int = RUNS, frames: int = FRAMES) -> list[tuple[int, int, int, set[int]]]:
     """(first, end, uses, instructions that read it) from several games played at the same time."""
     uses, readers = {}, collections.defaultdict(set)
-    with tempfile.TemporaryDirectory(prefix="anyrust-watch-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="rom2rust-watch-") as tmp:
         def one(seed):
             keys = Path(tmp, f"{seed}.txt")
             keys.write_text(_buttons(seed), "utf-8")
@@ -133,7 +133,7 @@ def call(rom: Path, calls: list[tuple[int, ...]]) -> list[dict]:
 
 
 def _call(rom: Path, calls: list[tuple[int, ...]]) -> list[dict]:
-    with tempfile.TemporaryDirectory(prefix="anyrust-try-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="rom2rust-try-") as tmp:
         Path(tmp, "calls.txt").write_text("\n".join(" ".join(f"{x:x}" for x in c) for c in calls), "utf-8")
         _play(rom, Path(tmp, "out"), 300, "--try", Path(tmp, "calls.txt"))
         data, at, out = Path(tmp, "out/tries.bin").read_bytes(), 0, []

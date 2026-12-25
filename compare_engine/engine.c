@@ -70,10 +70,10 @@ static void compares(u64 a, u64 b, char *from) {
     void __sanitizer_cov_trace_const_cmp##bytes(type a, type b) { compares(b, a, __builtin_return_address(0)); last.bits = bytes * 8; }
 COMPARES(1, u8) COMPARES(2, unsigned short) COMPARES(4, unsigned) COMPARES(8, u64)
 void __sanitizer_cov_trace_switch(u64 v, u64 *cases) { if (counting && learned) for (u64 k = 0; k < cases[0] && k < 40; k++) compares(v, cases[2 + k], (char *)__builtin_return_address(0) + k); }
-const char *anyrust_missing;  // the function that a test ran into, and that is not in this card
-void anyrust_outside(void) { ULONG_PTR name = (ULONG_PTR)anyrust_missing; anyrust_missing = 0; RaiseException(0xE0000002, 0, 1, &name); }
+const char *rom2rust_missing;  // the function that a test ran into, and that is not in this card
+void rom2rust_outside(void) { ULONG_PTR name = (ULONG_PTR)rom2rust_missing; rom2rust_missing = 0; RaiseException(0xE0000002, 0, 1, &name); }
 #define STOPS 0xE0000003  // a result like any other: the port must stop at the same place
-void anyrust_stops(void) { RaiseException(STOPS, 0, 0, 0); }
+void rom2rust_stops(void) { RaiseException(STOPS, 0, 0, 0); }
 
 static u64 roll(u64 *g) { *g ^= *g << 13; *g ^= *g >> 7; *g ^= *g << 17; return *g; }
 static u64 next(Run *r) { return roll(r->loose ? &r->loose : &r->rng); }
@@ -257,8 +257,8 @@ static void fill(Run *r, u8 *p, const Ty *t, const Path *path, int depth, int qu
         if (!quiet) say(r, t->sign ? "%s=%lld " : "%s=%llu ", at, t->sign && t->size < 8 ? (long long)(v << (64 - 8 * t->size)) >> (64 - 8 * t->size) : (long long)v);
     }
 }
-unsigned long long anyrust_below(unsigned long long n) { return n ? below(now ? now : shaped, n) : 0; }
-unsigned int anyrust_low(void *function) {
+unsigned long long rom2rust_below(unsigned long long n) { return n ? below(now ? now : shaped, n) : 0; }
+unsigned int rom2rust_low(void *function) {
     static struct { void *to; u8 *at; } made[64]; static int n;
     for (int i = 0; i < n; i++) if (made[i].to == function) return (unsigned)(u64)made[i].at;
     if (n == 64) return 0;
@@ -267,7 +267,7 @@ unsigned int anyrust_low(void *function) {
     memcpy(at, "\xFF\x25\0\0\0\0", 6); memcpy(at + 6, &function, 8);  // jump to the address that stands behind this
     made[n].to = function; made[n++].at = at; return (unsigned)(u64)at;
 }
-void *anyrust_room(int size) {
+void *rom2rust_room(int size) {
     static const Ty byte = {K_INT, 1, 0}; Run *r = now ? now : shaped;
     if (size > 0 && now && (r->top + size + 64 > ARENA - 65536 || r->nbufs >= 380))  // an answer in a long loop: the same room again
         for (int i = 0; i < r->nbufs; i++) if (r->kinds[i] == &byte && r->bufs[i].size >= size) return r->bufs[i].at;
@@ -286,7 +286,7 @@ static struct { u64 port, original; } pairs[PAIRS]; static int npairs;
 static u8 ends[1 << 15];
 static int in_pairs(u64 v) { return ends[v >> 3 & 0x7FFF] >> (v & 7) & 1; }
 static void ends_in(u64 v) { ends[v >> 3 & 0x7FFF] |= 1 << (v & 7); }
-__declspec(dllexport) void anyrust_pair(u64 port, u64 original) {
+__declspec(dllexport) void rom2rust_pair(u64 port, u64 original) {
     for (int i = 0; i < npairs; i++) if (pairs[i].port == port && pairs[i].original == original) return;
     if (npairs < PAIRS) { pairs[npairs].port = port; pairs[npairs++].original = original; ends_in(port); ends_in(original); }
 }
@@ -318,9 +318,9 @@ static u64 common(u64 v, int text) {
     if (v < 65536) return v;
     if (is_local(v)) return LOCAL;
     if ((v = paired(v)), now && v >= (u64)now->mem && v < (u64)now->mem + ARENA) return v;
-    for (int i = 0; i < anyrust_nfakes; i++) if ((u64)anyrust_fakes[i].at == v) return v;
-    for (int i = 0; i < anyrust_nnamed; i++) if ((u64)anyrust_named[i].at == v) return v;
-    for (const Ref *g = anyrust_globals; g->name; g++) if (v >= (u64)g->at && v < (u64)g->at + g->t->size * g->count) return v;
+    for (int i = 0; i < rom2rust_nfakes; i++) if ((u64)rom2rust_fakes[i].at == v) return v;
+    for (int i = 0; i < rom2rust_nnamed; i++) if ((u64)rom2rust_named[i].at == v) return v;
+    for (const Ref *g = rom2rust_globals; g->name; g++) if (v >= (u64)g->at && v < (u64)g->at + g->t->size * g->count) return v;
     MEMORY_BASIC_INFORMATION m;
     if (!VirtualQuery((void *)v, &m, sizeof m) || m.State != MEM_COMMIT || m.Type != MEM_IMAGE) return v;
     if (m.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) return CODE;
@@ -332,7 +332,7 @@ static void meaning(const Ty *t, u8 *out) {
     for (int i = 0; i < t->n; i++) { const Fld *f = &t->f[i]; if (f->bits) f->set(out, ~0ull); else for (int k = 0; k < f->count; k++) meaning(f->t, out + f->off + k * f->t->size); }
 }
 // A main loop never ends by itself: when it has waited for the next picture often enough, that was all of it. Both sides have made the same number of calls then, or they differ.
-void anyrust_waits(void) { if (now && now->calls > 200) anyrust_stops(); }
+void rom2rust_waits(void) { if (now && now->calls > 200) rom2rust_stops(); }
 // Stand-ins for functions in other files: both sides get the same answers, and the calls themselves are compared.
 // A call is written down as {function, bytes, number of arguments, where the contents start}, the arguments, then {argument, bytes} and the contents for each argument that
 // points to a variable of the caller or to constant text.
@@ -340,13 +340,13 @@ void anyrust_waits(void) { if (now && now->calls > 200) anyrust_stops(); }
 #define FULL 48000
 #define SEEN 3072  // what a device was asked, and the calls that came after the full list: how many, and all of them in one number
 static void fill(Run *r, u8 *p, const Ty *t, const Path *path, int depth, int quiet);
-void anyrust_called(int which, int n, const void *const *args, const int *sizes, const Ty *const *types) {
+void rom2rust_called(int which, int n, const void *const *args, const int *sizes, const Ty *const *types) {
     static const Path none = {"", 0};
     Run *r = now;
-    if (!r || r->trace > 60000) anyrust_outside();
+    if (!r || r->trace > 60000) rom2rust_outside();
     int *head = (int *)(r->mem + r->trace), at = r->trace + 16;
     for (int i = 0; i < n; i++) {
-        if (at + sizes[i] + 8 > 65000) anyrust_outside();
+        if (at + sizes[i] + 8 > 65000) rom2rust_outside();
         int room = (sizes[i] + 7) & ~7; memset(r->mem + at, 0, room);
         if (types[i] && types[i]->kind == K_REC) { u8 *m = r->mem + at; meaning(types[i], m); for (int k = 0; k < sizes[i]; k++) m[k] &= ((const u8 *)args[i])[k]; }
         else memcpy(r->mem + at, args[i], sizes[i]);
@@ -361,7 +361,7 @@ void anyrust_called(int which, int n, const void *const *args, const int *sizes,
         int size = t->to->size;
         if (c == WORDS) for (size = 0; size < 400 && ((u8 *)v)[size]; size++) {}
         int room = (size + 7) & ~7;
-        if (at + room + 8 > 65000) anyrust_outside();
+        if (at + room + 8 > 65000) rom2rust_outside();
         ((int *)(r->mem + at))[0] = i + 1; ((int *)(r->mem + at))[1] = size; at += 8;
         u8 *to = r->mem + at; memset(to, 0, room);
         if (c == LOCAL) meaning(t->to, to); else memset(to, 255, size);
@@ -381,7 +381,7 @@ void anyrust_called(int which, int n, const void *const *args, const int *sizes,
     for (int i = 0; i < n; i++) if (types[i] && types[i]->kind == K_PTR && !types[i]->sign && types[i]->to) { u64 v; memcpy(&v, args[i], 8); if (is_local(v)) fill(r, (u8 *)v, types[i]->to, &none, 1, 1); }
 }
 // A call with any number of arguments: the text says how many there are and what they are.
-void anyrust_called_more(int which, int n, const void *const *args, const int *sizes, const Ty *const *types, const char *format, const void *more) {
+void rom2rust_called_more(int which, int n, const void *const *args, const int *sizes, const Ty *const *types, const char *format, const void *more) {
     static const Ty number = {K_INT, 4, 1}, big = {K_INT, 8, 1}, letter = {K_INT, 1, 0}, text = {K_PTR, 8, 1, &letter}, place = {K_PTR, 8, 1};
     const void *a[24]; int s[24]; const Ty *t[24]; const u64 *slot = more;
     for (int i = 0; i < n; i++) a[i] = args[i], s[i] = sizes[i], t[i] = types[i];
@@ -392,7 +392,7 @@ void anyrust_called_more(int which, int n, const void *const *args, const int *s
         a[n] = slot++; s[n] = t[n]->size; n++;
         if (!*c) break;
     }
-    anyrust_called(which, n, a, s, t);
+    rom2rust_called(which, n, a, s, t);
 }
 // A place past the end of a table, somewhere in the inputs: every field with that number gets one inside the table, and the original starts again.
 // Both sides get the same repaired input. What other functions return is made during the call, so those repairs are kept for it.
@@ -444,7 +444,7 @@ static int repair_raw(Run *r, int nbufs, int k) {
     }
     return n;
 }
-void anyrust_answer(void *out, const Ty *t) {
+void rom2rust_answer(void *out, const Ty *t) {
     static const Path none = {"", 0}; if (!now) return;
     int made = now->nbufs; fill(now, out, t, &none, 1, 1);
     for (int k = 0; k < nrepairs; k++) for (int b = made; b < now->nbufs; b++) {
@@ -456,11 +456,11 @@ void anyrust_answer(void *out, const Ty *t) {
 static void call_text(Run *r, const u8 *mem, int at, char *out, int n) {
     const int *h = (const int *)(mem + at);
     if (h[0] < 1 || at >= 65000) { snprintf(out, n, "no more calls"); return; }
-    int k = snprintf(out, n, "%s(", anyrust_fakes[h[0] - 1].name);
+    int k = snprintf(out, n, "%s(", rom2rust_fakes[h[0] - 1].name);
     for (int i = 0; i < h[2] && k < n - 40; i++) {
         u64 v = *(const u64 *)(mem + at + 16 + 8 * i); const char *name = v == LOCAL ? "&local" : v == WORDS ? "text" : v == CODE ? "code" : 0;
-        for (int j = 0; j < anyrust_nfakes && !name; j++) if (v && (u64)anyrust_fakes[j].at == v) name = anyrust_fakes[j].name;
-        for (int j = 0; j < anyrust_nnamed && !name; j++) if (v && (u64)anyrust_named[j].at == v) name = anyrust_named[j].name;
+        for (int j = 0; j < rom2rust_nfakes && !name; j++) if (v && (u64)rom2rust_fakes[j].at == v) name = rom2rust_fakes[j].name;
+        for (int j = 0; j < rom2rust_nnamed && !name; j++) if (v && (u64)rom2rust_named[j].at == v) name = rom2rust_named[j].name;
         k += name ? snprintf(out + k, n - k, "%s%s", i ? ", " : "", name) : snprintf(out + k, n - k, "%s0x%llx", i ? ", " : "", v);
     }
     snprintf(out + k, n - k, ")");
@@ -604,7 +604,7 @@ static void crash_text(const Run *r, char *out, int n) {
         else if (v == ~0ull) k += snprintf(out + k, n - k, ": an address that cannot exist, probably made from random bytes read at a wrong position");
         else {
             const char *name = 0; u64 best = 1 << 20; int after = 0;
-            for (const Ref *g = anyrust_globals; g->at; g++) { u64 a = (u64)g->at, b = a + g->t->size * g->count, away = v < a ? a - v : v - b; if ((v < a || v >= b) && away < best) best = away, name = g->name, after = v >= b; }
+            for (const Ref *g = rom2rust_globals; g->at; g++) { u64 a = (u64)g->at, b = a + g->t->size * g->count, away = v < a ? a - v : v - b; if ((v < a || v >= b) && away < best) best = away, name = g->name, after = v >= b; }
             if (name) k += snprintf(out + k, n - k, ": %llu bytes %s %s", best, after ? "after the end of" : "before", name);
             else if (v >= (u64)r->mem - around / 2 && v < (u64)r->mem + around / 2) k += snprintf(out + k, n - k, ": outside every buffer, so an index or a step is too large, or negative");
             else k += snprintf(out + k, n - k, ": no variable is there. Often a pointer read from the wrong position (on this PC and on Android a pointer has 8 bytes, not 4), or a pointer cut to 32 bits");
@@ -619,17 +619,17 @@ static __declspec(noinline) int guard_port(int (*f)(void *, void *), void *a, vo
     __try { return f(a, b) ? 2 : 0; } __except (code = GetExceptionCode(), remember(GetExceptionInformation()), 1) { if (code == STOPS) return 3; if (code == EXCEPTION_STACK_OVERFLOW) _resetstkoflw(); return 1; }
 }
 
-__declspec(dllexport) int anyrust_size(int i) { return i < anyrust_ntypes ? anyrust_types[i]->size : -1; }
-__declspec(dllexport) int anyrust_offset(int i, int f) { return anyrust_types[i]->f[f].off; }
-__declspec(dllexport) int anyrust_align(int i) { return anyrust_aligns[i]; }
-__declspec(dllexport) void *anyrust_global(int i) { return anyrust_globals[i].at; }
-__declspec(dllexport) void *anyrust_fake(int i) { return anyrust_fakes[i].at; }
-__declspec(dllexport) void *anyrust_named_at(int i) { return anyrust_named[i].at; }
-__declspec(dllexport) int anyrust_place(int i) { return (int)((char *)anyrust_fns[i].call - &__ImageBase); }
-__declspec(dllexport) int anyrust_edges(u8 *out, int n) { if (hits) memcpy(out, hits, n < EDGES ? n : EDGES); return 0; }
+__declspec(dllexport) int rom2rust_size(int i) { return i < rom2rust_ntypes ? rom2rust_types[i]->size : -1; }
+__declspec(dllexport) int rom2rust_offset(int i, int f) { return rom2rust_types[i]->f[f].off; }
+__declspec(dllexport) int rom2rust_align(int i) { return rom2rust_aligns[i]; }
+__declspec(dllexport) void *rom2rust_global(int i) { return rom2rust_globals[i].at; }
+__declspec(dllexport) void *rom2rust_fake(int i) { return rom2rust_fakes[i].at; }
+__declspec(dllexport) void *rom2rust_named_at(int i) { return rom2rust_named[i].at; }
+__declspec(dllexport) int rom2rust_place(int i) { return (int)((char *)rom2rust_fns[i].call - &__ImageBase); }
+__declspec(dllexport) int rom2rust_edges(u8 *out, int n) { if (hits) memcpy(out, hits, n < EDGES ? n : EDGES); return 0; }
 // The first bit of a bit field, found by setting it.
-__declspec(dllexport) int anyrust_bit(int i, int f) {
-    const Ty *t = anyrust_types[i]; if (t->kind != K_REC || f >= t->n || !t->f[f].bits) return -1;
+__declspec(dllexport) int rom2rust_bit(int i, int f) {
+    const Ty *t = rom2rust_types[i]; if (t->kind != K_REC || f >= t->n || !t->f[f].bits) return -1;
     u8 *p = calloc(1, t->size + 8); int at = 0; t->f[f].set(p, ~0ull);
     while (at < t->size * 8 && !(p[at / 8] >> at % 8 & 1)) at++;
     free(p); return at;
@@ -676,10 +676,10 @@ static int own_functions(u8 *p, int n) {
 // A chip on a port, such as a clock. The page is closed during a call, so every access stops here: a read gets the next bit of a stream that both sides share,
 // and the order and values of all accesses count as a result.
 static int device_at, device_on; static u64 device_what; static DWORD device_old;
-static void device_shut(int shut) { VirtualProtect((void *)((u64)anyrust_device & ~4095ull), 4096, shut ? PAGE_NOACCESS : PAGE_READWRITE, &device_old); }
+static void device_shut(int shut) { VirtualProtect((void *)((u64)rom2rust_device & ~4095ull), 4096, shut ? PAGE_NOACCESS : PAGE_READWRITE, &device_old); }
 static void device_note(u64 v) { u64 *seen = (u64 *)(now->mem + SEEN); seen[0]++; seen[1] = (seen[1] ^ v) * 0x9E3779B97F4A7C15ull; seen[1] ^= seen[1] >> 29; }
 static LONG WINAPI device(EXCEPTION_POINTERS *e) {
-    const EXCEPTION_RECORD *x = e->ExceptionRecord; u64 page = (u64)anyrust_device & ~4095ull;
+    const EXCEPTION_RECORD *x = e->ExceptionRecord; u64 page = (u64)rom2rust_device & ~4095ull;
     if (!device_on || !now) return EXCEPTION_CONTINUE_SEARCH;
     if (x->ExceptionCode == EXCEPTION_SINGLE_STEP && device_what) {
         if (device_what & 1) device_note(*(unsigned short *)(page + (device_what >> 16)) + 1);
@@ -691,8 +691,8 @@ static LONG WINAPI device(EXCEPTION_POINTERS *e) {
     if (!writes) { u64 g = now->rng + 0x9E3779B97F4A7C15ull * ++device_at | 1; roll(&g); roll(&g); *(unsigned short *)(page + at) = (unsigned short)(g >> 20); }
     e->ContextRecord->EFlags |= 0x100; return EXCEPTION_CONTINUE_EXECUTION;
 }
-static void device_begin(void) { if (anyrust_device) { device_at = 0; device_what = 0; device_on = 1; device_shut(1); } }
-static void device_end(void) { if (anyrust_device) { device_on = 0; device_shut(0); memset(anyrust_device, 0, 16); } }
+static void device_begin(void) { if (rom2rust_device) { device_at = 0; device_what = 0; device_on = 1; device_shut(1); } }
+static void device_end(void) { if (rom2rust_device) { device_on = 0; device_shut(0); memset(rom2rust_device, 0, 16); } }
 
 // Everything this library can write to. An input that makes the original run off the end of a buffer spoils more than the original's own data.
 typedef struct { u8 *at, *copy; int size; } Part;
@@ -710,8 +710,8 @@ static __declspec(thread) const Fn *mirror;
 static int as_port(void *a, void *b) { char *room = _alloca(5008); KEEP_ROOM(room); int code = guard(mirror->call, a, b); KEEP_ROOM(room); if (code == (int)STOPS) RaiseException(STOPS, 0, 0, 0); return code != 0; }  // the original in the place of the port
 // Returns the number of inputs compared, or -1 with the first difference in `report`. Without a port it only tries the inputs;
 // `moved` then counts how many made the original return something or change memory.
-__declspec(dllexport) int anyrust_run(int which, int cases, int (*port)(void *, void *), char *report, int nreport, int *moved) {
-    const Fn *fn = &anyrust_fns[which]; int good = 0, bad = 0, stopped = 0;
+__declspec(dllexport) int rom2rust_run(int which, int cases, int (*port)(void *, void *), char *report, int nreport, int *moved) {
+    const Fn *fn = &rom2rust_fns[which]; int good = 0, bad = 0, stopped = 0;
     static const char *no = "The PC would not give memory for the test.";
     // Below 4 GB when there is room: a program from an old console keeps addresses in 32 bits, and here they fit.
     u8 *space = 0; around = LOW_SPACE;
@@ -729,28 +729,28 @@ __declspec(dllexport) int anyrust_run(int which, int cases, int (*port)(void *, 
     *report = 0; if (moved) *moved = 0;
     if (!why) why = VirtualAlloc(0, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     static LONG once; if (port && !InterlockedExchange(&once, 1)) CloseHandle(CreateThread(0, 0, watch, 0, 0, 0));
-    for (const Ref *g = anyrust_globals; g->at; g++) if ((u64)g->at < 1ull << 28) {  // the console's own memory: put it where the program expects it
+    for (const Ref *g = rom2rust_globals; g->at; g++) if ((u64)g->at < 1ull << 28) {  // the console's own memory: put it where the program expects it
         MEMORY_BASIC_INFORMATION m; VirtualQuery(g->at, &m, sizeof m);
         if (m.State == MEM_FREE && !VirtualAlloc(g->at, ref_size(g), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)) { snprintf(report, nreport, "The PC would not give the memory at %p for %s.", g->at, g->name); return -1; }
     }
-    static LONG chip; if (anyrust_device && !InterlockedExchange(&chip, 1)) AddVectoredExceptionHandler(1, device);
+    static LONG chip; if (rom2rust_device && !InterlockedExchange(&chip, 1)) AddVectoredExceptionHandler(1, device);
     int gsize = 16;
-    for (int k = 0; k < fn->nuses; k++) { const Ref *g = &anyrust_globals[fn->uses[k]]; gsize += (ref_size(g) + 15) & ~15; open_up(g->at, ref_size(g)); }
+    for (int k = 0; k < fn->nuses; k++) { const Ref *g = &rom2rust_globals[fn->uses[k]]; gsize += (ref_size(g) + 15) & ~15; open_up(g->at, ref_size(g)); }
     u8 *gkeep = malloc(gsize), *gbefore = malloc(gsize), *gwant = malloc(gsize);
     if (!gkeep || !gbefore || !gwant) { snprintf(report, nreport, "%s", no); return -1; }
-#define EACH(...) { int o = 0; for (int k = 0; k < fn->nuses; k++) { const Ref *g = &anyrust_globals[fn->uses[k]]; int z = ref_size(g); __VA_ARGS__; o += (z + 15) & ~15; } }
+#define EACH(...) { int o = 0; for (int k = 0; k < fn->nuses; k++) { const Ref *g = &rom2rust_globals[fn->uses[k]]; int z = ref_size(g); __VA_ARGS__; o += (z + 15) & ~15; } }
     EACH(memcpy(gkeep + o, g->at, z))
     Part part[8]; int nparts = parts(part, 8);
     // Every other global: the original never touches these, so a port that does is wrong.
-    int ng = 0; while (anyrust_globals[ng].at) ng++;
+    int ng = 0; while (rom2rust_globals[ng].at) ng++;
     Part *rest = calloc(ng + 1, sizeof(Part)); u8 *rest_keep = 0; int nrest = 0, rsize = 0, rbad = -1;
     if (!rest) { snprintf(report, nreport, "%s", no); return -1; }
     for (int k = 0; k < ng; k++) {
         int used = 0; for (int j = 0; j < fn->nuses; j++) used |= fn->uses[j] == k;
-        const u8 *at = anyrust_globals[k].at; int open = (u64)at < 1ull << 28;
-        for (int j = 0; j < nparts; j++) open |= at >= part[j].at && at + ref_size(&anyrust_globals[k]) <= part[j].at + part[j].size;
+        const u8 *at = rom2rust_globals[k].at; int open = (u64)at < 1ull << 28;
+        for (int j = 0; j < nparts; j++) open |= at >= part[j].at && at + ref_size(&rom2rust_globals[k]) <= part[j].at + part[j].size;
         if (used || !open) continue;
-        rest[nrest++] = (Part){anyrust_globals[k].at, 0, ref_size(&anyrust_globals[k])}; rsize += rest[nrest - 1].size;
+        rest[nrest++] = (Part){rom2rust_globals[k].at, 0, ref_size(&rom2rust_globals[k])}; rsize += rest[nrest - 1].size;
     }
     u8 *rnow = malloc(rsize + 1); rest_keep = malloc(rsize + 1);
     if (!rnow || !rest_keep) { snprintf(report, nreport, "%s", no); return -1; }
@@ -894,10 +894,10 @@ __declspec(dllexport) int anyrust_run(int which, int cases, int (*port)(void *, 
         }
         if (memcmp(want + SEEN, mem + SEEN, 16)) {
             u64 a, b; memcpy(&a, want + SEEN, 8); memcpy(&b, mem + SEEN, 8);
-            n += snprintf(report + n, nreport - n, "The chip on port %p was used in another way: original %llu reads and writes, port %llu, or other values.\n", anyrust_device, a, b); if (n > nreport - 200) n = nreport - 200;
+            n += snprintf(report + n, nreport - n, "The chip on port %p was used in another way: original %llu reads and writes, port %llu, or other values.\n", rom2rust_device, a, b); if (n > nreport - 200) n = nreport - 200;
         }
         if (rbad >= 0) {
-            const char *name = "?"; for (int k = 0; k < ng; k++) if (anyrust_globals[k].at == (void *)rest[rbad].at) name = anyrust_globals[k].name;
+            const char *name = "?"; for (int k = 0; k < ng; k++) if (rom2rust_globals[k].at == (void *)rest[rbad].at) name = rom2rust_globals[k].name;
             n += snprintf(report + n, nreport - n, "Global %s: the port changed it. The original never touches it.\n", name); if (n > nreport - 200) n = nreport - 200;
         }
         if (gbad >= 0) EACH(if (k == gbad) {
@@ -932,12 +932,12 @@ __declspec(dllexport) int anyrust_run(int which, int cases, int (*port)(void *, 
 }
 
 // The original in the port's place. Anything but "all the same" means this function would give false alarms.
-__declspec(dllexport) int anyrust_self(int which, int cases, char *report, int nreport, int *moved) { mirror = &anyrust_fns[which]; return anyrust_run(which, cases, as_port, report, nreport, moved); }
+__declspec(dllexport) int rom2rust_self(int which, int cases, char *report, int nreport, int *moved) { mirror = &rom2rust_fns[which]; return rom2rust_run(which, cases, as_port, report, nreport, moved); }
 
 // A helper process that tries inputs ends itself, whatever state the original left it in.
 // Windows calls this instead of the C library's own start routine. When the process ends, nothing at all may run here: random inputs can
 // overwrite the C library's lock, its clean-up would then wait for ever, and Windows cannot stop a process that is already ending.
 BOOL WINAPI _DllMainCRTStartup(HINSTANCE self, DWORD reason, void *process);
-BOOL WINAPI anyrust_start(HINSTANCE self, DWORD reason, void *process) { return reason == DLL_PROCESS_ATTACH ? _DllMainCRTStartup(self, reason, process) : TRUE; }
+BOOL WINAPI rom2rust_start(HINSTANCE self, DWORD reason, void *process) { return reason == DLL_PROCESS_ATTACH ? _DllMainCRTStartup(self, reason, process) : TRUE; }
 static DWORD WINAPI watchdog(void *seconds) { while (spent() < (u64)seconds * 1000) Sleep(250); TerminateProcess(GetCurrentProcess(), 3); return 0; }
-__declspec(dllexport) void anyrust_end_after(int seconds) { CloseHandle(CreateThread(0, 65536, watchdog, (void *)(u64)seconds, 0, 0)); }
+__declspec(dllexport) void rom2rust_end_after(int seconds) { CloseHandle(CreateThread(0, 65536, watchdog, (void *)(u64)seconds, 0, 0)); }

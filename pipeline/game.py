@@ -21,7 +21,7 @@ def create(folder: Path) -> str:
         "Cargo.toml": {'name = "game-base"': f'name = "{"-".join(words)}"'},
         "Cargo.lock": {'name = "game-base"': f'name = "{"-".join(words)}"'},
         "examples/swarm.rs": {"use game_base::": f"use {'_'.join(words)}::"},
-        "android/AndroidManifest.xml": {"com.anyrust.gamebase": "com.anyrust." + "".join(words), '"Game Base"': f'"{title}"', '"game_base"': f'"{"_".join(words)}"'},
+        "android/AndroidManifest.xml": {"com.rom2rust.gamebase": "com.rom2rust." + "".join(words), '"Game Base"': f'"{title}"', '"game_base"': f'"{"_".join(words)}"'},
     }.items():
         text = (folder / name).read_text("utf-8")
         for old, new in changes.items():

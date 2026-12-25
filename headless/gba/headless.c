@@ -23,6 +23,7 @@ static const char USAGE[] =
 	"  --clock SECONDS   the cartridge clock at the start, in seconds since 1970 (default 946684800: 1 January 2000)\n"
 	"  --bios FILE       use this BIOS instead of mGBA's own replacement\n"
 	"  --no-sound        do not write sound.wav\n"
+	"  --hear 1234AB     only these sound channels: 1 and 2 tones, 3 wave, 4 noise, A and B samples\n"
 	"  --watch           write watch.tsv: what the game did with each part of the ROM\n"
 	"  --try FILE        after the last frame, call functions of the game: lines of FUNCTION R0 R1 R2 R3 STEPS in hexadecimal\n"
 	"Exit code: 0 done, 1 wrong arguments or files, 3 the game crashed\n";
@@ -125,6 +126,7 @@ int wmain(int argc, wchar_t** argv) {
 	program = "gba-headless";
 	bool watch = false; /* only this console has it, so it is taken out before the common options are read */
 	const wchar_t* tries = NULL;
+	const wchar_t* hear = NULL;
 	int kept = 1;
 	for (int i = 1; i < argc; ++i) {
 		if (!wcscmp(argv[i], L"--watch")) {
@@ -132,6 +134,8 @@ int wmain(int argc, wchar_t** argv) {
 		} else if (!wcscmp(argv[i], L"--try") && i + 1 < argc) {
 			watch = true;
 			tries = argv[++i];
+		} else if (!wcscmp(argv[i], L"--hear") && i + 1 < argc) {
+			hear = argv[++i];
 		} else {
 			argv[kept++] = argv[i];
 		}
@@ -180,6 +184,9 @@ int wmain(int argc, wchar_t** argv) {
 		fail("this is not a GBA BIOS", o.bios);
 	}
 	core->reset(core);
+	for (size_t i = 0; hear && i < 6; ++i) {
+		core->enableAudioChannel(core, i, wcschr(hear, L"1234AB"[i]) != NULL);
+	}
 	if (watch) {
 		watchStart(core);
 	}

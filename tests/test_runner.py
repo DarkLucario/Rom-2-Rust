@@ -190,15 +190,15 @@ class Runner(unittest.TestCase):
     def project(self, name):
         root = self.first.parent / name
         shutil.copytree(self.first, root)
-        cards = json.loads((root / "cards/.anyrust/cards.json").read_text("utf-8"))
+        cards = json.loads((root / "cards/.rom2rust/cards.json").read_text("utf-8"))
         cards["root"] = str(root / "orig")
-        (root / "cards/.anyrust/cards.json").write_text(json.dumps(cards), "utf-8")
+        (root / "cards/.rom2rust/cards.json").write_text(json.dumps(cards), "utf-8")
         history.enable(root)
         return root
 
     def run_it(self, root, ask, *more):
         r.run([str(root / "cards"), str(root / "toy"), "--models", "Quick,Slow", *more], ask)
-        return s._load(root / "cards")[1].get("src-rom-c-001", {}), (root / "cards/.anyrust/run.log").read_text("utf-8")
+        return s._load(root / "cards")[1].get("src-rom-c-001", {}), (root / "cards/.rom2rust/run.log").read_text("utf-8")
 
     def test_it_repairs_and_finishes(self):
         root, asked = self.project("repair"), []
@@ -288,16 +288,16 @@ class Runner(unittest.TestCase):
         status, log = self.run_it(root, lambda m, p, l, h: (answer(p, RIGHT | {"Low": "{ 7 }"}), False))
         self.assertEqual(status["state"], "blocked", log)
         self.assertFalse((root / "toy/src/port_src_rom_c_001.rs").exists())
-        kept = json.loads((root / "cards/.anyrust/run/src-rom-c-001.json").read_text("utf-8"))
+        kept = json.loads((root / "cards/.rom2rust/run/src-rom-c-001.json").read_text("utf-8"))
         self.assertIn("wrapping_add", kept["bodies"]["Plus"])
         self.assertIn("0 done, 1 set aside", log)
         # When the questions tell more than they did then, the card gets another turn, and keeps what was right.
-        file, asked = root / "cards/.anyrust/status.json", []
+        file, asked = root / "cards/.rom2rust/status.json", []
         old = json.loads(file.read_text("utf-8"))
         self.assertIsNone(s.pick(*s._load(root / "cards")))
         old["src-rom-c-001"]["ask"] -= 1
         file.write_text(json.dumps(old), "utf-8")
-        run = root / "cards/.anyrust/run/src-rom-c-001.json"
+        run = root / "cards/.rom2rust/run/src-rom-c-001.json"
         run.write_text(json.dumps(kept | {"ask": kept["ask"] - 1}), "utf-8")
         status, log = self.run_it(root, lambda m, p, l, h: (asked.append(p), (answer(p, RIGHT), False))[1])
         self.assertEqual(status["state"], "done", log)

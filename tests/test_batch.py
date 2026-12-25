@@ -148,7 +148,7 @@ class Batch(unittest.TestCase):
         runner.run([str(root / "work"), str(root / "port"), "--models", "none", *more], ask=None)
         data, status = cards._load(root / "work")
         where = {c["id"]: c["file"] for c in data["cards"]}
-        return {where[k]: v["state"] for k, v in status.items()}, (root / "work/.anyrust/run.log").read_text("utf-8")
+        return {where[k]: v["state"] for k, v in status.items()}, (root / "work/.rom2rust/run.log").read_text("utf-8")
 
     def test_the_same_result_as_one_after_the_other(self):
         root = self.project("many")
@@ -164,7 +164,7 @@ class Batch(unittest.TestCase):
         self.assertEqual(ran.returncode, 0, ran.stdout[-1500:])
         last = subprocess.run(["git", "log", "--format=%B"], cwd=root, capture_output=True, text=True).stdout
         self.assertIn("Done: one-c-001", last)
-        self.assertFalse(subprocess.run(["git", "status", "--porcelain", "port", "work/.anyrust/status.json"], cwd=root, capture_output=True, text=True).stdout)
+        self.assertFalse(subprocess.run(["git", "status", "--porcelain", "port", "work/.rom2rust/status.json"], cwd=root, capture_output=True, text=True).stdout)
 
         other = self.project("single")
         states, said = self.go(other, "--at-once", "1")

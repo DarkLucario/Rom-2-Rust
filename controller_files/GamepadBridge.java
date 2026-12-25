@@ -1,4 +1,4 @@
-package anyrust.input;
+package rom2rust.input;
 
 import android.app.Activity;
 import android.content.Context;

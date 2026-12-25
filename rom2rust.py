@@ -71,12 +71,12 @@ def main(action: str, args: list[str]) -> int:
         from pipeline import cards
         print(cards.original(Path(args[0]), args[1], Path(args[2]), args[3:]))
     elif action == "run" and count:
-        if args[1:] == ["stop"] or os.environ.get("ANYRUST_ROOT"):
+        if args[1:] == ["stop"] or os.environ.get("ROM2RUST_ROOT"):
             from pipeline import runner
             print(runner.run(args))
         else:
             with common.frozen() as copy:
-                return leash.run([*common.PYTHON, "-B", str(copy / "rom2rust.py"), "run", *args], env=os.environ | {"ANYRUST_ROOT": str(common.ROOT)}).returncode
+                return leash.run([*common.PYTHON, "-B", str(copy / "rom2rust.py"), "run", *args], env=os.environ | {"ROM2RUST_ROOT": str(common.ROOT)}).returncode
     elif action == "game" and count == 1:
         from pipeline import game
         print(game.create(Path(args[0])))

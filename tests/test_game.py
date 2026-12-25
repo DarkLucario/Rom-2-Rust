@@ -30,7 +30,7 @@ class Game(unittest.TestCase):
             project = Path(t) / "My Test Game"
             game.create(project)
             manifest = (project / "android/AndroidManifest.xml").read_text("utf-8")
-            self.assertIn('package="com.anyrust.mytestgame"', manifest)
+            self.assertIn('package="com.rom2rust.mytestgame"', manifest)
             self.assertIn('android:label="My Test Game"', manifest)
             jobs = [subprocess.Popen(c, cwd=project, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
                     for c in (["cargo", "test", "--locked"], ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "build.ps1"])]

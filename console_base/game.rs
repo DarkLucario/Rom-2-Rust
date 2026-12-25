@@ -1,7 +1,5 @@
 //! The converted game inside the app: controller in, picture out, and its save chip kept in a file.
 //! The buttons are the GBA's: the base has mapped the controller and the touch screen to them already (`Setup::gba`, `base/touch.rs`).
-//!
-//! Silent: `gba/` has no sound yet.
 
 use crate::{base::{saves::Saves, screen::rgb, Game, Io, Setup}, gba::{self, Console}};
 use std::{sync::Mutex, time::{SystemTime, UNIX_EPOCH}};
@@ -54,7 +52,6 @@ impl Game for MyGame {
     }
 
     fn frame(&mut self, io: &mut Io) {
-        io.sound.resize(io.samples * 2, 0);
         let mut console = CONSOLE.lock().unwrap();
         let console = console.as_mut().unwrap();
         if self.frame % 60 == 0 { gba::set_clock(now()) }  // the app may have been away for hours
@@ -69,6 +66,7 @@ impl Game for MyGame {
         unsafe { gba::picture::SIDE = (io.wide - WIDTH) / 2; }
         let wide = gba::picture::width();
         if self.alive { self.alive = console.frame(io.input.held as u16 & 0x3FF); }
+        if self.alive { console.sound(io.samples, io.sound) } else { io.sound.resize(io.samples * 2, 0) }
         io.screen.copy_555(console.picture(), wide);
         if io.smooth && self.alive { io.between.copy_fine_555(console.between(), wide * 2, 320); *io.halfway = true; }
         if !self.alive {

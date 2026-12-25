@@ -24,11 +24,11 @@ class Flame(unittest.TestCase):
         self.addCleanup(t.cleanup)
         self.t = Path(t.name)
         self.work = self.t / "cards"
-        (self.work / ".anyrust").mkdir(parents=True)
+        (self.work / ".rom2rust").mkdir(parents=True)
 
     def measured(self, main, folder=None):
         code = flame.command(main, "work", [str(folder or self.work)], self.t / "output")
-        store = self.work / ".anyrust/flame"
+        store = self.work / ".rom2rust/flame"
         self.assertEqual(sorted(p.name for p in store.iterdir() if p.name.startswith("now-")), [])
         self.assertIsNone(leash.RECORDER)
         total = json.loads((store / "total.json").read_text("utf-8"))
@@ -54,7 +54,7 @@ class Flame(unittest.TestCase):
         self.assertGreater(sum(v[0] for k, v in moved.items() if "common: digest" in k), 30 << 20)
         self.assertEqual(page["commands"], 1)
         self.assertAlmostEqual(page["time"][2], sum(seconds.values()), delta=.1)
-        self.assertEqual((self.work / ".anyrust/flame/.gitignore").read_text(), "*\n")
+        self.assertEqual((self.work / ".rom2rust/flame/.gitignore").read_text(), "*\n")
 
     def test_sums_go_on_and_an_error_stays_an_error(self):
         def wrong(action, args):
@@ -67,7 +67,7 @@ class Flame(unittest.TestCase):
         self.assertGreater(sum(seconds.values()), .4)
 
     def test_what_a_closed_command_left_still_counts(self):
-        left = self.work / ".anyrust/flame/now-1-1"
+        left = self.work / ".rom2rust/flame/now-1-1"
         left.mkdir(parents=True)
         (left / "0.log").write_text("")
         (left / "sums.json").write_text(json.dumps({"since": "2026-01-01", "commands": 1, "time": [[["rom2rust run"], 5]], "moved": []}))
@@ -82,9 +82,9 @@ class Flame(unittest.TestCase):
         port = self.t / "port"
         port.mkdir()
         (port / "Cargo.toml").write_text("")
-        (self.work / ".anyrust/cards.json").write_text(json.dumps({"root": str(self.t / "source")}))
+        (self.work / ".rom2rust/cards.json").write_text(json.dumps({"root": str(self.t / "source")}))
         store, places = flame._project([str(port)], self.t / "output")
-        self.assertEqual(store, self.work.resolve() / ".anyrust/flame")
+        self.assertEqual(store, self.work.resolve() / ".rom2rust/flame")
         self.assertIn(port.resolve(), places)
         self.assertEqual(flame._project(["5"], self.t / "output")[0], self.t / "output/flame")
 

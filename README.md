@@ -22,8 +22,6 @@ Add the folder to PATH to write `rom2rust` anywhere. The emulators in `headless/
 | `ANDROID_HOME` | The Android SDK, when it is not in the usual place |
 | `ROM2RUST_MODELS` | The address of a local model server (llama.cpp). Only for `translate`, and for `run` with a model |
 
-The pipeline was called Any-To-Rust. Its folder in a project (`.anyrust`), its other variables (`ANYRUST_...`) and the names in generated code are still the old ones, so older projects go on working.
-
 ## How it flows
 
 ```
@@ -45,10 +43,10 @@ Binaries are first turned into readable C by Ghidra (`tools/ghidra`). Run `rom2r
 
 Start other programs with `run` or `Popen` from `pipeline/leash.py`, never with `subprocess`. Windows then ends them, and what they started,
 when they are done, too slow, or when the pipeline stops in any way. `tests/test_leash.py` checks this, also for new code.
-The comparison library runs no clean-up when a process ends (`anyrust_start` in `compare_engine/engine.c`): random inputs can damage
+The comparison library runs no clean-up when a process ends (`rom2rust_start` in `compare_engine/engine.c`): random inputs can damage
 the C library's lock, and the clean-up then waited for ever in a process that Windows could no longer stop.
 All cargo programs on a PC share one lock. If somebody else's build keeps it for more than three seconds, an offline cargo of the pipeline
-uses a folder of its own (`%TEMP%/anyrust-cargo`, with copies of the crates the project needs) and does not wait.
+uses a folder of its own (`%TEMP%/rom2rust-cargo`, with copies of the crates the project needs) and does not wait.
 
 ## The automatic run
 
@@ -65,7 +63,7 @@ Trying out the original's functions takes most of the time. That uses up to thre
 
 - For cards from C source the pipeline first writes every function itself (`pipeline/draft.py`), from the compiler's own reading of the C: all types, signs and steps
   of pointers are spelled out there. The comparison judges it like any other port. The Rust reads like the C: raw pointers, `unsafe`. What the writer
-  has no certain translation for, such as a jump into the middle of a loop, it leaves out and says why (`.anyrust/compare/CARD/drafts.json`). A model gets only that.
+  has no certain translation for, such as a jump into the middle of a loop, it leaves out and says why (`.rom2rust/compare/CARD/drafts.json`). A model gets only that.
   Old consoles keep addresses in 32 bits, Android has 64. `to_32` and `from_32` in the project's `c_calls.rs` give the original's number and remember the rest of the address. A number that was made from an address (`(uintptr_t)p`) goes through
   `to_32` too when it is stored in 32 bits. Code that reads or writes a pointer variable as one 32-bit number (`Load((u32 *)&callback)`) is not translated, as half of the
   address would be lost: the comparison cannot see that. Replace that spot in the copy of the source first.
@@ -74,7 +72,7 @@ Trying out the original's functions takes most of the time. That uses up to thre
 - Slips that C allows and Rust does not (a missing cast in an argument, a missing `*` or `mut`) are put right without asking the model again. A type inside a
   calculation is never touched, and the comparison has the last word on everything.
 - The first model gets 6 tries for each function. What it cannot do waits. A second, slower model gets 4 tries, but only if `--models` names one (`TRIES`, `FIRST`, `SECOND` in `pipeline/runner.py`).
-- A card that both cannot do, or that takes more than 60 minutes (`--minutes`), is set aside. Its text stays in `.anyrust/run/CARD.json`, the matching functions included.
+- A card that both cannot do, or that takes more than 60 minutes (`--minutes`), is set aside. Its text stays in `.rom2rust/run/CARD.json`, the matching functions included.
   When the pipeline learns to explain the C better (`ASK` in `compare.py`), those cards get another turn by themselves.
 - `--cards 5` or `--hours 8` limit a run. `--after-reboot` puts a file in Windows' Startup folder, so the run goes on after a restart. The file is gone when the run ends.
 - It waits while you use the model yourself, starts the model server again when that has stopped, and ends when less than 10 GB is free.
@@ -86,7 +84,7 @@ Trying out the original's functions takes most of the time. That uses up to thre
   reads, so both must follow the same rules.
 - `rom2rust work WORK_FOLDER changed` opens the cards whose original you changed on purpose, on the same lines. A run takes back a change of the original that is not in the
   project's history yet. What only the old console can do belongs in the script of `--prepare`, not in the original: the script sees the text after the macros are filled in.
-- Everything it did is in `.anyrust/run.log`.
+- Everything it did is in `.rom2rust/run.log`.
 
 ## History
 
@@ -99,8 +97,8 @@ In such a folder the pipeline also writes `opencode.json` once: OpenCode then re
 `PROGRESS.html` has flame graphs of every second of work, every gigabyte that was read or written, and every gigabyte on the drive. Each block lies below what started it, and
 its width is its share. Click a block to look inside it. "Only builds" shows what cargo and the compilers did, wherever in the pipeline that was.
 
-- It is always on. Each `rom2rust` command looks twenty times a second which function and which program is at work, and adds that to the project's `.anyrust/flame/`.
-  Commands without a project are on the start page (`rom2rust home`). `ANYRUST_FLAME_OFF=1` turns it off. Delete that folder to start from zero.
+- It is always on. Each `rom2rust` command looks twenty times a second which function and which program is at work, and adds that to the project's `.rom2rust/flame/`.
+  Commands without a project are on the start page (`rom2rust home`). `ROM2RUST_FLAME_OFF=1` turns it off. Delete that folder to start from zero.
 - When several things run at the same time, each moment is shared between them, so all widths together are the real time.
 - `rom2rust flame RUST_PROJECT [CARGO_OPTIONS]` measures one build from nothing, beside the project's own build, and shows the steps of the compiler too: checking, machine code and so on.
 - `rom2rust flame WORK_FOLDER` looks at the drive again. A command that takes longer than 30 seconds does that by itself, and a long run every ten minutes.
@@ -116,10 +114,14 @@ rom2rust work WORK_FOLDER data RUST_PROJECT
 rom2rust console RUST_PROJECT
 ```
 
-It copies `console_base/gba/` (screen, interrupts, copying, the functions of the GBA's own ROM, clock, save chip, null pointers), leads the game's calls there, does each
+It copies `console_base/gba/` (screen, sound, interrupts, copying, the functions of the GBA's own ROM, clock, save chip, null pointers), leads the game's calls there, does each
 copy when the game starts it, lets time pass in loops that wait, and writes the app with controller, touch, picture and save file. `src/gba_links.rs` is written once and holds what belongs
-to this game: where it starts and how it finds the function for an interrupt. Check it. Run the command again after new ports. Not there yet: sound, the timers,
+to this game: where it starts and how it finds the function for an interrupt. Check it. Run the command again after new ports. Not there yet: the timers,
 a link cable, and save chips of the kind EEPROM.
+
+Most GBA games use Nintendo's own music player (m4a). Its mixer is assembly, so no card has it: the command writes it as `src/music.rs` when the game's C has the rest. In a full game it
+gave the same bytes as the original. To compare the finished sound, let both play and listen to one channel at a time: `gba-headless --hear 1` and `gba::sound::HEAR`. A game with a
+player of its own calls `gba::sound::play` with its samples.
 
 Cards prove that each function gives the same results. They do not prove that the program works as a whole: order, timing, drawing, sound and saves.
 When no card is open or set aside any more, play the original in an emulator and the port side by side: the same button presses from the start, and compare
@@ -269,25 +271,25 @@ addresses, then compares the return value, all memory, the globals, and the call
 - A function that shows an error and never comes back (declared `noreturn`) ends the call. The port must stop at the same place. When nearly every random input ends
   that way, the function counts as not compared.
 - Some code needs valid data, such as a linked list or packed graphics. Describe it in `WORK_FOLDER/inputs/PATH_OF_THE_C_FILE`, for example `cards/inputs/src/malloc.c`:
-  `INPUT(Function) { a->count = 1 + anyrust_below(20); a->list = anyrust_room(20 * sizeof(int)); }`. It is C, runs after the random filling, sees the file's own types and
-  globals, and `a` holds the arguments. `anyrust_below(n)` gives a number from 0 to n - 1, `anyrust_room(bytes)` gives memory filled with random bytes. `INPUT(Step_*)` is for every function whose name fits and that has no rule of its own. It only chooses the inputs:
+  `INPUT(Function) { a->count = 1 + rom2rust_below(20); a->list = rom2rust_room(20 * sizeof(int)); }`. It is C, runs after the random filling, sees the file's own types and
+  globals, and `a` holds the arguments. `rom2rust_below(n)` gives a number from 0 to n - 1, `rom2rust_room(bytes)` gives memory filled with random bytes. `INPUT(Step_*)` is for every function whose name fits and that has no rule of its own. It only chooses the inputs:
   the result still comes from the original.
 - Often it is not the data but the answer of another function that must make sense: a random "end of the text" never comes. `ANSWER(AddWord) { p0[0] = 65; *r = p0 + 1; }` in the
   same file corrects it: `r` points to the random answer, `p0`, `p1` and so on are the arguments. In `inputs/usual.c` it counts for every card: `ANSWER(GetType) { *r %= 21; }`.
-  Both sides get the same answer. A program that keeps a function's address in 32 bits gets one with `*r = anyrust_low(some_function)`. The address of a variable, or of `anyrust_room`, fits in 32 bits as it is: `*r = (u32)(uintptr_t)anyrust_room(64)`.
+  Both sides get the same answer. A program that keeps a function's address in 32 bits gets one with `*r = rom2rust_low(some_function)`. The address of a variable, or of `rom2rust_room`, fits in 32 bits as it is: `*r = (u32)(uintptr_t)rom2rust_room(64)`.
 - **Values from the real game.** When random inputs do not get through a function, the comparison can start from moments of the real game. `WORK_FOLDER/inputs/game` needs:
   `game.elf`, the original built from the SAME source with its types (`-g`); `gdb.txt`, the path of the debugger that came with that compiler; and one folder for each play-through, made with
   `rom2rust emulate game.gba --input keys.txt --at 3500 --ram --out WORK_FOLDER/inputs/game/NAME`. The debugger reads the variables, `real.py` turns them into C and follows the
   addresses, so everything also fits where an address has 8 bytes. A dozen moments at most are used. Only for a GBA game with source code so far.
 - The original may do anything with random inputs, also write over its own stack. The engine then goes back to a state it saved, and leaves that input out. An input also proves nothing when the
   original gives another result with other leftovers on the stack, or in the place of the port.
-- A variable that only has a few values in the real program: `USUAL(gCount) { gCount = anyrust_below(2) ? 2 : 4; }` in `WORK_FOLDER/inputs/usual.c` counts for every card that uses it.
+- A variable that only has a few values in the real program: `USUAL(gCount) { gCount = rom2rust_below(2) ? 2 : 4; }` in `WORK_FOLDER/inputs/usual.c` counts for every card that uses it.
 - A function that rightly does nothing, because the program's own options switch it off: `IDLE(FindBonus)`, alone on a line. It is still compared.
-- `anyrust_low(function)` gives the address of a function as 32 bits, and `anyrust_stops()` ends the program at that point on both sides, for a function that never returns.
+- `rom2rust_low(function)` gives the address of a function as 32 bits, and `rom2rust_stops()` ends the program at that point on both sides, for a function that never returns.
 - Macros of the original (`#define`) do not exist in these files: write the number. Names of an `enum` do.
 - Code that waits in a loop for the hardware (the line that the screen draws, a key, the link cable) never ends with fixed memory. Let the project's `prepare.py` turn that
-  read into a call of a function, such as `anyrust_line()`, and give it an `ANSWER`. The port writes that function by hand.
-- A function that takes any number of arguments (`void Print(const char *text, ...)`) gets the others as a list with 8 bytes for each: `anyrust_more`. That works the same on Windows and Android.
+  read into a call of a function, such as `rom2rust_line()`, and give it an `ANSWER`. The port writes that function by hand.
+- A function that takes any number of arguments (`void Print(const char *text, ...)`) gets the others as a list with 8 bytes for each: `rom2rust_more`. That works the same on Windows and Android.
 - In a test, the original's `Wait` and the port's `Wait` are two places. `c_calls::is_it` compares a place with a function by name, and `c_calls::theirs` passes the original's function to code that the test
   runs in the original. In the real program both do nothing special.
 - The comparison finds some valid data by itself. A `void *` that comes from a function points to the struct it is cast to. A function pointer in an input often holds

@@ -131,7 +131,7 @@ def engine() -> Path:
         program.parent.mkdir(parents=True, exist_ok=True)
         clang, headers = common.clang(), cards._c_headers()
         half = program.with_suffix(f".{os.getpid()}.tmp.exe")
-        with tempfile.TemporaryDirectory(prefix="anyrust-engine-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="rom2rust-engine-") as tmp:
             build = [clang, "--target=x86_64-pc-windows-msvc", "-O2", "-w", "-D_CRT_SECURE_NO_WARNINGS", "-DNOMINMAX", "-DWIN32_LEAN_AND_MEAN", "-DM_CORE_GBA",
                      "-I", processor / "include", "-I", processor / "src", *compare._windows(headers), "-c", *code]
             link = [x for x in compare._linker(headers) if x != "/DLL"]
@@ -422,7 +422,7 @@ def build(dest: Path, data: dict, c: dict, project: Path, kept: Path, name: str,
             known[a]["gives"] = sorted(x)
     mine = [f for f in known.values() if f["name"] in set(c["defines"])]
     apart = {f["name"]: odd for f in mine if (odd := _odd(f))}
-    with tempfile.TemporaryDirectory(prefix="anyrust-records-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="rom2rust-records-") as tmp:
         todo = [f["address"] for f in mine if f["name"] not in apart]
         done = record(rom, base, known, todo, Path(tmp), snapshot) if todo else {}
         good = [f for f in mine if f["name"] not in apart and done[f["address"]]["cases"]]
@@ -474,7 +474,7 @@ def _survey(rom: Path, base: int, known: dict[int, dict], snapshot: str) -> dict
     """Registers that functions read although the pseudo-C does not say so. r0 to r3 are arguments that the decompiler overlooked.
     This is done once, for the whole ROM and before the first card: other cards call these functions, so their arguments must not change later."""
     found, todo = {}, [a for a, f in known.items() if not _odd(f)]
-    with tempfile.TemporaryDirectory(prefix="anyrust-records-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="rom2rust-records-") as tmp:
         for _ in range(3):
             got = record(rom, base, known, todo, Path(tmp), snapshot, 300) if todo else {}
             todo = [a for a, r in got.items() if not r["cases"] and r["unstable"] and r["why"] and not r["why"] & ~15]

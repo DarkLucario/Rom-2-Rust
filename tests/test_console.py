@@ -1,7 +1,9 @@
 """A small GBA game goes the whole way: ported without a model, the console put around it, played in the app's frame loop. Its pictures must be those of the original in the emulator."""
+import array
 import sys
 import tempfile
 import unittest
+import wave
 from pathlib import Path
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
@@ -14,6 +16,13 @@ HEAD = """typedef unsigned char u8; typedef unsigned short u16; typedef short s1
 #define REG_VCOUNT (*(vu16 *)0x4000006)
 #define REG_BG0CNT (*(vu16 *)0x4000008)
 #define REG_BG0HOFS (*(vu16 *)0x4000010)
+#define REG_SOUND1CNT_H (*(vu16 *)0x4000062)
+#define REG_SOUND1CNT_X (*(vu16 *)0x4000064)
+#define REG_SOUND4CNT_L (*(vu16 *)0x4000078)
+#define REG_SOUND4CNT_H (*(vu16 *)0x400007C)
+#define REG_SOUNDCNT_L (*(vu16 *)0x4000080)
+#define REG_SOUNDCNT_H (*(vu16 *)0x4000082)
+#define REG_SOUNDCNT_X (*(vu16 *)0x4000084)
 #define REG_DMA3SAD (*(vu32 *)0x40000D4)
 #define REG_DMA3DAD (*(vu32 *)0x40000D8)
 #define REG_DMA3CNT_L (*(vu16 *)0x40000DC)
@@ -45,6 +54,8 @@ void Setup(void) {
     for (int i = 0; i < 1024; i++) VRAM[0x2000 + i] = ((i * 7 ^ i >> 5) & 15) == 0;
     REG_BG0CNT = 0x800; gX = 116; gY = 60; gTable[0] = 1; gTable[1] = 2; gTable[2] = 3; gTable[3] = 5;
     gIntrTable[4] = OnPicture; REG_DISPSTAT = 8; REG_IE = 1; REG_IME = 1;
+    REG_SOUNDCNT_X = 0x80; REG_SOUNDCNT_L = 0xFF77; REG_SOUNDCNT_H = 2;
+    REG_SOUND1CNT_H = 0xF080; REG_SOUND1CNT_X = 0x86D6;  // a tone of 440 Hz that goes on
     while (REG_VCOUNT != 160) ;
     REG_DISPCNT = 0x1140;
 }
@@ -57,6 +68,7 @@ void Step(void) {
     if (gHeld & 64) gY--;
     if (gHeld & 128) gY++;
     gShift = gHeld & 1 ? 40 : 1;
+    if (gFrames == 100) { REG_SOUND4CNT_L = 0xF300; REG_SOUND4CNT_H = 0x8043; }  // noise that fades out
     DrawBar(gX, gHeld & 2 ? 0 : 240);
     PLTT[3] = (gFrames << gShift) & 0x7FFF;
 }
@@ -135,21 +147,23 @@ class Console(unittest.TestCase):
         self.assertEqual({f.name for f in again if f.read_bytes() != again[f]}, set(), "a second time changes nothing")
         (port / "tests/pictures.rs").write_text("""use small_game::{base::{saves::Saves, Machine}, game::MyGame, gba};
 #[test] fn pictures() {
-    let folder = std::env::temp_dir().join(format!("anyrust-console-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("rom2rust-console-{}", std::process::id()));
     let mut m = Machine::<MyGame>::new(Saves::new(&folder)); m.resize([1920.0, 1080.0]);
     // The controller's own numbers on Android, in the order of the GBA's bits: A B SELECT START right left up down
     let codes = [96, 97, 109, 108, 22, 21, 19, 20];
     let keys = %s;
-    let mut out = String::new();
+    let (mut out, mut sound) = (String::new(), Vec::new());
     for f in 1..=400 {
         if let Some((_, held)) = keys.iter().find(|k| k.0 == f) { for (i, c) in codes.iter().enumerate() { m.pads.key(1, *c, held >> i & 1 != 0); } }
         m.frame();
         assert_eq!(m.screen.pixels.len(), 240 * 160);
+        sound.extend(m.sound.iter().flat_map(|s| s.to_le_bytes()));
         let now = unsafe { &gba::picture::FRAME[..240 * 160] };
         let hash = now.iter().flat_map(|p| p.to_le_bytes()).fold(0xCBF29CE484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001B3));
         out += &format!("{hash:016x}\\n");
     }
     std::fs::write("pictures.txt", out).unwrap();
+    std::fs::write("sound.raw", sound).unwrap();
 }
 """ % str(KEYS), "utf-8")
         ran = leash.output(["cargo", "test", "--offline", "--test", "pictures"], port, 300)
@@ -166,6 +180,36 @@ class Console(unittest.TestCase):
         differ = [i for i, (a, b) in enumerate(zip(rust, real[1:])) if a != b and i > 9 and i != 260]  # 260: the restart itself, for which the GBA needs part of a picture
         self.assertGreater(len(set(rust)), 150, "the picture hardly moves")
         self.assertEqual(differ, [])
+        # The sound, in pieces of a tenth of a second: as loud, and as high (how often it changes sides). Not sample by sample: the emulator smooths it.
+        with wave.open(str(top / "run/sound.wav")) as w:
+            theirs = array.array("h", w.readframes(w.getnframes()))[::2]
+        ours = array.array("h", (port / "sound.raw").read_bytes())[::2]
+        loud = lambda a, i: (sum(x * x for x in a[i:i + 3277]) / 3277) ** 0.5
+        high = lambda a, i: sum((x < 0) != (y < 0) for x, y in zip(a[i:i + 3277], a[i + 1:i + 3278]))
+        for at in (16000, 32768, 52000, 66000, 80000, 180000):
+            mine, original = loud(ours, at), loud(theirs, at + 549)
+            self.assertGreater(original, 1000, f"silent at {at}")
+            self.assertAlmostEqual(mine / original, 1, delta=0.15, msg=f"loudness at {at}")
+            if at < 50000 or at == 180000:
+                self.assertAlmostEqual(high(ours, at), high(theirs, at + 549), delta=2, msg=f"pitch at {at}")
+
+    def test_the_music_player_is_written_when_the_game_has_the_rest_of_it(self):
+        src = Path(self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True)))
+        item = lambda name, body: f'// ITEM {name}\npub unsafe extern "C-unwind" fn {name}() {{\n    if let Some(at) = stand_in("{name}") {{\n        return x(at)();\n    }}\n    {body}\n}}\n// END\n'
+        calls = item("SoundMain", 'panic!("SoundMain is not ported yet") // PORT SoundMain()') + item("Other", 'panic!("Other is not ported yet") // PORT Other()')
+        (src / "c_types.rs").write_text("pub struct SoundInfo(\npub struct SoundChannel {\n", "utf-8")
+        (src / "port_m4a.rs").write_text('pub unsafe extern "C-unwind" fn MidiKeyToFreq(', "utf-8")
+        self.assertEqual(console.music(src, calls), (calls, None), "a part of the player is missing")
+        (src / "c_types.rs").write_text("pub struct SoundInfo(\npub struct SoundChannel {\npub struct MusicPlayerTrack {\n", "utf-8")
+        new, said = console.music(src, calls)
+        self.assertIn("crate::music::SoundMain()", new)
+        self.assertIn("Other is not ported yet", new)
+        self.assertIn("music.rs", said)
+        self.assertIn("crate::port_m4a::MidiKeyToFreq(", (src / "music.rs").read_text("utf-8"))
+        (src / "music.rs").write_text((src / "music.rs").read_text("utf-8") + "// mine", "utf-8")
+        self.assertEqual(console.music(src, new), (new, None), "a second time changes nothing")
+        self.assertEqual(console.music(src, calls)[0], new, "a new comparison is led there again")
+        self.assertTrue((src / "music.rs").read_text("utf-8").endswith("// mine"))
 
 
 if __name__ == "__main__":

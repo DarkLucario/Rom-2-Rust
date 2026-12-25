@@ -1,4 +1,4 @@
-package anyrust.game;
+package rom2rust.game;
 
 import android.app.NativeActivity;
 import android.os.Bundle;

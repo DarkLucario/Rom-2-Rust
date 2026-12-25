@@ -11,7 +11,7 @@ from pathlib import Path
 
 from pipeline import leash
 
-ROOT = Path(os.environ.get("ANYRUST_ROOT") or Path(__file__).resolve().parents[1])  # the pipeline's folder. A run works with a copy of it, see `frozen`
+ROOT = Path(os.environ.get("ROM2RUST_ROOT") or Path(__file__).resolve().parents[1])  # the pipeline's folder. A run works with a copy of it, see `frozen`
 TOOLS = Path(os.environ["ROM2RUST_TOOLS"]) if os.environ.get("ROM2RUST_TOOLS") else next((p / "tools" for p in (ROOT, *ROOT.parents) if (p / "tools/ghidra").is_dir()), ROOT / "tools")  # Ghidra, JADX, apktool
 RUST_ANYTHING = Path(os.environ.get("RUST_ANYTHING") or shutil.which("rust-anything") or next((p for p in (TOOLS / "rust-anything/rust-anything.exe", TOOLS.parent / "MCPs/rust-anything/rust-anything.exe") if p.is_file()), TOOLS / "rust-anything/rust-anything.exe"))  # only `intake` of a source folder needs it
 HEADLESS = ROOT / "headless"
@@ -67,7 +67,7 @@ def run(cmd, allow=(0,), cwd=ROOT):
 def frozen():
     """A copy of the pipeline for a run of hours. Each card starts new processes that read these files: without a copy, an edit in between
     would mix two versions in one run. With it the pipeline can be improved while it works."""
-    with tempfile.TemporaryDirectory(prefix="anyrust-run-", ignore_cleanup_errors=True) as tmp:
+    with tempfile.TemporaryDirectory(prefix="rom2rust-run-", ignore_cleanup_errors=True) as tmp:
         for name in ("pipeline", "compare_engine", "rom_engine", "rom_files"):
             shutil.copytree(ROOT / name, Path(tmp, name), ignore=shutil.ignore_patterns("__pycache__"))
         for file in ("rom2rust.py", "platforms.json"):

@@ -80,7 +80,7 @@ def pack(obj: Object) -> tuple[bytes, dict]:
             where[i] = len(chunks)
             chunks.append(i)
     for name, sec, value, _, kind, bind in obj.symbols:
-        if sec in where and name and kind != 3 and not name.startswith(("$", "anyrust_c")):
+        if sec in where and name and kind != 3 and not name.startswith(("$", "rom2rust_c")):
             names.append((where[sec], value, name, bind == 0))
     out, bodies, links_n, outside = bytearray(), [], 0, set()
     out += struct.pack("<4sII", b"ARD1", obj.wide, len(chunks))
@@ -233,11 +233,11 @@ def marked(text: str, cards: list[dict]) -> tuple[str, dict[str, list[tuple[str,
         here = next((i for a, b, i in file or () if a <= line <= b), None) if low else now
         if here != now and not macro:
             n += 1
-            out.append(f"anyrust_c{n}:")
+            out.append(f"rom2rust_c{n}:")
             if now:
-                spans[now][-1] = (spans[now][-1][0], f"anyrust_c{n}")
+                spans[now][-1] = (spans[now][-1][0], f"rom2rust_c{n}")
             if here:
-                spans[here].append((f"anyrust_c{n}", ""))
+                spans[here].append((f"rom2rust_c{n}", ""))
             now = here
         out.append(raw)
         if here and not macro and re.match(r"[\w.]", low) and not re.match(r"\.(macro|set|equ)\b", low):
@@ -248,8 +248,8 @@ def marked(text: str, cards: list[dict]) -> tuple[str, dict[str, list[tuple[str,
         else:
             line += 1
     if now:
-        out.append(f"anyrust_c{n + 1}:")
-        spans[now][-1] = (spans[now][-1][0], f"anyrust_c{n + 1}")
+        out.append(f"rom2rust_c{n + 1}:")
+        spans[now][-1] = (spans[now][-1][0], f"rom2rust_c{n + 1}")
     return "\n".join([*out, ""]), spans, {c["id"] for c in cards if want[c["file"]] and c["file"] in text and c["id"] not in plain}
 
 
@@ -258,7 +258,7 @@ def marked(text: str, cards: list[dict]) -> tuple[str, dict[str, list[tuple[str,
 def make(clang: Path, flags: list[str], root: Path, unit: str, cards: list[dict], prepare: str, keep: Path, numbers: dict[str, int] | None = None) -> dict:
     """Carry one original file over. Returns what happened to each of its cards."""
     name, main, said = unit_name(unit), root / unit, {}
-    with tempfile.TemporaryDirectory(prefix="anyrust-data-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="rom2rust-data-") as tmp:
         work, spans, found = Path(tmp), {}, {}
         obj = work / "unit.o"
         if unit.endswith(".c"):

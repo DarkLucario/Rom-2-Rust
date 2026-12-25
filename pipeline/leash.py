@@ -162,7 +162,7 @@ def _own_cargo(cmd, more: dict) -> dict:
     text = lock.read_text("utf-8") if lock.is_file() else ""
     if re.search(r'^source = "(?!registry\+https://github\.com/rust-lang/crates\.io-index")', text, re.M):
         return more
-    own = Path(tempfile.gettempdir()) / "anyrust-cargo"
+    own = Path(tempfile.gettempdir()) / "rom2rust-cargo"
     index = next(iter(sorted((home / "registry/index").glob("index.crates.io-*"))), None)
     for name, version in re.findall(r'^name = "([^"]+)"\nversion = "([^"]+)"\nsource = ', text, re.M):
         low = name.lower()
@@ -227,6 +227,6 @@ def _run(cmd, *, input=None, capture_output: bool = False, timeout: float | None
     return done
 
 
-if os.environ.get("ANYRUST_FLAME"):  # this process was started by one that is measured
+if os.environ.get("ROM2RUST_FLAME"):  # this process was started by one that is measured
     from pipeline import flame
     flame.nested()

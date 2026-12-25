@@ -1,10 +1,11 @@
 //! The GBA around a converted game: its own ROM's functions, copying (DMA), interrupts, the save chip, the clock and the picture.
 //! `rom2rust console` puts this folder here and leads the calls in `c_calls.rs` to it. Do not edit it here: it is copied again each time. What belongs to
 //! this game is in `gba_links.rs`. While cards are compared nothing here does anything: `RUNNING` is off.
-//! Not here: sound, the timers, a link cable, and save chips of the kind EEPROM.
+//! Not here: the timers, a link cable, and save chips of the kind EEPROM.
 #![allow(non_snake_case, static_mut_refs, unsafe_op_in_unsafe_fn, clippy::all)]
 pub mod nowhere;
 pub mod picture;
+pub mod sound;
 use crate::{c_calls::from_32, gba_links as links};
 use core::ffi::c_void;
 use std::panic::{catch_unwind, resume_unwind};
@@ -93,6 +94,8 @@ impl Console {
     pub fn picture(&self) -> &[u16] { unsafe { &picture::FRAME[..picture::width() * 160] } }
     /// Twice as fine: halfway from the last picture to this one. Only after `smooth(true)`.
     pub fn between(&self) -> &[u16] { unsafe { &picture::BETWEEN[..picture::width() * 160 * 4] } }
+    /// Add this many samples for the left and the right to `out`: what the last frame sounds like, 32768 in a second. Call it once after each `frame`.
+    pub fn sound(&mut self, samples: usize, out: &mut Vec<i16>) { unsafe { sound::samples(samples, out) } }
     pub fn smooth(&mut self, on: bool) { unsafe { picture::SMOOTH = on; } }
 }
 
@@ -121,6 +124,7 @@ unsafe fn restart() {
     io(0).write_bytes(0, 0x200);
     (*io(0x130), *io(0)) = (keys, 0x80);
     RegisterRamReset(28);
+    sound::quiet();
     COPIES = [Copy { on: false, from: core::ptr::null_mut(), to: core::ptr::null_mut(), count: 0, done: 0 }; 4];
 }
 

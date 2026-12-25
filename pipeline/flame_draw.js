@@ -57,5 +57,5 @@ const none=()=>['','',0,[],[0,0]];D={commands:0,since:null};for(const k of ['tim
 window.flame=d=>{if(d.at==D.at)return;D=d;if(!home.matches(':active')){hide();draw()}};
 new ResizeObserver(e=>{const w=Math.floor(e[0].contentRect.width);if(w!=wide){wide=w;draw()}}).observe(home);
 // On a progress page the numbers come from a file that a run writes again and again.
-if(home.dataset.from!='page'){const load=()=>{const s=el('script',{src:'.anyrust/flame/flame.js?'+Date.now()});s.onload=s.onerror=()=>s.remove();document.head.append(s)};load();setInterval(load,10000)}
+if(home.dataset.from!='page'){const load=()=>{const s=el('script',{src:'.rom2rust/flame/flame.js?'+Date.now()});s.onload=s.onerror=()=>s.remove();document.head.append(s)};load();setInterval(load,10000)}
 })();

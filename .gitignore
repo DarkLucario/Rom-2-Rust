@@ -47,7 +47,7 @@ target/
 /headless/3ds/azahar/
 *.part/
 # made while the pipeline runs
-.anyrust/
+.rom2rust/
 .codegraph/
 *.keystore
 *.jks

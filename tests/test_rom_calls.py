@@ -117,11 +117,11 @@ class RomCalls(unittest.TestCase):
         with mock.patch.object(cards, "decompile", lambda source, folder: found):
             cards.split(cls.rom, cls.work)
         cls.said = cards.original(cls.work, "recovered-c-001", cls.port, [])
-        cls.data = json.loads((cls.work / ".anyrust/cards.json").read_text("utf-8"))
+        cls.data = json.loads((cls.work / ".rom2rust/cards.json").read_text("utf-8"))
         cls.ids = [k for k in cls.data.get("generated", {})] or [c["id"] for c in cls.data["cards"] if c["kind"] == "logic"]
 
     def write(self, bodies):
-        stub = (self.work / ".anyrust/compare" / self.cid / "stub.rs").read_text("utf-8")
+        stub = (self.work / ".rom2rust/compare" / self.cid / "stub.rs").read_text("utf-8")
         for n, b in bodies.items():
             stub = re.sub(r'(?<=\{\n)    todo!\("port FUN_%s"\)' % n, lambda _: "    " + b, stub)
         (self.port / "src" / f"port_{self.cid.replace('-', '_')}.rs").write_text(stub, "utf-8", newline="\n")

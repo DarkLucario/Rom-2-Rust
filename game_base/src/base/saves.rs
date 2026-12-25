@@ -45,7 +45,7 @@ impl Saves {
 mod tests {
     use super::*;
     struct Lab(Saves);
-    impl Lab { fn new(name: &str) -> Self { let p = std::env::temp_dir().join(format!("anyrust-saves-{name}-{}", std::process::id())); let _ = fs::remove_dir_all(&p); Self(Saves::new(p)) } }
+    impl Lab { fn new(name: &str) -> Self { let p = std::env::temp_dir().join(format!("rom2rust-saves-{name}-{}", std::process::id())); let _ = fs::remove_dir_all(&p); Self(Saves::new(p)) } }
     impl Drop for Lab { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0.folder); } }
 
     #[test] fn what_is_written_is_read_back() {

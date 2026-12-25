@@ -25,7 +25,7 @@ CASES = 3000
 TARGET = ["--target=x86_64-pc-windows-gnu", "-mno-ms-bitfields", "-fms-extensions", "-fms-compatibility", "-fms-compatibility-version=19.40", "-D_M_X64=100", "-D_M_AMD64=100", "-D_WIN64", "-fno-auto-import",
           "-Wno-error=incompatible-function-pointer-types", "-Wno-error=int-conversion", "-Wno-error=implicit-function-declaration", "-Wno-error=implicit-int"]  # GCC only warns about these
 STEPS = re.compile(r"\(\*const\s*\[\d*\]\)\(")  # the type of a constant list of functions
-KIT = 31  # raise this when a comparison made before must be made again
+KIT = 32  # raise this when a comparison made before must be made again
 ASK = 36  # raise this when the stubs tell more than before: what the local models could not do gets another turn
 # Memory that a console has at fixed addresses. The marker file in the source tells which console it is.
 CONSOLES = {"include/gba/io_reg.h": {"IO_REGS": (0x4000000, 0x400, "REG_..."), "PALETTE_RAM": (0x5000000, 0x400, "PLTT"), "VIDEO_RAM": (0x6000000, 0x18000, "VRAM"),
@@ -623,9 +623,9 @@ class Types:
                 out += [setters, f"static const Fld F{self.tag(k)}[] = {{{rows}}};",
                         f"static const Ty {self.tag(k)} = {{K_REC, sizeof({k}), 0, 0, F{self.tag(k)}, {len(self.c[k])}, \"{k}\"}};"]
         out = self.given + [f"static const Ty {self.tag(k)};" for k in self.order] + [f"static const Ty {name} = {text};" for text, name in self.plain.items()] + out
-        out.append("const Ty *const anyrust_types[] = {" + ", ".join("&" + self.tag(k) for k in self.order) + ("" if self.order else "0") + "};")
-        out.append("const int anyrust_aligns[] = {" + ", ".join(f"_Alignof({k})" for k in self.order) + ("" if self.order else "0") + "};")
-        out.append(f"const int anyrust_ntypes = {len(self.order)};")
+        out.append("const Ty *const rom2rust_types[] = {" + ", ".join("&" + self.tag(k) for k in self.order) + ("" if self.order else "0") + "};")
+        out.append("const int rom2rust_aligns[] = {" + ", ".join(f"_Alignof({k})" for k in self.order) + ("" if self.order else "0") + "};")
+        out.append(f"const int rom2rust_ntypes = {len(self.order)};")
         return "\n".join(x for x in out if x)
 
     # --- Rust side ---
@@ -739,7 +739,7 @@ def signature(types: Types, node: dict, more: tuple = ()):
         raise Unsupported("a changing number of arguments without a format text")
     params += [(f"more{i}", types.resolve(k), k) for i, k in enumerate(more[len(params):], 1) if more]
     if _any_number(node):  # the function itself, not a call of it: where the other arguments stand, 8 bytes for each
-        params.append(("anyrust_more", ("ptr", ("int", 1, 1), 0), "char *"))
+        params.append(("rom2rust_more", ("ptr", ("int", 1, 1), 0), "char *"))
     ret_text = _gives(text)
     ret = types.resolve(ret_text)
     if ret[0] in ("arr", "opaque") or any(t[0] in ("void", "opaque") for _, t, _ in params):
@@ -834,11 +834,11 @@ def _linker(flags: list[str]) -> list[str]:
 PROBE_SECONDS = 30  # of the processor's time, so that a busy PC gives the same answers
 # The helper ends itself too. Otherwise it would run on, and keep the file locked, when the pipeline is stopped early.
 PROBE = """import ctypes,sys,json,re,time
-d=ctypes.CDLL(sys.argv[1]); i=int(sys.argv[2]); d.anyrust_end_after(%d)
+d=ctypes.CDLL(sys.argv[1]); i=int(sys.argv[2]); d.rom2rust_end_after(%d)
 """ % PROBE_SECONDS + """
-if i<0: print(json.dumps([[d.anyrust_size(k),d.anyrust_align(k),[d.anyrust_offset(k,j) for j in range(n)],[d.anyrust_bit(k,j) for j in range(n)]] for k,n in enumerate(json.loads(sys.argv[3]))]))
+if i<0: print(json.dumps([[d.rom2rust_size(k),d.rom2rust_align(k),[d.rom2rust_offset(k,j) for j in range(n)],[d.rom2rust_bit(k,j) for j in range(n)]] for k,n in enumerate(json.loads(sys.argv[3]))]))
 else:
- r=ctypes.create_string_buffer(3000); m=ctypes.c_int(); n=d.anyrust_self(i,int(sys.argv[3]),r,3000,ctypes.byref(m)); e=ctypes.create_string_buffer(1<<22); d.anyrust_edges(e,1<<22); p=d.anyrust_place(i)
+ r=ctypes.create_string_buffer(3000); m=ctypes.c_int(); n=d.rom2rust_self(i,int(sys.argv[3]),r,3000,ctypes.byref(m)); e=ctypes.create_string_buffer(1<<22); d.rom2rust_edges(e,1<<22); p=d.rom2rust_place(i)
  raw=e.raw; print(json.dumps([n,m.value,r.value.decode("utf8","replace"),[x.start()-p for x in re.finditer(b"\\x01",raw)],time.process_time()]))"""
 
 
@@ -874,18 +874,18 @@ def _numbers(base: list, root: Path, work: Path, prepare: str, rows: list[tuple[
     """The value of each pair of C expressions, or None where they are no numbers. The compiler works them out."""
     probe, bad = work / "constants.c", set()
     for last in (False, True):
-        probe.write_text("\n".join([f'#include "{(work / "constants_unit.h").as_posix()}"', *("" if i in bad else f"const int anyrust_s{i} = {a}; const long long anyrust_k{i} = {b};" for i, (a, b) in enumerate(rows))]), "utf-8")
+        probe.write_text("\n".join([f'#include "{(work / "constants_unit.h").as_posix()}"', *("" if i in bad else f"const int rom2rust_s{i} = {a}; const long long rom2rust_k{i} = {b};" for i, (a, b) in enumerate(rows))]), "utf-8")
         if not last:
             ready(base, probe, work / "constants_.i", root, prepare)
         if last:  # the same prepared text, without the rows that are no numbers
             text = (work / "constants_.i").read_text("utf-8")
-            (work / "constants_.i").write_text(re.sub(r"^const int anyrust_s(\d+) =.*$", lambda m: "" if int(m[1]) in bad else m[0], text, flags=re.M), "utf-8")
+            (work / "constants_.i").write_text(re.sub(r"^const int rom2rust_s(\d+) =.*$", lambda m: "" if int(m[1]) in bad else m[0], text, flags=re.M), "utf-8")
         p = leash.output([*base, "-ferror-limit=0", *(["-S", "-emit-llvm", "-o", work / "constants.ll"] if last else ["-fsyntax-only"]), work / "constants_.i"], root)
         bad |= {int(n) - 2 for n in re.findall(r"constants\.c:(\d+):\d+: error", p.stdout)}
     if p.returncode:
         return [None] * len(rows)
     ir = (work / "constants.ll").read_text("utf-8")
-    kind, value = ({int(i): int(v) for i, v in re.findall(rf"^@anyrust_{k}(\d+) = .*?constant i\d+ (-?\d+)", ir, re.M)} for k in "sk")
+    kind, value = ({int(i): int(v) for i, v in re.findall(rf"^@rom2rust_{k}(\d+) = .*?constant i\d+ (-?\d+)", ir, re.M)} for k in "sk")
     return [(kind[i], value[i]) if i in kind and i in value else None for i in range(len(rows))]
 
 
@@ -956,11 +956,11 @@ def _switches(base: list, unit: Path, root: Path, work: Path, code: dict[str, tu
             asked.setdefault(end.get(m[1], "{}").format(re.sub(r"/[/*].*", "", m[2]).strip()), len(asked))
     if not asked:
         return
-    (work / "switches.c").write_text(f'#include "{unit.as_posix()}"\n' + "".join(f"#if {x}\nANYRUST_YES {n}\n#endif\n" for x, n in asked.items()), "utf-8")
+    (work / "switches.c").write_text(f'#include "{unit.as_posix()}"\n' + "".join(f"#if {x}\nROM2RUST_YES {n}\n#endif\n" for x, n in asked.items()), "utf-8")
     p = leash.output([*base, "-E", "-P", work / "switches.c"], root)
     if p.returncode:
         return
-    yes = {int(x) for x in re.findall(r"^ANYRUST_YES (\d+)", p.stdout, re.M)}
+    yes = {int(x) for x in re.findall(r"^ROM2RUST_YES (\d+)", p.stdout, re.M)}
     for name, (line, text) in code.items():
         code[name] = (line, row.sub(lambda m: m[0] + ("   <- YES in this program" if asked[end.get(m[1], "{}").format(re.sub(r"/[/*].*", "", m[2]).strip())] in yes else "   <- NO in this program: skip this part"), text))
 
@@ -1006,10 +1006,10 @@ def _written_out(base: list, root: Path, work: Path, main: Path, code: dict[str,
     if not calls:
         return []
     name = str(main.relative_to(root) if main.is_relative_to(root) else main).replace("\\", "\\\\")
-    (work / "written_out.c").write_text('#include "constants_unit.h"\n' + "".join(f'ANYRUST_CALL {i}\n#line {at} "{name}"\n{x}\nANYRUST_END\n' for i, (at, x) in enumerate(calls)), "utf-8")
+    (work / "written_out.c").write_text('#include "constants_unit.h"\n' + "".join(f'ROM2RUST_CALL {i}\n#line {at} "{name}"\n{x}\nROM2RUST_END\n' for i, (at, x) in enumerate(calls)), "utf-8")
     p = leash.output([*base, "-E", "-P", work / "written_out.c"], root)
     out: dict[tuple[str, str], None] = {}
-    for m in re.finditer(r"ANYRUST_CALL (\d+)(.*?)ANYRUST_END", p.stdout, re.S):
+    for m in re.finditer(r"ROM2RUST_CALL (\d+)(.*?)ROM2RUST_END", p.stdout, re.S):
         call = re.sub(r"\s+", " ", calls[int(m[1])][1])
         text = re.sub(r"\s+", " ", re.sub(r"_Static_assert\s*\([^\"]*\"[^\"]*\"\s*\)\s*;", " ", m[2])).strip()
         while w := re.fullmatch(r"do \{ (.*) \} while ?\(0\);?", text):
@@ -1123,7 +1123,7 @@ def idle(inputs: str) -> set[str]:
 
 def shapes(inputs: str, names: dict[str, set[str]], real: tuple[str, set[str]] = ("", set())) -> tuple[str, set[str]]:
     """What WORK_FOLDER/inputs says about valid inputs for these functions, given with the globals they use: the C text, and the functions it is for.
-    `USUAL(gCount) { gCount = 1 + anyrust_below(4); }` in inputs/usual.c is for every function that uses gCount, in all cards.
+    `USUAL(gCount) { gCount = 1 + rom2rust_below(4); }` in inputs/usual.c is for every function that uses gCount, in all cards.
     `real`: values from the real game, which come first (real.py)."""
     if not inputs:
         return "", set()
@@ -1140,15 +1140,15 @@ def shapes(inputs: str, names: dict[str, set[str]], real: tuple[str, set[str]] =
             found.update(own)
             body = m[0][m[0].index(")") + 1:]
             flat = re.sub(r"\s*\n\s*", " ", re.sub(r"//[^\n]*", "", body))
-            return " ".join(f"static void anyrust_given_{n}(A_{n} *a)" + flat for n in own) + "\n" * m[0].count("\n")
+            return " ".join(f"static void rom2rust_given_{n}(A_{n} *a)" + flat for n in own) + "\n" * m[0].count("\n")
         if m[1] in names:
             found.add(m[1])
-            return f"static void anyrust_given_{m[1]}(A_{m[1]} *a)" + m[0][m[0].index(")") + 1:]
+            return f"static void rom2rust_given_{m[1]}(A_{m[1]} *a)" + m[0][m[0].index(")") + 1:]
         return "\n" * m[0].count("\n")
     text = re.sub(r"^INPUT\(([\w*]+)\)\s*(?:\{[^\n]*\}[ \t]*$|\{.*?^\})", one, text, flags=re.M | re.S)
     given, found = found, found | {f for f, used in names.items() if used & set(always)} | real[1]
-    both = "".join(f"INPUT({f}) {{ {f'anyrust_real_{f}(); ' if f in real[1] else ''}{' '.join(f'anyrust_usual_{g}();' for g in always if g in names[f])}{f' anyrust_given_{f}(a);' if f in given else ''} }}\n" for f in sorted(found))
-    return "".join(f"static void anyrust_usual_{g}(void) {body}\n" for g, body in always.items()) + f'#line 1 "{Path(inputs).name}"\n{text}\n#line 1 "real.c"\n{real[0]}{both}', found
+    both = "".join(f"INPUT({f}) {{ {f'rom2rust_real_{f}(); ' if f in real[1] else ''}{' '.join(f'rom2rust_usual_{g}();' for g in always if g in names[f])}{f' rom2rust_given_{f}(a);' if f in given else ''} }}\n" for f in sorted(found))
+    return "".join(f"static void rom2rust_usual_{g}(void) {body}\n" for g, body in always.items()) + f'#line 1 "{Path(inputs).name}"\n{text}\n#line 1 "real.c"\n{real[0]}{both}', found
 
 
 def answers(inputs: str) -> dict[str, str]:
@@ -1257,7 +1257,7 @@ def kept_listing(cmd: list, source: Path, root: Path, work: Path) -> dict:
     and reading it takes half of the time of each."""
     clang = Path(cmd[0]).stat()
     what = json.dumps([OWN, clang.st_size, clang.st_mtime_ns, str(root), ["SOURCE" if x == source else str(x) for x in cmd]])
-    folder = Path(tempfile.gettempdir()) / "anyrust-listings"
+    folder = Path(tempfile.gettempdir()) / "rom2rust-listings"
     file = folder / hashlib.sha256(what.encode() + source.read_bytes()).hexdigest()
     busy, until = file.with_suffix(".busy"), time.monotonic() + 200
     try:
@@ -1354,7 +1354,7 @@ def build(clang: Path, flags: list[str], root: Path, file: str, lines: list[int]
     unit = root / (through or file)  # a header is compiled through a file that includes it
 
     def tick(what: str) -> None:
-        if os.environ.get("ANYRUST_TIMES"):
+        if os.environ.get("ROM2RUST_TIMES"):
             print(f"  {time.monotonic() - begun:6.1f} s so far: {what}", flush=True)
 
     base = [clang, *TARGET, "-w", "-iquote", unit.parent, *flags, "-isystem", BASE / "compat", f"-fmacro-prefix-map={root.as_posix()}/="]
@@ -1446,26 +1446,26 @@ def build(clang: Path, flags: list[str], root: Path, file: str, lines: list[int]
     for g, (t, n, ctype, defined, _) in globals_.items():
         if not defined:
             shim.append(f"__attribute__((weak)) __typeof__({g}[0]) {g}[256];" if _unsized(ctype) else f"__attribute__((weak)) __typeof__({g}) {g};")
-    shim.append("const Ref anyrust_globals[] = {" + "".join(f'{{"{g}", (void *){hex(src.fixed[g][0]) if g in src.fixed else "&" + g}, {types.desc(t)}, {f"(int)(sizeof {g} / sizeof {g}[0]) * {n // 256}" if "[]" in text and "(*" not in text and defined else n}, {(1 + bool(defined)) * bool(STEPS.search(text))}}}, ' for g, (t, n, text, defined, _) in globals_.items()) + "{0}};")
+    shim.append("const Ref rom2rust_globals[] = {" + "".join(f'{{"{g}", (void *){hex(src.fixed[g][0]) if g in src.fixed else "&" + g}, {types.desc(t)}, {f"(int)(sizeof {g} / sizeof {g}[0]) * {n // 256}" if "[]" in text and "(*" not in text and defined else n}, {(1 + bool(defined)) * bool(STEPS.search(text))}}}, ' for g, (t, n, text, defined, _) in globals_.items()) + "{0}};")
 
     told_answers, says = answers(inputs), []
 
     def stand_in(k, head: str, params, ret, ret_text, more: bool = False, more_: dict | None = None, kinds_: dict | None = None, tell: str = "") -> str:
         n = len(params)
         takes = [f"__typeof__({_param(text)}) p{i}" for i, (_, _, text) in enumerate(params)]
-        answer = "anyrust_stops();" if NEVER.search(json.dumps(more_)) else "" if ret[0] == "void" else f"__typeof__({_plain(ret_text)}) r; anyrust_answer(&r, {types.desc(ret)}); return r;"
+        answer = "rom2rust_stops();" if NEVER.search(json.dumps(more_)) else "" if ret[0] == "void" else f"__typeof__({_plain(ret_text)}) r; rom2rust_answer(&r, {types.desc(ret)}); return r;"
         if kinds_ and answer.startswith("__typeof__"):  # another struct for every fixed argument
-            answer = answer.replace("anyrust_answer(", "".join(f"if (p0 == ({k})) anyrust_answer(&r, {types.desc(t)}); else " for k, t in kinds_.items()) + "anyrust_answer(", 1)
-        if tell and not answer.startswith("anyrust_stops"):  # the folder inputs says what a sensible answer is
-            say = f"anyrust_say_{tell}({', '.join(['&r' if answer else '(void *)0', *(f'p{i}' for i in range(n))])});"
+            answer = answer.replace("rom2rust_answer(", "".join(f"if (p0 == ({k})) rom2rust_answer(&r, {types.desc(t)}); else " for k, t in kinds_.items()) + "rom2rust_answer(", 1)
+        if tell and not answer.startswith("rom2rust_stops"):  # the folder inputs says what a sensible answer is
+            say = f"rom2rust_say_{tell}({', '.join(['&r' if answer else '(void *)0', *(f'p{i}' for i in range(n))])});"
             answer = answer.replace(" return r;", f" {say} return r;") or say
-            rule = f"static void anyrust_say_{tell}({', '.join([(f'__typeof__({_plain(ret_text)})' if ret[0] != 'void' else 'void') + ' *r', *takes])})"
+            rule = f"static void rom2rust_say_{tell}({', '.join([(f'__typeof__({_plain(ret_text)})' if ret[0] != 'void' else 'void') + ' *r', *takes])})"
             shim.append(rule + ";")
             says.append(f"{rule} {told_answers[tell]}")
         if src.fixed and re.search(rf"\b(?:{WAITS.pattern})\b", head):
-            answer = "anyrust_waits(); " + answer
+            answer = "rom2rust_waits(); " + answer
         kinds = ", ".join(types.desc(types._flat(t)[0]) for _, t, _ in params) or "0"
-        return (f"__attribute__((noinline)) {head}({', '.join(takes + ['...'] * more) or 'void'}) {{ {f'__builtin_va_list v; __builtin_va_start(v, p{n - 1}); ' if more else ''}anyrust_called{'_more' if more else ''}({k}, {n}, (const void *const[]){{{', '.join(f'&p{i}' for i in range(n)) or '0'}}}, "
+        return (f"__attribute__((noinline)) {head}({', '.join(takes + ['...'] * more) or 'void'}) {{ {f'__builtin_va_list v; __builtin_va_start(v, p{n - 1}); ' if more else ''}rom2rust_called{'_more' if more else ''}({k}, {n}, (const void *const[]){{{', '.join(f'&p{i}' for i in range(n)) or '0'}}}, "
                 f"(const int[]){{{', '.join(f'sizeof p{i}' for i in range(n)) or '0'}}}, (const Ty *const[]){{{kinds}}}{f', p{n - 1}, v' if more else ''}); {answer} }}")
 
     seen_as = _taken_for(src, list(dict.fromkeys([*(name for name, *_ in chosen), *(f for _, _, used, _ in chosen for f in used["seen"] if f in src.bodies and src.inside(src.bodies[f]))])), types)
@@ -1489,18 +1489,18 @@ def build(clang: Path, flags: list[str], root: Path, file: str, lines: list[int]
         fields, _ = types.fields([(f, t, None) for f, t, _ in params], f"A_{name}")
         shim.append(f"static const Fld AF_{name}[] = {{{fields or '{0}'}}};\nstatic const Ty AT_{name} = {{K_REC, sizeof(A_{name}), 0, 0, AF_{name}, {len(params)}}};")
         shim.append(f"static __typeof__({name}) *volatile P_{name} = {name};")  # so that the compiler cannot work out the answer beforehand
-        call = f"P_{name}({', '.join(f'a->{f}' if f != 'anyrust_more' else ', '.join(f'((unsigned long long *)a->{f})[{i}]' for i in range(8)) for f, _, _ in params)})"
+        call = f"P_{name}({', '.join(f'a->{f}' if f != 'rom2rust_more' else ', '.join(f'((unsigned long long *)a->{f})[{i}]' for i in range(8)) for f, _, _ in params)})"
         keep = f"__typeof__({call}) v = {call}; __builtin_memcpy(ret, &v, sizeof v);" if ret[0] != "void" else call + ";"
         shim.append(f"static void C_{name}(void *args, void *ret) {{ A_{name} *a = args; {keep} }}")
         shim.append(f"static const long long L_{name}[] = {{{', '.join(f'{x}ll' for x in lits) or '0'}}};")
         size = "0" if ret[0] == "void" else f"sizeof(__typeof__({_plain(ret_text)}))"
         shim.append(f"static const short U_{name}[] = {{{', '.join(str(gnames.index(g)) for g in used['globals'] if g not in src.tables) or '0'}}};")
-        rows.append(f'{{"{name}", C_{name}, &AT_{name}, {size}, L_{name}, {len(lits)}, U_{name}, {len([g for g in used["globals"] if g not in src.tables])}, {f"(void (*)(void *))anyrust_shape_{name}" if name in shaped else 0}}}')
+        rows.append(f'{{"{name}", C_{name}, &AT_{name}, {size}, L_{name}, {len(lits)}, U_{name}, {len([g for g in used["globals"] if g not in src.tables])}, {f"(void (*)(void *))rom2rust_shape_{name}" if name in shaped else 0}}}')
     shim.append(shaping)
     chip = next((g for g in gnames if g in DEVICES and g in src.fixed), None)
-    shim.append(f"void *const anyrust_device = (void *){hex(src.fixed[chip][0]) if chip else 0};")
-    shim.append("const Fn anyrust_fns[] = {" + ",\n".join(rows) + f"}};\nconst int anyrust_nfns = {len(rows)};")
-    shim.append("const Ref anyrust_named[] = {" + "".join(f'{{"{f}", (void *){f}}}, ' for f in known_fns) + f"{{0}}}};\nconst int anyrust_nnamed = {len(known_fns)};")
+    shim.append(f"void *const rom2rust_device = (void *){hex(src.fixed[chip][0]) if chip else 0};")
+    shim.append("const Fn rom2rust_fns[] = {" + ",\n".join(rows) + f"}};\nconst int rom2rust_nfns = {len(rows)};")
+    shim.append("const Ref rom2rust_named[] = {" + "".join(f'{{"{f}", (void *){f}}}, ' for f in known_fns) + f"{{0}}}};\nconst int rom2rust_nnamed = {len(known_fns)};")
     # Function pointers in the inputs point to stand-ins that write down how they are called. Describing one type can bring up more of them.
     made, heads, rows, told = {}, [], [], {}
     for f in dict.fromkeys(f for _, _, used, _ in chosen for f in used["told"]):
@@ -1529,16 +1529,16 @@ def build(clang: Path, flags: list[str], root: Path, file: str, lines: list[int]
                 shim += bodies
             except Unsupported:
                 heads += [f"static void KF_{n}_{j}(void);" for j in range(3)]
-                shim += [f"void anyrust_outside(void); extern const char *anyrust_missing;\nstatic void KF_{n}_{j}(void) {{ anyrust_missing = \"a function behind a pointer\"; anyrust_outside(); }}" for j in range(3)]
+                shim += [f"void rom2rust_outside(void); extern const char *rom2rust_missing;\nstatic void KF_{n}_{j}(void) {{ rom2rust_missing = \"a function behind a pointer\"; rom2rust_outside(); }}" for j in range(3)]
             heads.append(f"static void *const KL_{n}[] = {{{', '.join([*(f'(void *)KF_{n}_{j}' for j in range(3)), *(f'(void *){f}' for f in real), '0'])}}};")
         types.c_tables()
     rows = [f'{{"{f}", (void *){f}}}' for f in fnames] + [f'{{"function {j + 1}", (void *)KF_{n}_{j}}}' for n in range(len(types.fns)) for j in range(3)]
-    shim.append("const Ref anyrust_fakes[] = {" + ", ".join([*rows, "{0}"]) + f"}};\nconst int anyrust_nfakes = {len(rows)};")
+    shim.append("const Ref rom2rust_fakes[] = {" + ", ".join([*rows, "{0}"]) + f"}};\nconst int rom2rust_nfakes = {len(rows)};")
     shim[shim.index("TABLES")] = "\n".join(heads) + "\n" + types.c_tables()
     (work / "shim.c").write_text("\n".join(shim), "utf-8")
     # A variable without a first value starts as zero, as it usually does in Rust. Otherwise the original would not give the same result twice.
     checks = ["-fstack-protector-strong", "-ftrivial-auto-var-init=zero", "-fno-inline", "-fsanitize-coverage=trace-pc,trace-cmp", "-fsanitize=signed-integer-overflow,shift-exponent,integer-divide-by-zero,null,array-bounds", "-fsanitize-trap=all", "-fno-strict-aliasing", "-fno-finite-loops", "-fno-delete-null-pointer-checks"]  # the last: a null pointer plus an index is an address like any other, for the port too
-    jobs = [[*base, "-I", BASE, *checks, "-O1", "-Dmain=anyrust_original_main", "-c", work / "shim.c", "-o", work / "shim.obj"],
+    jobs = [[*base, "-I", BASE, *checks, "-O1", "-Dmain=rom2rust_original_main", "-c", work / "shim.c", "-o", work / "shim.obj"],
             [clang, "--target=x86_64-pc-windows-msvc", "-w", *_windows(flags), "-I", BASE, "-O2", "-c", BASE / "engine.c", "-o", work / "engine.obj"]]
     with ThreadPoolExecutor(2) as pool:
         for r in pool.map(lambda c: leash.output(c, root), jobs):
@@ -1569,7 +1569,7 @@ def build(clang: Path, flags: list[str], root: Path, file: str, lines: list[int]
     tick("compiled")
     nm = leash.output([clang.parent / "llvm-nm.exe", "-u", work / "shim.obj"], root).stdout
     wanted_ = {x.split()[-1] for x in nm.splitlines() if x.strip()}
-    lines_ = ["void anyrust_outside(void); extern const char *anyrust_missing;"]
+    lines_ = ["void rom2rust_outside(void); extern const char *rom2rust_missing;"]
     known = {g["name"]: g for g in src.globals.values() if g.get("name")}
     for w in sorted(wanted_):
         if w in globals_ or w in fakes:
@@ -1577,17 +1577,17 @@ def build(clang: Path, flags: list[str], root: Path, file: str, lines: list[int]
         if w in known and src.inside(known[w]):
             lines_.append(f"char {w}[65536];")
         elif w not in known and w in src.protos and src.inside(src.protos[w]):
-            lines_.append(f'void {w}(void) {{ anyrust_missing = "{w}"; anyrust_outside(); }}')
+            lines_.append(f'void {w}(void) {{ rom2rust_missing = "{w}"; rom2rust_outside(); }}')
     (work / "stubs.c").write_text("\n".join(lines_), "utf-8")
     for _ in range(2):  # the second time with whatever the linker still missed
         r = leash.output([clang, "--target=x86_64-pc-windows-msvc", "-w", "-fno-builtin", "-c", work / "stubs.c", "-o", work / "stubs.obj"], root)
         if not r.returncode:
-            r = leash.output([*_linker(flags), "/ENTRY:anyrust_start", "/OUT:" + str(dll), work / "shim.obj", work / "engine.obj", work / "stubs.obj"], work)
+            r = leash.output([*_linker(flags), "/ENTRY:rom2rust_start", "/OUT:" + str(dll), work / "shim.obj", work / "engine.obj", work / "stubs.obj"], work)
         lost = set(re.findall(r"unresolved external symbol (\w+)", r.stdout))
         if not r.returncode or not lost:
             break
         with (work / "stubs.c").open("a", encoding="utf-8") as f:
-            f.writelines(f'\nvoid {x}(void) {{ anyrust_missing = "{x}"; anyrust_outside(); }}' for x in sorted(lost))
+            f.writelines(f'\nvoid {x}(void) {{ rom2rust_missing = "{x}"; rom2rust_outside(); }}' for x in sorted(lost))
     if r.returncode:
         raise RuntimeError("\n".join([x.strip() for x in r.stdout.splitlines() if "error" in x or "unresolved" in x][:4]))
 
@@ -1613,11 +1613,11 @@ def build(clang: Path, flags: list[str], root: Path, file: str, lines: list[int]
             fell[i] = "the comparison itself gave no answer"
         finally:
             took.setdefault(i, time.monotonic() - start)
-            if os.environ.get("ANYRUST_TIMES"):
+            if os.environ.get("ROM2RUST_TIMES"):
                 print(f"  {took[i]:.1f} s {chosen[i][0] if i >= 0 else 'types'} {n if i >= 0 else ''}", flush=True)
 
     cases = [DEVICE_CASES if DEVICES & set(used["globals"]) else CASES for _, _, used, _ in chosen]
-    with ThreadPoolExecutor(int(os.environ.get("ANYRUST_PROBES") or max(4, (os.cpu_count() or 4) // 3))) as pool:  # batch.py shares them out
+    with ThreadPoolExecutor(int(os.environ.get("ROM2RUST_PROBES") or max(4, (os.cpu_count() or 4) // 3))) as pool:  # batch.py shares them out
         shape_ = pool.submit(probe, -1, json.dumps([0 if types.c[k] is None else len(types.c[k][1] if types.c[k][0] == "bytes" else types.c[k]) for k in types.order]))
         found = list(pool.map(lambda i: probe(i, cases[i]), range(len(chosen))))
         slow = [i for i, got in enumerate(found) if not got and took[i] > PROBE_SECONDS and cases[i] > DEVICE_CASES]  # it works on a lot of memory: fewer inputs also tell a lot
@@ -1636,7 +1636,7 @@ def build(clang: Path, flags: list[str], root: Path, file: str, lines: list[int]
     for i, ((name, sig, used, _), got) in enumerate(zip(chosen, found)):
         if got and got[0] < 0:
             manual[name] = "the original does not give the same result twice"
-            if os.environ.get("ANYRUST_TIMES"):
+            if os.environ.get("ROM2RUST_TIMES"):
                 print("  " + got[2])
         elif not got or got[0] < ENOUGH:
             manual[name] = "random inputs do not get through the original" + (f": {got[2]}" if got and got[2] else f": {fell[i]}" if not got and i in fell else "")
@@ -1715,10 +1715,10 @@ fn original(name: &CStr) -> *mut c_void {{
 }}
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(()); // the original keeps its globals in one place
 fn connect() {{
-    let global: unsafe extern "C" fn(c_int) -> *mut c_void = unsafe {{ std::mem::transmute(original(c"anyrust_global")) }};
-    let fake: unsafe extern "C" fn(c_int) -> *mut c_void = unsafe {{ std::mem::transmute(original(c"anyrust_fake")) }};
-    let named: unsafe extern "C" fn(c_int) -> *mut c_void = unsafe {{ std::mem::transmute(original(c"anyrust_named_at")) }};
-    let pair: unsafe extern "C" fn(usize, *mut c_void) = unsafe {{ std::mem::transmute(original(c"anyrust_pair")) }};
+    let global: unsafe extern "C" fn(c_int) -> *mut c_void = unsafe {{ std::mem::transmute(original(c"rom2rust_global")) }};
+    let fake: unsafe extern "C" fn(c_int) -> *mut c_void = unsafe {{ std::mem::transmute(original(c"rom2rust_fake")) }};
+    let named: unsafe extern "C" fn(c_int) -> *mut c_void = unsafe {{ std::mem::transmute(original(c"rom2rust_named_at")) }};
+    let pair: unsafe extern "C" fn(usize, *mut c_void) = unsafe {{ std::mem::transmute(original(c"rom2rust_pair")) }};
     unsafe {{
         c_calls::connect("", std::ptr::null_mut()); // from now on this is a test
 {binds}
@@ -1728,7 +1728,7 @@ fn compare(which: c_int, cases: c_int, port: Port) {{
     let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     connect();
     let mut report = vec![0u8; 3000];
-    let run: unsafe extern "C" fn(c_int, c_int, Port, *mut u8, c_int, *mut c_int) -> c_int = unsafe {{ std::mem::transmute(original(c"anyrust_run")) }};
+    let run: unsafe extern "C" fn(c_int, c_int, Port, *mut u8, c_int, *mut c_int) -> c_int = unsafe {{ std::mem::transmute(original(c"rom2rust_run")) }};
     let compared = unsafe {{ run(which, cases, port, report.as_mut_ptr(), 3000, std::ptr::null_mut()) }};
     let text = CStr::from_bytes_until_nul(&report).unwrap().to_string_lossy();
     assert!(compared >= 0, "{{text}}");
@@ -1749,13 +1749,13 @@ def rust_test(plan: dict, crate: str, module: str, dll: str, calls: str = "") ->
                 checks.append(f'    assert_eq!(std::mem::offset_of!({name}, {ident(f)}) as c_int, offset({i}, {j}), "position of {types.name(k)}.{f}");')
     sizes = ""
     if checks:
-        sizes = ('#[test]\nfn types_match_the_original() {\n    let size: unsafe extern "C" fn(c_int) -> c_int = unsafe { std::mem::transmute(original(c"anyrust_size")) };\n'
-                 '    let offset: unsafe extern "C" fn(c_int, c_int) -> c_int = unsafe { std::mem::transmute(original(c"anyrust_offset")) };\n    unsafe {\n' + "\n".join("    " + x for x in checks) + "\n    }\n}\n")
+        sizes = ('#[test]\nfn types_match_the_original() {\n    let size: unsafe extern "C" fn(c_int) -> c_int = unsafe { std::mem::transmute(original(c"rom2rust_size")) };\n'
+                 '    let offset: unsafe extern "C" fn(c_int, c_int) -> c_int = unsafe { std::mem::transmute(original(c"rom2rust_offset")) };\n    unsafe {\n' + "\n".join("    " + x for x in checks) + "\n    }\n}\n")
     for i, name, (params, ret, _) in plan["auto"]:
         fields = " ".join(f"{ident(p)}: {types.rust(t, 'c_types::')}," for p, t, _ in params)
         keep = f"(ret as *mut {types.rust(ret, 'c_types::')}).write_unaligned(v);" if ret[0] != "void" else ""
         kind = "" if ret[0] == "void" else ": " + types.rust(ret, "c_types::")
-        more = " let more = *(a.anyrust_more as *const [u64; 8]);" if any(p == "anyrust_more" for p, _, _ in params) else ""  # on the stack, where C keeps them
+        more = " let more = *(a.rom2rust_more as *const [u64; 8]);" if any(p == "rom2rust_more" for p, _, _ in params) else ""  # on the stack, where C keeps them
         tests.append(f"""#[test]
 fn {ident(name)}() {{
     #[repr(C)]
@@ -1764,7 +1764,7 @@ fn {ident(name)}() {{
     unsafe extern "C" fn call(args: *mut c_void, ret: *mut c_void) -> c_int {{
         let done = catch_unwind(AssertUnwindSafe(|| unsafe {{
             let a = *(args as *const Args);{more}
-            let v{kind} = code::{ident(name)}({', '.join('a.' + ident(p) if p != 'anyrust_more' else 'more.as_ptr() as *mut i8' for p, _, _ in params)});
+            let v{kind} = code::{ident(name)}({', '.join('a.' + ident(p) if p != 'rom2rust_more' else 'more.as_ptr() as *mut i8' for p, _, _ in params)});
             {keep}
         }}));
         done.is_err() as c_int
@@ -2014,7 +2014,7 @@ def join_ports(path: Path, ported: dict[str, tuple[str, str]]) -> None:
         if (own := m[1].rpartition("__")[0]) in ported and m[1] not in ported:  # one kind of call to a function that takes any number of arguments
             module, name = ported[own]
             wants, given = takes(module, name)[0], [x for x in m[2].split(", ") if x]
-            if len(wants) > len(given) + 1 or not re.search(rf"\bfn {re.escape(ident(name))}\([^\n]*\banyrust_more: ", path.with_name(module + ".rs").read_text("utf-8")):
+            if len(wants) > len(given) + 1 or not re.search(rf"\bfn {re.escape(ident(name))}\([^\n]*\brom2rust_more: ", path.with_name(module + ".rs").read_text("utf-8")):
                 return m[0]
             n = len(wants) - 1
             return f"    {{ let more = [{', '.join([f'{x} as u64' for x in given[n:]] + ['0'])}]; crate::{module}::{ident(name)}({', '.join([*given[:n], 'more.as_ptr() as *mut i8'])}) }} // PORT {m[1]}({m[2]})"
@@ -2063,8 +2063,8 @@ def _unseen(item: str) -> str:
 def add_items(path: Path, items: dict[str, str]) -> None:
     text = path.read_text("utf-8") if path.is_file() else HEADS[path.name]
     for name, item in items.items():
-        if name == "anyrust_real" and (path.parent / "c_data.rs").is_file():  # what a 32-bit pointer of a script stands for
-            item = re.sub(r'panic!\("anyrust_real is not ported yet"\).*', lambda _: "crate::c_data::real(" + re.search(r"fn anyrust_real\((\w+)", item)[1] + ").cast()", item)
+        if name == "rom2rust_real" and (path.parent / "c_data.rs").is_file():  # what a 32-bit pointer of a script stands for
+            item = re.sub(r'panic!\("rom2rust_real is not ported yet"\).*', lambda _: "crate::c_data::real(" + re.search(r"fn rom2rust_real\((\w+)", item)[1] + ").cast()", item)
         if m := re.search(rf"^// ITEM {re.escape(name)}\n(.*?)\n// END\n", text, re.M | re.S):
             old, new = (x.split("\n")[0] for x in (m[1], item))
             if old != new and old.startswith("/// C: ") and _any_length(old) == _any_length(new) and "[]" in old + new:

@@ -1,6 +1,6 @@
-"""rom2rust console: put the GBA around a ported game, so that the whole program runs: screen, interrupts, copying, its ROM's functions, clock, save chip and controller.
+"""rom2rust console: put the GBA around a ported game, so that the whole program runs: screen, sound, interrupts, copying, its ROM's functions, clock, save chip and controller.
 
-console_base/gba/ is copied each time. The links that belong to the game (`src/gba_links.rs`) and the app (`src/game.rs`) are written once and then left alone.
+console_base/gba/ is copied each time. The links that belong to the game (`src/gba_links.rs`), Nintendo's music player (`src/music.rs`, for games that have it) and the app (`src/game.rs`) are written once and then left alone.
 Run it again after the pipeline has written any port: the changes in the ports are only added where they are missing."""
 import re
 from pathlib import Path
@@ -46,7 +46,7 @@ def _write(path: Path, old: str, new: str) -> bool:
     return new != old
 
 
-def lead(text: str, ours: set[str], src: Path) -> tuple[str, set[str]]:
+def lead(text: str, ours: set[str], src: Path, module: str = "gba") -> tuple[str, set[str]]:
     """Calls to the console's functions go to gba/. A game's own version is kept, unless it only talks to a chip on the cartridge."""
     led, own = set(), {}
 
@@ -55,7 +55,7 @@ def lead(text: str, ours: set[str], src: Path) -> tuple[str, set[str]]:
         if name not in ours:
             return m[0]
         to = re.match(r" *crate::(\w+)::(?:r#)?(\w+)\(", body)
-        if to and to[1] != "gba":
+        if to and to[1] != module:
             if to[1].startswith("port_"):
                 if not CHIP.search(name):
                     return m[0]
@@ -66,7 +66,7 @@ def lead(text: str, ours: set[str], src: Path) -> tuple[str, set[str]]:
                     return m[0]
         led.add(name)
         given = ", ".join(x.split(":")[0].strip() + " as _" for x in re.findall(r"(?:r#)?\w+: ", m[3]))
-        return f"{m[1]}    crate::gba::{name}({given}){' as _' if m[4] else ''}{m[6]}"
+        return f"{m[1]}    crate::{module}::{name}({given}){' as _' if m[4] else ''}{m[6]}"
     return ITEM.sub(one, text), led
 
 
@@ -89,6 +89,20 @@ def _start(src: Path) -> str | None:
             if re.search(rf'^pub unsafe extern "C-unwind" fn {name}\(\)', f.read_text("utf-8"), re.M):
                 return f"let _ = crate::{f.stem}::{name}();"
     return None
+
+
+def music(src: Path, calls: str) -> tuple[str, str | None]:
+    """Nintendo's music player has its inner part in assembly (m4a_1.s), so no card has it. If this game's C has the rest, write that part for it."""
+    at, types = src / "music.rs", (src / "c_types.rs").read_text("utf-8")
+    pitch = next((f.stem for f in sorted(src.glob("port_*.rs")) if re.search(r"^pub unsafe extern \"C-unwind\" fn MidiKeyToFreq\(", f.read_text("utf-8"), re.M)), None)
+    missing = {m[2] for m in ITEM.finditer(calls) if "is not ported yet" in m[5]}
+    if at.is_file():
+        return lead(calls, missing & set(OWN.findall(at.read_text("utf-8"))), src, "music")[0], None
+    if "SoundMain" not in missing or not pitch or not all(re.search(rf"^pub struct {x}\b", types, re.M) for x in ("SoundInfo", "SoundChannel", "MusicPlayerTrack")):
+        return calls, None
+    text = (BASE / "m4a.rs").read_text("utf-8").replace("port_src_m4a_c_001a", pitch)
+    at.write_text(text, "utf-8", newline="\n")
+    return lead(calls, missing & set(OWN.findall(text)), src, "music")[0], "Written: src/music.rs, Nintendo's music player with its mixer. Listen to a song and compare it with the original: gba-headless --hear"
 
 
 def install(project: Path) -> str:
@@ -128,6 +142,9 @@ def install(project: Path) -> str:
     new, led = lead(text, ours, src)
     # A number that no pointer got from to_32 can be the address of a script or a table from assembly.
     new = new.replace("{ 0 => v as *mut T, place =>", "{ 0 => { let told = crate::c_data::real(low as u32); if told.is_null() { v as *mut T } else { told.cast() } } place =>")
+    new, told = music(src, new)
+    if told:
+        said.append(told)
     _write(calls, text, new)
     said.append(f"{len(led)} functions of the console are led to src/gba/.")
     changed = 0
@@ -137,7 +154,7 @@ def install(project: Path) -> str:
     said.append(f"{changed} ports changed: copies are done when they start, and time passes in loops that wait.")
     lib = src / "lib.rs"
     text = lib.read_text("utf-8")
-    missing = [m for m in ("gba", "gba_links") if not re.search(rf"^\s*pub mod {m};", text, re.M)]
+    missing = [m for m in ("gba", "gba_links", *(["music"] if told else [])) if not re.search(rf"^\s*pub mod {m};", text, re.M)]
     if missing:
         at = m.start() if (m := re.search(r"^(?:pub )?mod ", text, re.M)) else len(text)
         lib.write_text(text[:at] + "".join(f"pub mod {x};\n" for x in missing) + text[at:], "utf-8", newline="\n")

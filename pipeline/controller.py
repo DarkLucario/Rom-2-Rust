@@ -5,7 +5,7 @@ from pipeline import common
 
 KIT = Path(__file__).resolve().parents[1] / "controller_files"
 FILES = {"gamepad.rs": "src/gamepad.rs", "gamepad_android.rs": "src/gamepad_android.rs",
-         "GamepadBridge.java": "android/java/anyrust/input/GamepadBridge.java"}
+         "GamepadBridge.java": "android/java/rom2rust/input/GamepadBridge.java"}
 
 
 def install(project: Path) -> str:

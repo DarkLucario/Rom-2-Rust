@@ -42,7 +42,7 @@ def pictures(project: Path, exe: Path, wants: dict) -> tuple[bool | None, str]:
     if exe.stem != "play":
         return None, "Not done: this project has no `examples/play.rs` that writes its pictures."
     clock, keys = str(wants.get("clock", 1766650000)), [str(project / wants["buttons"])] if wants.get("buttons") else []
-    with tempfile.TemporaryDirectory(prefix="anyrust-qa-") as t:
+    with tempfile.TemporaryDirectory(prefix="rom2rust-qa-") as t:
         a = leash.output([str(emulator), str(rom), "--frames", str(frames + lag), "--clock", clock, "--out", t + "/original", *(["--input", *keys] if keys else [])], project, 600)
         b = leash.run([str(exe), t + "/port", str(frames), clock, *keys], cwd=project, env={**os.environ, "LATE": wants["late"]} if wants.get("late") else None, timeout=600,
                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf8", errors="replace")
