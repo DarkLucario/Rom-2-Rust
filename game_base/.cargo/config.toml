@@ -1,0 +1,12 @@
+# Two functions with the same content must not become one: the game compares addresses of functions ("is this the bag or the party?").
+# Rust has only this switch for it, and wants RUSTC_BOOTSTRAP to allow it. Without it, luck decides at every build.
+[env]
+RUSTC_BOOTSTRAP = "1"
+[target.'cfg(all())']
+rustflags = ["-Z", "merge-functions=disabled"]
+# The linker of Windows would join them as well.
+[target.'cfg(target_env = "msvc")']
+rustflags = ["-C", "link-arg=/OPT:NOICF"]
+# Newer Android devices use 16 KB memory pages.
+[target.aarch64-linux-android]
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]

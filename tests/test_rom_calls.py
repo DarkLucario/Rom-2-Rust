@@ -1,0 +1,216 @@
+"""The comparison of a port with a GBA ROM, function by function. A small ROM is built from C, but the pipeline only sees the ROM and what Ghidra would say about it
+(written here by hand, so that Ghidra is not needed: test_roms.py runs it). Right ports must pass, and every mistake must be noticed. Needs the Android NDK and MSVC."""
+import json
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from pipeline import leash, cards, rom_calls, runner
+from test_roms import CRT, link
+
+GAME = """typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32; typedef short s16;
+#define N __attribute__((noinline))
+#define TOTAL (*(volatile u32 *)0x03000010)
+#define LEVEL ((volatile u16 *)0x03000020)
+N u32 Add(u32 a, u32 b) { TOTAL += a; return TOTAL ^ b; }
+N void Fill(u8 *to, u32 v, u32 n) { for (u32 i = 0; i < n; i++) to[i] = v + i; }
+N int Local(s16 *p, int n) { u8 list[8]; Fill(list, n, 8); return p[1] < 0 ? list[2] : list[n & 7] + p[0]; }
+N void Screen(u32 v) { *(volatile u16 *)0x04000000 = v | 0x40; if (LEVEL[3] == 0x1234) *(volatile u16 *)0x04000002 = v; }
+N u32 Through(u32 (*f)(u32, u32), u32 a) { return a == 77 ? 5 : f(a, 3) + a; }
+N int Divide(int a, int b) { register int x asm("r0") = a; register int y asm("r1") = b; asm volatile("swi 6" : "+r"(x), "+r"(y) :: "r3"); return x + y; }
+N u16 *Never(void) { register u32 x asm("r4"); asm volatile("" : "=r"(x)); return (u16 *)(x + 1); }
+/* Two bytes at a time from any address: the decompiler shows one 16-bit number. */
+N u32 Pair(u32 n) { u8 *p = (u8 *)0x03000040 + (n & 63); u32 v = p[0] | p[1] << 8; p[2] = v + 1; p[3] = (v + 1) >> 8; return v; }
+/* The order of its call and its write depends on a register that nobody gives it. That once made the recorder crash. */
+N u32 Shift(u32 a) { register u32 x asm("r4"); asm volatile("" : "=r"(x)); u32 odd = x & 1; volatile u32 *io = (volatile u32 *)0x040000A0; if (odd) *io = 0x7FFFFFF0; a = Add(a, 1); if (!odd) *io = 0x7FFFFFF0; return a; }
+int game_main(void) { u8 b[4]; s16 s[2] = {1, 2}; Fill(b, 1, 4); Screen(Local(s, 3) + Through(Add, 4) + Divide(9, 2) + Pair(5) + (u32)Never() + Shift(2)); return b[1]; }
+"""
+# name: arguments, result bytes, what a decompiler shows, the port
+F = {
+    "Add": ("r0:4,r1:4", 4, "uint Add(uint param_1,uint param_2)", "{ m.set32(0x03000010, m.u32(0x03000010) + param_1); m.u32(0x03000010) ^ param_2 }"),
+    "Fill": ("r0:4*,r1:4,r2:4", 0, "void Fill(char *param_1,int param_2,uint param_3)", "{ for i in 0..param_3 { m.set8(param_1 + i, param_2 + i); } }"),
+    "Local": ("r0:4*,r1:4", 4, "int Local(short *param_1,uint param_2)", "{ let list = m.local(8); m.FUN_Fill(list, param_2, 8);\n    if m.i16(param_1 + 2) < 0 { m.u8(list + 2) as u32 } else { (m.u8(list + (param_2 & 7)) as i32 + m.i16(param_1) as i32) as u32 } }"),
+    "Screen": ("r0:4", 0, "void Screen(uint param_1)", "{ m.set16(0x04000000, param_1 | 0x40); if m.u16(0x03000020 + 6) == 0x1234 { m.set16(0x04000002, param_1); } }"),
+    # The second argument is missing here, as when Ghidra overlooks one. And it says void, but game_main uses the result.
+    "Through": ("r0:4*", 0, "void Through(code *param_1)", "{ if param_2 == 77 { return 5; } m.call(param_1, &[param_2, 3]) as u32 + param_2 }"),
+    "Divide": ("r0:4,r1:4", 4, "int Divide(int param_1,int param_2)", "{ let r = m.bios(6, &[param_1, param_2]); r[0] + r[1] }"),
+    "Pair": ("r0:4", 4, "uint Pair(uint param_1)", "{ let p = 0x03000040 + (param_1 & 63); let v = m.u16(p) as u32; m.set16(p + 2, v + 1); v }"),
+    "Never": ("-", 4, "int Never(void)", "{ 0 }"),
+}
+RIGHT = {n: v[3] for n, v in F.items()}
+WRONG = {"Add": ("^ param_2", "^ param_2 & 0x7fffffff", "Return value"), "Fill": ("0..param_3", "0..param_3 + 1", "the original does not"), "Local": ("m.i16(param_1) as i32", "m.u16(param_1) as i32", "Return value"),
+         "Screen": ("0x1234", "0x1235", "0x04000002"), "Through": ("77", "78", "where the original"), "Divide": ("r[0] + r[1]", "r[0]", "Return value"), "Pair": ("v + 1", "v + 2", "The memory at")}
+BIOS = """
+#[test]
+fn bios() {
+    let mut m = Gba::new(vec![], 0x0800_0000, |_| None);
+    let bytes = |m: &Gba, a: u32, n: u32| (0..n).map(|i| m.u8(a + i)).collect::<Vec<_>>();
+    assert_eq!(m.bios(6, &[-7i32 as u32, 2]), [-3i32 as u32, -1i32 as u32, 3]);
+    assert_eq!(m.bios(7, &[2, 9])[0], 4);
+    assert_eq!(m.bios(8, &[99])[0], 9);
+    for (i, b) in [0x10u8, 10, 0, 0, 0b0010_0000, b'a', b'b', 0x40, 0x01, b'!', 0].iter().enumerate() { m.set8(0x0200_0000 + i as u32, *b); }
+    m.bios(17, &[0x0200_0000, 0x0200_0100]);
+    assert_eq!(bytes(&m, 0x0200_0100, 11), b"ababababa!\\0");
+    m.bios(18, &[0x0200_0000, 0x0600_0000]);
+    assert_eq!(bytes(&m, 0x0600_0000, 10), b"ababababa!");
+    for (i, b) in [0x30u8, 6, 0, 0, 0x81, 7, 1, 8, 9].iter().enumerate() { m.set8(0x0200_0000 + i as u32, *b); }
+    m.bios(20, &[0x0200_0000, 0x0200_0200]);
+    assert_eq!(bytes(&m, 0x0200_0200, 7), [7, 7, 7, 7, 8, 9, 0]);
+    m.bios(11, &[0x0200_0200, 0x0200_0300, 3]);
+    assert_eq!(bytes(&m, 0x0200_0300, 7), [7, 7, 7, 7, 8, 9, 0]);
+    m.bios(12, &[0x0200_0200, 0x0200_0400, 1 << 24 | 8]);
+    assert_eq!(bytes(&m, 0x0200_0400, 33), [[7u8; 32].to_vec(), vec![0]].concat());
+    // An own size and no turn: the numbers of the matrix are the size itself.
+    for (i, v) in [0x100u32, 0x80, 0].iter().enumerate() { m.set16(0x0200_0500 + i as u32 * 2, *v); }
+    m.bios(15, &[0x0200_0500, 0x0700_0006, 1, 8]);
+    assert_eq!([6, 14, 22, 30].map(|a| m.u16(0x0700_0000 + a)), [0x100, 0, 0, 0x80]);
+    // A copy that starts at once, numbers at an odd address (byte by byte), and memory that shows up twice.
+    m.set32(0x0400_00D4, 0x0200_0200); m.set32(0x0400_00D8, 0x0300_0000); m.set32(0x0400_00DC, 0x8400_0001u32);
+    assert_eq!((m.u32(0x0300_0000), m.u16(0x0400_00DE)), (0x0707_0707, 0x0400));
+    m.set32(0x0300_0004, 0x4433_2211);
+    assert_eq!((m.u32(0x0300_0005), m.u32(0x0300_8004), shl(1, 32), asr(-8, 40)), (0x0044_3322, 0x4433_2211, 0, -1));
+    m.set16(0x0300_0005, 0xAABB);
+    assert_eq!((m.u32(0x0300_0004), m.i16(0x0300_0005)), (0x44AA_BB11, 0xAABBu16 as i16));
+}
+"""
+
+
+def answer(prompt, bodies):
+    heads = {m[1]: m[0] for m in re.finditer(r"^pub fn FUN_(\w+)\([^\n]*\{$", prompt, re.M)}
+    return "```rust\n" + "\n".join(heads[n][:-1] + bodies[n] for n in heads if f"The C of FUN_{n}:" in prompt) + "\n```"
+
+
+class RomCalls(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        t = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        cls.addClassCleanup(t.cleanup)
+        cls.top = Path(t.name).resolve()
+        code, at = link(cls.top / "build", 0x08000000, {"crt.s": CRT, "game.c": GAME})
+        rom = bytearray(code)
+        rom[4:0xA0], rom[0xB2] = bytes(156), 0x96
+        rom[0xA0:0xB2] = b"TEST        TEST01"
+        rom[0xBD] = (-sum(rom[0xA0:0xBD]) - 0x19) & 0xFF
+        cls.rom = cls.top / "test.gba"
+        cls.rom.write_bytes(rom)
+        cls.at = at
+        found = cls.top / "found"
+        found.mkdir()
+        ends = sorted(at.values()) + [0x08000000 + len(code)]
+        rows, c = [], []
+        for n, (arguments, size, head, _) in sorted(F.items(), key=lambda x: at[x[0]]):
+            last = ends[ends.index(at[n]) + 1] - 1
+            rows.append(f"FUN_{n}\t{at[n]:08x}\tT\t{at[n]:08x}-{last:08x}\t{arguments}\t{size}")
+            c.append(f"// address {at[n]:08x}, {last - at[n] + 1} bytes\n{re.sub(rf'{n}(?=[(])', 'FUN_' + n, head)}\n\n{{\n  DAT_03000010 = DAT_03000010;{' iVar1 = FUN_Through(FUN_Add);' if n == 'Never' else ''}\n}}\n")
+        (found / "recovered.c").write_text("\n".join(c), "utf-8", newline="\n")
+        (found / "functions.tsv").write_text("\n".join(rows) + "\n", "utf-8")
+        (found / "memory.tsv").write_text(f"{at['Add']:08x}\tDAT_03000010\t03000010\t4\tuint\n", "utf-8")
+        cls.port, cls.work = cls.top / "port", cls.top / "work"
+        subprocess.run(["cargo", "new", "--lib", "--vcs", "none", str(cls.port)], check=True, capture_output=True)
+        with mock.patch.object(cards, "decompile", lambda source, folder: found):
+            cards.split(cls.rom, cls.work)
+        cls.said = cards.original(cls.work, "recovered-c-001", cls.port, [])
+        cls.data = json.loads((cls.work / ".anyrust/cards.json").read_text("utf-8"))
+        cls.ids = [k for k in cls.data.get("generated", {})] or [c["id"] for c in cls.data["cards"] if c["kind"] == "logic"]
+
+    def write(self, bodies):
+        stub = (self.work / ".anyrust/compare" / self.cid / "stub.rs").read_text("utf-8")
+        for n, b in bodies.items():
+            stub = re.sub(r'(?<=\{\n)    todo!\("port FUN_%s"\)' % n, lambda _: "    " + b, stub)
+        (self.port / "src" / f"port_{self.cid.replace('-', '_')}.rs").write_text(stub, "utf-8", newline="\n")
+
+    def test_all(self):
+        # A function that depends on a register nobody gives it cannot be compared. It is set apart, and the rest goes on.
+        self.assertIn("cannot compare FUN_Never", self.said)
+        self.assertEqual({int(a): n for a, n in self.data["hidden"].items()}, {self.at["Through"]: 2})
+        logic = {c["id"]: c["defines"] for c in self.data["cards"]}
+        self.assertEqual(sorted(sum(logic.values(), [])), sorted("FUN_" + n for n in F))
+        for self.cid in [k for k, v in logic.items() if v != ["FUN_Never"]]:
+            self.assertIn("The comparison with the ROM is ready", cards.original(self.work, self.cid, self.port, []))
+            names = [n[4:] for n in logic[self.cid]]
+            text = (self.port / "src" / f"port_{self.cid.replace('-', '_')}.rs").read_text("utf-8")
+            if "Through" in names:
+                self.assertIn("fn FUN_Through(m: &mut Gba, param_1: u32, param_2: u32) -> u32", text)
+            if "Add" in names:
+                self.assertIn("DAT_03000010 is a uint: 4 bytes", text)
+            self.write({n: RIGHT[n].replace(*WRONG[n][:2]) for n in names})
+            with self.assertRaisesRegex(RuntimeError, rf"0 of {len(names)} functions match"):
+                cards.finish(self.work, self.cid, [])
+            tests = leash.run(["cargo", "test", "--offline", "--no-fail-fast", "--test", "original_" + self.cid.replace("-", "_")], cwd=self.port, capture_output=True, text=True, encoding="utf8").stdout
+            for n in names:
+                self.assertRegex(tests, rf"FUN_{n} differs from the original on test input[^\n]*\n[^\n]*{WRONG[n][2]}", n)
+            # The runner: a first answer with a mistake, a call in the wrong form and a shift that only the real build refuses (cargo check does not), then the right one.
+            self.write({})
+            asked = []
+
+            def ask(model, prompt, limit, heat, system=""):
+                self.assertIn("functions of a GBA game", system)
+                asked.append(prompt)
+                return answer(prompt, {n: b.replace("m.FUN_Fill(", "FUN_Fill(m, ").replace("77", "78" if len(asked) == 1 else "77").replace("v + 1)", "(v + 1) >> 448u32)" if len(asked) == 1 else "v + 1)") for n, b in RIGHT.items()}), False
+            lines = []
+            self.assertEqual(runner._do(self.work, self.cid, self.port, "Model", ask, 3, 5, lines.append), "done", lines)
+            self.assertLessEqual(len(asked), 3)
+        self.assertEqual({k for k, v in cards._load(self.work)[1].items() if v["state"] == "done"}, {k for k, v in logic.items() if v != ["FUN_Never"]})
+        # A card that cannot be recorded at all is set aside with the reason. The runner does not take that for a broken PC.
+        never = next(k for k, v in logic.items() if v == ["FUN_Never"])
+        self.assertEqual(runner._do(self.work, never, self.port, runner.NONE, None, 0, 5, [].append), "blocked")
+        self.assertIn("FUN_Never: ", cards._load(self.work)[1][never]["reason"])
+        with (self.port / "src/gba.rs").open("a", encoding="utf-8") as f:
+            f.write(BIOS)
+        p = leash.run(["cargo", "test", "--offline", "--lib"], cwd=self.port, capture_output=True, text=True, encoding="utf8")
+        self.assertEqual(p.returncode, 0, p.stdout[-2000:] + p.stderr[-2000:])
+
+    def one(self, at, last, mode="T", arguments=(["r0:4"],), result=4):
+        return {"name": f"FUN_{at:08x}", "address": at, "thumb": mode == "T", "ranges": f"{at:08x}-{last:08x}", "arguments": list(arguments), "result": result, "c": "", "memory": []}
+
+    def test_calls_at_other_places_in_the_record(self):
+        at = self.at["Shift"]
+        known = {at: self.one(at, min(x for x in self.at.values() if x > at) - 1)}
+        with tempfile.TemporaryDirectory() as t:
+            got = rom_calls.record(self.rom, 0x08000000, known, [at], Path(t))
+        self.assertGreater(got[at]["unstable"], 0)
+
+    def test_a_crash_costs_one_function(self):
+        known, ran = {a: self.one(a, a + 7) for a in range(0x08000100, 0x08000200, 16)}, []
+
+        def run(cmd, **kw):
+            mine = [int(x.split("\t")[0], 16) for x in Path(cmd[3]).read_text().splitlines() if x.split("\t")[2] == "1"]
+            ran.append(mine)
+            bad = 0x08000130 in mine
+            return subprocess.CompletedProcess(cmd, 3221225477 if bad else 0, "" if bad else "".join(f"{a:08x}\t1\t1\t1\t1\t1,0,0,0,0\t0\t0\t\t00000000 00000000\n" for a in mine), "")
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(leash, "run", run):
+            got = rom_calls.record(self.rom, 0x08000000, known, list(known), Path(t))
+        self.assertEqual({a for a, r in got.items() if not r["cases"]}, {0x08000130})
+        self.assertEqual(set(got), set(known))
+        self.assertIn("recorder itself stopped", rom_calls._failed(known[0x08000130], got[0x08000130]))
+
+    def test_code_that_was_copied_to_ram(self):
+        code = struct.pack("<4I", 0xE0800001, 0xE2800007, 0xE12FFF1E, 0)  # add r0,r0,r1; add r0,#7; bx lr
+        rom = self.top / "ram.gba"
+        rom.write_bytes(self.rom.read_bytes().ljust(0x4000, b"\0") + code)
+        known = {0x03000100: self.one(0x03000100, 0x0300010B, "A", (["r0:4"], ["r1:4"]))}
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(rom_calls.roms, "copied", lambda data: [(0x08004000, 0x03000100, 16)]):
+            got = rom_calls.record(rom, 0x08000000, known, [0x03000100], Path(t))[0x03000100]
+        self.assertGreater(got["cases"], 0)
+        self.assertEqual(got["reached"], got["all"])
+
+    def test_brackets(self):
+        for before, after in (("x = a + (b & 7) >>/*u32*/ 3;", "x = (a + (b & 7)) >>/*u32*/ 3;"), ("v = b + (short)*p >> 2 & 1;", "v = ((b + (short)*p) >> 2) & 1;"), ("y = (int)-x << 3;", "y = (int)-x << 3;"),
+                              ("f(a + 1,*(short *)&D | c);", "f(a + 1,*(short *)&D | c);"), ("if (a & 1 && b * 2 + 1 & 3) return a ^ b + 1;", "if (a & 1 && (b * 2 + 1) & 3) return a ^ (b + 1);"), ('p("a + b >> 3", \'|\');', 'p("a + b >> 3", \'|\');')):
+            self.assertEqual(rom_calls.brackets("int f(void)\n{ " + before + " }"), "int f(void)\n{ " + after + " }")
+
+    def test_the_return_address_is_no_result(self):
+        void = "int F(void)\n{\n  int in_lr;\n  G(); /* it does not return */\n  return in_lr;\n}"
+        self.assertEqual(rom_calls.tidy(void, 4), ("void F(void)\n{\n  G(); /* it does not return */\n  return;\n}", 0))
+        self.assertEqual(rom_calls.tidy("undefined8 F(void)\n{\n  int in_lr;\n  return CONCAT44(in_lr,x);\n}", 8), ("undefined4 F(void)\n{\n  return x;\n}", 4))
+
+
+if __name__ == "__main__":
+    unittest.main()

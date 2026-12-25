@@ -1,0 +1,30 @@
+[package]
+name = "game-base"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+android-activity = { version = "0.6.1", features = ["native-activity"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+
+# For trying it on the PC, and for the search for crashes: quick to build, quick enough to run, and a crash has a line number.
+[profile.play]
+inherits = "release"
+lto = "off"
+codegen-units = 64
+opt-level = 1
+strip = false
+debug = "line-tables-only"
+overflow-checks = false
+
+[profile.test]
+opt-level = 1
+debug-assertions = false  # C reads odd addresses. Rust would end the test there, before anything is compared
+overflow-checks = true

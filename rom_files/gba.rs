@@ -1,0 +1,717 @@
+//! The memory of the GBA, for programs that were ported from a ROM. Copied into the project by the pipeline: do not change it there.
+//!
+//! The port keeps every value at the address where the original has it, so each function can be compared with the ROM.
+//! `Check` does that: it replays what `rom_engine/record.c` wrote down.
+#![allow(clippy::all)]
+use std::cell::RefCell;
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+
+const EWRAM: usize = 0x40000;
+const IO: usize = EWRAM + 0x8000;
+const PALETTE: usize = IO + 0x400;
+const VRAM: usize = PALETTE + 0x400;
+const OAM: usize = VRAM + 0x18000;
+const SAVE: usize = OAM + 0x400;
+const ALL: usize = SAVE + 0x10000;
+const STACK: u32 = 0x0300_7E00;
+/// The pseudo-C calls the return address so. Games only put it into error messages.
+#[allow(non_upper_case_globals)]
+pub const in_lr: u32 = 0x0FF1;
+
+/// Any whole number, so that addresses and values need no casts.
+pub trait Word: Copy {
+    fn word(self) -> u32;
+}
+macro_rules! word { ($($t:ty)*) => { $(impl Word for $t { #[inline] fn word(self) -> u32 { self as u32 } })* } }
+word!(u8 i8 u16 i16 u32 i32 u64 i64 usize isize bool);
+
+/// Shifts as the console does them: 32 or more gives 0, or only the sign for `asr`.
+pub fn shl(v: impl Word, n: impl Word) -> u32 { v.word().checked_shl(n.word() & 255).unwrap_or(0) }
+pub fn lsr(v: impl Word, n: impl Word) -> u32 { v.word().checked_shr(n.word() & 255).unwrap_or(0) }
+pub fn asr(v: impl Word, n: impl Word) -> i32 { v.word() as i32 >> (n.word() & 255).min(31) }
+/// Two values side by side, as in the pseudo-C: the first one is the upper half.
+pub fn concat44(high: impl Word, low: impl Word) -> u64 { (high.word() as u64) << 32 | low.word() as u64 }
+pub fn concat22(high: impl Word, low: impl Word) -> u32 { high.word() << 16 | low.word() & 0xFFFF }
+pub fn concat11(high: impl Word, low: impl Word) -> u16 { ((high.word() & 0xFF) << 8 | low.word() & 0xFF) as u16 }
+
+/// A ported function: its arguments are the registers and then the stack.
+pub type Ported = fn(&mut Gba, &[u32]) -> u64;
+
+pub struct Gba {
+    rom: Vec<u8>,
+    memory: Vec<u8>,
+    /// The end of the free stack. `local` takes space from it.
+    pub sp: u32,
+    back: Option<u64>,
+    /// The processor's flags N Z C V (bits 3 to 0) after a call. A few functions answer with them.
+    pub flags: u32,
+    /// r0 to r12, for the few functions, written by hand, that take or give something in registers that are not meant for it.
+    pub kept: [u32; 13],
+    /// Finds the port of the function at an address: `rom_calls::ported`.
+    pub ported: fn(u32) -> Option<Ported>,
+    /// Told of every write to a hardware register or the save chip: address, size, value.
+    pub hardware: Option<Box<dyn FnMut(u32, u32, u32) + Send>>,
+    test: Option<Box<Replay>>,
+}
+
+fn place(a: u32) -> Option<usize> {
+    let at = a as usize;
+    Some(match a >> 24 {
+        2 => at & (EWRAM - 1),
+        3 => EWRAM + (at & 0x7FFF),
+        4 if at & 0xFF_FFFF < 0x400 => IO + (at & 0x3FF),
+        5 => PALETTE + (at & 0x3FF),
+        6 => VRAM + if at & 0x1FFFF >= 0x18000 { (at & 0x1FFFF) - 0x8000 } else { at & 0x1FFFF },
+        7 => OAM + (at & 0x3FF),
+        14 | 15 => SAVE + (at & 0xFFFF),
+        _ => return None,
+    })
+}
+
+fn address(p: usize) -> u32 {
+    (match p {
+        p if p < EWRAM => 0x0200_0000 + p,
+        p if p < IO => 0x0300_0000 + p - EWRAM,
+        p if p < PALETTE => 0x0400_0000 + p - IO,
+        p if p < VRAM => 0x0500_0000 + p - PALETTE,
+        p if p < OAM => 0x0600_0000 + p - VRAM,
+        p if p < SAVE => 0x0700_0000 + p - OAM,
+        p => 0x0E00_0000 + p - SAVE,
+    }) as u32
+}
+
+fn is_hardware(p: usize) -> bool { (IO..PALETTE).contains(&p) || p >= SAVE }
+
+impl Gba {
+    /// `rom` is the whole file. A program for the link cable (`base` 0x02000000) is in RAM, a cartridge (0x08000000) is not.
+    pub fn new(rom: Vec<u8>, base: u32, ported: fn(u32) -> Option<Ported>) -> Gba {
+        let mut memory = vec![0; ALL];
+        let in_ram = base == 0x0200_0000;
+        if in_ram {
+            let n = rom.len().min(EWRAM);
+            memory[..n].copy_from_slice(&rom[..n]);
+        }
+        Gba { rom: if in_ram { Vec::new() } else { rom }, memory, sp: STACK, back: None, flags: 0, kept: [0; 13], ported, hardware: None, test: None }
+    }
+
+    fn load(&self, a: u32, size: u32) -> u32 {
+        let a = a & !(size - 1);
+        if (0x0800_0000..0x0E00_0000).contains(&a) {
+            let at = (a & 0x1FF_FFFF) as usize;
+            return self.rom.get(at..at + size as usize).map_or(0, |b| b.iter().rev().fold(0, |v, b| v << 8 | *b as u32));
+        }
+        let Some(p) = place(a) else {
+            if self.test.is_some() {
+                self.wrong(format!("The port reads at 0x{a:08x}. There is no memory."));
+            }
+            return 0;
+        };
+        let wide = if p >= SAVE { 1 } else { size as usize }; // the save chip has 8 wires
+        let mut v = (p..p + wide).rev().fold(0, |v, q| v << 8 | self.byte(q) as u32);
+        if p >= SAVE {
+            v *= 0x0101_0101;
+        }
+        if let Some(t) = &self.test {
+            let mut look = t.look.borrow_mut();
+            look.used += 1;
+            if look.used > 40_000_000 {
+                drop(look);
+                self.wrong("The port never ends: it reads memory over and over.".into());
+            }
+            if is_hardware(p) {
+                let n = look.polled.entry(a).or_insert(0);
+                *n += 1;
+                if *n > 32 {
+                    v = mix(a, *n);
+                }
+            }
+            for q in p..p + wide {
+                if !t.known[q] && !(self.sp..STACK).contains(&address(q)) && look.strange.len() < 4 {
+                    look.strange.push(address(q));
+                }
+            }
+        }
+        if size == 4 { v } else { v & ((1 << (size * 8)) - 1) }
+    }
+
+    /// In a test, what the original never looked at has a value that is easy to notice. The free stack holds the same garbage as the original's.
+    fn byte(&self, p: usize) -> u8 {
+        match &self.test {
+            Some(t) if !t.known[p] => match address(p).wrapping_sub(STACK - 0x600) as i32 {
+                // The recorder gives more room to functions with big lists on the stack. The count goes below 0 there.
+                at if at < 0x600 && (at >= 0 || (t.lowest..STACK).contains(&address(p))) => (mix(t.number, (at >> 2) as u32) >> (at & 3) * 8) as u8,
+                _ => mix(p as u32, 77) as u8,
+            },
+            _ => self.memory[p],
+        }
+    }
+
+    fn put(&mut self, p: usize, v: u8) {
+        if let Some(t) = &mut self.test {
+            t.before.entry(p).or_insert(if t.known[p] { Some(self.memory[p]) } else { None });
+            if !t.known[p] {
+                t.known[p] = true;
+                t.touched.push(p);
+            }
+        }
+        self.memory[p] = v;
+    }
+
+    fn store(&mut self, a: u32, v: u32, mut size: u32) {
+        let a = a & !(size - 1);
+        let Some(mut p) = place(a) else {
+            if self.test.is_some() {
+                self.wrong(format!("The port writes 0x{v:x} to 0x{a:08x}. Nothing can be written there."));
+            }
+            return;
+        };
+        if is_hardware(p) {
+            if p >= SAVE {
+                size = 1;
+            }
+            let v = if size == 4 { v } else { v & ((1 << (size * 8)) - 1) };
+            if self.test.is_some() {
+                self.check_hardware(a, size, v);
+            }
+            for i in 0..size as usize {
+                self.memory[p + i] = (v >> (i * 8)) as u8;
+                if let Some(t) = &mut self.test {
+                    if !t.known[p + i] {
+                        t.known[p + i] = true;
+                        t.touched.push(p + i);
+                    }
+                }
+            }
+            if let Some(told) = &mut self.hardware {
+                told(a, size, v);
+            }
+            for c in 0..4 {
+                if p < PALETTE && (p..p + size as usize).contains(&(IO + 0xB0 + c * 12 + 11)) {
+                    self.dma(c);
+                }
+            }
+            return;
+        }
+        let mut v = v;
+        if size == 1 && p >= PALETTE {
+            if p >= VRAM + 0x10000 {
+                return; // sprites and their pictures have no single bytes
+            }
+            p &= !1;
+            v = (v & 0xFF) * 0x101;
+            size = 2;
+        }
+        for i in 0..size as usize {
+            self.put(p + i, (v >> (i * 8)) as u8);
+        }
+    }
+
+    /// A copy that starts at once. The other kinds wait for the screen or the sound: `hardware` hears of them.
+    fn dma(&mut self, channel: usize) {
+        let r = IO + 0xB0 + channel * 12;
+        let word = |m: &Gba, p: usize| u32::from_le_bytes(m.memory[p..p + 4].try_into().unwrap());
+        let (mut from, mut to, count, control) = (word(self, r), word(self, r + 4), word(self, r + 8) & 0xFFFF, word(self, r + 8) >> 16);
+        if control & 0x8000 == 0 || control & 0x3000 != 0 {
+            return;
+        }
+        let size = if control & 0x400 != 0 { 4 } else { 2 };
+        let n = match (channel, count) { (3, 0) => 0x10000, (3, n) => n, (_, n) if n & 0x3FFF != 0 => n & 0x3FFF, _ => 0x4000 };
+        let step = |how: u32| match how & 3 { 1 => 0u32.wrapping_sub(size), 2 => 0, _ => size };
+        for _ in 0..n {
+            let v = self.load(from, size);
+            self.store(to, v, size);
+            from = from.wrapping_add(step(control >> 7));
+            to = to.wrapping_add(step(control >> 5));
+        }
+        self.memory[r + 11] &= 0x7F;
+    }
+
+    /// Programs read a number at an address that does not fit its size byte by byte. The decompiler shows that as one read.
+    fn read(&self, a: u32, size: u32) -> u32 { if a % size == 0 { self.load(a, size) } else { (0..size).map(|i| self.load(a + i, 1) << (i * 8)).sum() } }
+    fn write(&mut self, a: u32, v: u32, size: u32) {
+        if a % size == 0 {
+            self.store(a, v, size);
+        } else {
+            (0..size).for_each(|i| self.store(a + i, v >> (i * 8) & 0xFF, 1));
+        }
+    }
+
+    pub fn u8(&self, a: impl Word) -> u8 { self.load(a.word(), 1) as u8 }
+    pub fn i8(&self, a: impl Word) -> i8 { self.load(a.word(), 1) as i8 }
+    pub fn u16(&self, a: impl Word) -> u16 { self.read(a.word(), 2) as u16 }
+    pub fn i16(&self, a: impl Word) -> i16 { self.read(a.word(), 2) as i16 }
+    pub fn u32(&self, a: impl Word) -> u32 { self.read(a.word(), 4) }
+    pub fn i32(&self, a: impl Word) -> i32 { self.u32(a) as i32 }
+    pub fn set8(&mut self, a: impl Word, v: impl Word) { self.store(a.word(), v.word(), 1) }
+    pub fn set16(&mut self, a: impl Word, v: impl Word) { self.write(a.word(), v.word(), 2) }
+    pub fn set32(&mut self, a: impl Word, v: impl Word) { self.write(a.word(), v.word(), 4) }
+
+    /// Room for a local variable or list that needs an address. It is free again when the function returns.
+    pub fn local(&mut self, bytes: impl Word) -> u32 {
+        self.sp -= (bytes.word() + 3) & !3;
+        self.sp
+    }
+
+    /// Call the function at this address: a function pointer, or one of `rom_calls`. The result has r0 in its lower half and r1 in the upper one.
+    pub fn call(&mut self, function: impl Word, arguments: &[u32]) -> u64 {
+        let a = function.word() & !1;
+        if self.test.is_some() {
+            return self.check_call(a, arguments);
+        }
+        let Some(f) = (self.ported)(a) else { panic!("The function at 0x{a:08x} is not ported yet.") };
+        let sp = self.sp;
+        let r = f(self, arguments);
+        self.sp = sp;
+        r
+    }
+
+    // ---- For ports that the pipeline writes by itself (lift.py). They use the stack as the original does.
+
+    /// What a register holds that nobody gave anything in. Some functions save it, and a few use it by mistake. A test has the original's garbage.
+    pub fn left_over(&self, register: u32) -> u32 { self.test.as_ref().map_or(0, |t| mix(t.number, register + 5000) | 0x4000_0000) }
+
+    /// The stack is used down to here.
+    pub fn lowest(&mut self, sp: u32) { self.sp = self.sp.min(sp); }
+
+    /// An argument on the stack. Another lifted function has put it there already, a port that was written by hand has not.
+    pub fn argument(&mut self, offset: u32, value: u32) {
+        if self.test.is_none() {
+            self.set32(self.sp + offset, value);
+        }
+    }
+
+    /// The end of a function: r0 and r1. Both are kept, as the pseudo-C does not know of every result.
+    pub fn gives(&mut self, r0: u32, r1: u32) -> u64 {
+        self.back = Some((r1 as u64) << 32 | r0 as u64);
+        (r1 as u64) << 32 | r0 as u64
+    }
+
+    /// Where a function pointer leads: some point to code that only jumps on.
+    pub fn real(&self, mut function: u32) -> u32 {
+        for _ in 0..4 {
+            let a = function & !3;
+            if !(0x0800_0000..0x0E00_0000).contains(&a) {
+                break;
+            }
+            let (one, two) = (self.load(a, 4), self.load(a + 4, 4));
+            function = match one {
+                _ if function & 3 == 1 && one & 0xFFFF == 0x4778 => a + 4,                       // bx pc
+                _ if function & 3 != 0 => break,
+                _ if one >> 24 == 0xEA => a.wrapping_add(8).wrapping_add((one << 8) as i32 as u32 >> 6 | if one >> 23 & 1 != 0 { 0xFC00_0000 } else { 0 }), // b
+                0xE51F_F004 => two,                                                               // ldr pc
+                0xE59F_C000 if two == 0xE12F_FF1C => self.load(a + 8, 4),                          // ldr r12; bx r12
+                _ => break,
+            };
+        }
+        function
+    }
+
+    /// Call a function with all registers. `takes` (from rom_calls) tells which of them, and what on the stack, are its arguments.
+    pub fn reach<const N: usize>(&mut self, sp: u32, function: u32, registers: [u32; N], takes: fn(u32) -> &'static [(bool, u8, u8)]) -> u64 {
+        let a = function & !1;
+        let mut arguments = [0; 20];
+        let list = takes(a);
+        for (to, &(stack, at, size)) in arguments.iter_mut().zip(list) {
+            let v = if stack { self.peek(sp + at as u32, 4) } else { registers.get(at as usize).copied().unwrap_or(0) };
+            *to = if size < 4 { v & ((1 << (size * 8)) - 1) } else { v };
+        }
+        let arguments = &arguments[..list.len().min(20)];
+        self.lowest(sp);
+        if self.test.is_some() {
+            return self.check_call(a, arguments);
+        }
+        let Some(f) = (self.ported)(a) else { panic!("The function at 0x{a:08x} is not ported yet.") };
+        let before = std::mem::replace(&mut self.sp, sp);
+        self.back = None;
+        let r = f(self, arguments);
+        self.sp = before;
+        self.back.take().unwrap_or(r)
+    }
+
+    /// A function of the console's BIOS (swi). Returns the registers r0, r1 and r3.
+    pub fn bios(&mut self, number: impl Word, arguments: &[u32]) -> [u32; 3] {
+        let n = number.word();
+        if self.test.is_some() {
+            let r = self.check_call(n, arguments);
+            return [r as u32, (r >> 32) as u32, self.test.as_ref().unwrap().r3];
+        }
+        let a = |i: usize| arguments.get(i).copied().unwrap_or(0);
+        let mut out = [0; 3];
+        match n {
+            6 | 7 => {
+                out = [a(0), a(1), 0];
+                let (x, y) = if n == 6 { (a(0) as i32, a(1) as i32) } else { (a(1) as i32, a(0) as i32) };
+                if y != 0 {
+                    out = [x.wrapping_div(y) as u32, x.wrapping_rem(y) as u32, x.wrapping_div(y).unsigned_abs()];
+                }
+            }
+            8 => out[0] = a(0).isqrt(),
+            11 | 12 => {
+                let size = if n == 12 || a(2) & 0x400_0000 != 0 { 4 } else { 2 };
+                let count = if n == 12 { ((a(2) & 0x1F_FFFF) + 7) & !7 } else { a(2) & 0x1F_FFFF };
+                let fill = a(2) >> 24 & 1 != 0;
+                for i in 0..count {
+                    let v = self.load(if fill { a(0) } else { a(0).wrapping_add(i * size) }, size);
+                    self.store(a(1).wrapping_add(i * size), v, size);
+                }
+            }
+            14 | 15 => self.turn_and_stretch(n == 14, a(0), a(1), a(2), a(3)),
+            17 | 18 | 20 | 21 => {
+                let head = self.load(a(0), 4);
+                let data = if n < 20 { self.unpack_lz(a(0) + 4, (head >> 8) as usize) } else { self.unpack_runs(a(0) + 4, (head >> 8) as usize) };
+                if n == 17 || n == 20 {
+                    data.iter().enumerate().for_each(|(i, b)| self.set8(a(1) + i as u32, *b));
+                } else {
+                    data.chunks_exact(2).enumerate().for_each(|(i, b)| self.set16(a(1) + i as u32 * 2, b[0] as u32 | (b[1] as u32) << 8));
+                }
+            }
+            _ => panic!("The BIOS function {n} is not written yet: add it to gba.rs of the pipeline. Sleep and sound belong to the platform part."),
+        }
+        out
+    }
+
+    fn turn_and_stretch(&mut self, background: bool, mut from: u32, mut to: u32, count: u32, step: u32) {
+        for _ in 0..count {
+            let (mut o, mut c) = ((0.0, 0.0), (0.0, 0.0));
+            if background {
+                o = (self.i32(from) as f64 / 256.0, self.i32(from + 4) as f64 / 256.0);
+                c = (self.i16(from + 8) as f64, self.i16(from + 10) as f64);
+                from += 12;
+            }
+            let (sx, sy) = (self.i16(from) as f64 / 256.0, self.i16(from + 2) as f64 / 256.0);
+            let angle = (self.u16(from + 4) >> 8) as f64 / 128.0 * std::f64::consts::PI;
+            let m = [angle.cos() * sx, -angle.sin() * sx, angle.sin() * sy, angle.cos() * sy];
+            let step = if background { 2 } else { step };
+            for (i, v) in m.iter().enumerate() {
+                self.set16(to + step * i as u32, (v * 256.0) as i32);
+            }
+            from += 8;
+            to += if background {
+                self.set32(to + 8, ((o.0 - (m[0] * c.0 + m[1] * c.1)) * 256.0) as i32);
+                self.set32(to + 12, ((o.1 - (m[2] * c.0 + m[3] * c.1)) * 256.0) as i32);
+                16
+            } else {
+                step * 4
+            };
+        }
+    }
+
+    fn unpack_lz(&mut self, mut from: u32, size: usize) -> Vec<u8> {
+        let mut out = Vec::with_capacity(size);
+        let mut next = |m: &Gba| { from += 1; m.u8(from - 1) as usize };
+        while out.len() < size {
+            let flags = next(self);
+            for bit in (0..8).rev() {
+                if out.len() >= size {
+                    break;
+                }
+                if flags >> bit & 1 == 0 {
+                    out.push(next(self) as u8);
+                    continue;
+                }
+                let (a, b) = (next(self), next(self));
+                let back = ((a & 15) << 8 | b) + 1;
+                if back > out.len() {
+                    return out;
+                }
+                for _ in 0..(a >> 4) + 3 {
+                    out.push(out[out.len() - back]);
+                }
+            }
+        }
+        out.truncate(size);
+        out
+    }
+
+    fn unpack_runs(&mut self, mut from: u32, size: usize) -> Vec<u8> {
+        let mut out = Vec::with_capacity(size);
+        let mut next = |m: &Gba| { from += 1; m.u8(from - 1) };
+        while out.len() < size {
+            let flag = next(self) as usize;
+            if flag & 0x80 != 0 {
+                let v = next(self);
+                out.resize(out.len() + (flag & 0x7F) + 3, v);
+            } else {
+                for _ in 0..=flag {
+                    out.push(next(self));
+                }
+            }
+        }
+        out.truncate(size);
+        out
+    }
+}
+
+// ---------------------------------------------------------------- The comparison with the ROM
+
+fn mix(a: u32, b: u32) -> u32 {
+    let mut a = (a ^ b).wrapping_mul(0x9E37_79B1);
+    a ^= a >> 15;
+    a = a.wrapping_mul(0x85EB_CA77);
+    a ^ a >> 13
+}
+
+/// What the original did with one set of inputs, and how far the port has followed it.
+struct Replay {
+    data: std::sync::Arc<Vec<u8>>,
+    at: usize,
+    number: u32,                 // of the test case
+    lowest: u32,                 // the original's stack: from here to STACK
+    known: Vec<bool>,            // memory that has a real value
+    touched: Vec<usize>,
+    before: std::collections::HashMap<usize, Option<u8>>, // what the port wrote since the last call, and the value from before
+    stack: Vec<(u32, u32)>,      // a place on the original's stack, and the same thing on the port's
+    look: RefCell<Look>,
+    done: Vec<String>,           // for the message
+    r3: u32,
+    wrong: RefCell<String>,
+}
+
+/// What reading does to the test.
+#[derive(Default)]
+struct Look {
+    used: u64,
+    polled: std::collections::HashMap<u32, u32>, // hardware registers: how often each one was read
+    strange: Vec<u32>,                           // read by the port, never by the original
+}
+
+struct Stop;
+
+impl Replay {
+    fn next(&mut self) -> u32 {
+        self.at += 4;
+        u32::from_le_bytes(self.data[self.at - 4..self.at].try_into().unwrap())
+    }
+    fn ranges(&mut self) -> Vec<(u32, u8)> {
+        let mut out = Vec::new();
+        for _ in 0..self.next() {
+            let (a, n) = (self.next(), self.next());
+            out.extend((0..n).map(|i| (a + i, self.data[self.at + i as usize])));
+            self.at += (n as usize + 3) & !3;
+        }
+        out
+    }
+    fn on_stack(&self, a: u32) -> bool { (self.lowest..STACK).contains(&a) }
+    /// The port's address for a place on the original's stack.
+    fn mine(&self, a: u32) -> Option<u32> { self.stack.iter().filter(|s| s.0 <= a).max_by_key(|s| s.0).map(|s| s.1 + (a - s.0)) }
+}
+
+impl Gba {
+    fn wrong(&self, what: String) -> ! {
+        let mut first = self.test.as_ref().unwrap().wrong.borrow_mut();
+        if first.is_empty() {
+            *first = what;
+        }
+        drop(first);
+        resume_unwind(Box::new(Stop))
+    }
+
+    /// The same value, or both are the address of something on their own stack.
+    fn equal(&self, original: u32, port: u32) -> bool {
+        original == port || self.test.as_ref().unwrap().on_stack(original) && (self.sp..STACK).contains(&port)
+    }
+
+    fn peek(&self, a: u32, size: u32) -> u32 { place(a).map_or(0, |p| (0..size as usize).rev().fold(0, |v, i| v << 8 | self.byte(p + i) as u32)) }
+
+    fn check_written(&mut self, original: Vec<(u32, u8)>) {
+        let here: std::collections::HashMap<u32, u8> = original.iter().copied().collect();
+        let word = |a: u32| (0..4).map(|i| here.get(&(a + i)).map(|b| (*b as u32) << (i * 8))).sum::<Option<u32>>();
+        let show = |n: usize| if n > 1 { format!(" ({n} bytes in all)") } else { String::new() };
+        let different: Vec<u32> = original.iter().filter(|(a, v)| self.peek(*a, 1) != *v as u32 && !word(a & !3).is_some_and(|w| self.equal(w, self.peek(a & !3, 4)))).map(|x| x.0).collect();
+        let t = self.test.as_ref().unwrap();
+        if let Some(&a) = different.first() {
+            let missed = place(a).is_some_and(|p| !t.before.contains_key(&p));
+            let (wide, size) = if word(a & !3).is_some() { (a & !3, 4) } else if here.contains_key(&(a & !1)) && here.contains_key(&(a | 1)) { (a & !1, 2) } else { (a, 1) };
+            let want = (0..size).rev().fold(0u32, |v, i| v << 8 | here[&(wide + i)] as u32);
+            let got = self.peek(wide, size);
+            self.wrong(format!("The memory at 0x{wide:08x} differs{}: the original wrote 0x{want:0w$x}, the port {} 0x{got:0w$x}.", show(different.len()), if missed { "wrote nothing there. It is still" } else { "has" }, w = size as usize * 2));
+        }
+        let mut extra: Vec<(usize, Option<u8>)> = t.before.iter().map(|x| (*x.0, *x.1)).filter(|&(p, old)| {
+            let a = address(p);
+            Some(self.memory[p]) != old && !here.contains_key(&a) && !(self.sp..STACK).contains(&a)
+        }).collect();
+        extra.sort();
+        if let Some(&(p, old)) = extra.first() {
+            self.wrong(format!("The port writes to 0x{:08x}{}, the original does not: {} became 0x{:02x}.", address(p), show(extra.len()), old.map_or("something that the original never looks at".into(), |v| format!("0x{v:02x}")), self.memory[p]));
+        }
+        self.test.as_mut().unwrap().before.clear();
+    }
+
+    fn name(a: u32) -> String { if a < 256 { format!("the BIOS function 0x{a:x}") } else { format!("FUN_{a:08x}") } }
+
+    fn expected(&mut self, kind: u32, doing: &str) {
+        let t = self.test.as_mut().unwrap();
+        let (at, got) = (t.at, t.next());
+        if got == kind {
+            return;
+        }
+        let next = match got {
+            1 => format!("writes 0x{:x} to the hardware register 0x{:08x}", { t.at += 8; t.next() }, { t.at -= 12; t.next() }),
+            2 => format!("calls {}", Gba::name(t.next())),
+            _ => "is finished".into(),
+        };
+        t.at = at;
+        self.wrong(format!("The port {doing} where the original {next}."));
+    }
+
+    fn check_hardware(&mut self, a: u32, size: u32, v: u32) {
+        self.expected(1, &format!("writes 0x{v:x} to the hardware register 0x{a:08x}"));
+        let t = self.test.as_mut().unwrap();
+        t.look.borrow_mut().polled.remove(&a);
+        let (wa, ws, wv) = (t.next(), t.next(), t.next());
+        if (wa, ws) != (a, size) || !self.equal(wv, v) {
+            self.wrong(format!("The port writes 0x{v:x} ({size} bytes) to the hardware register 0x{a:08x} where the original writes 0x{wv:x} ({ws} bytes) to 0x{wa:08x}."));
+        }
+    }
+
+    fn check_call(&mut self, a: u32, arguments: &[u32]) -> u64 {
+        let list = |x: &[u32]| x.iter().map(|v| format!("0x{v:x}")).collect::<Vec<_>>().join(", ");
+        self.expected(2, &format!("calls {}({})", Gba::name(a), list(arguments)));
+        let t = self.test.as_mut().unwrap();
+        let target = t.next();
+        if target != a {
+            self.wrong(format!("The port calls {}({}) where the original calls {}.", Gba::name(a), list(arguments), Gba::name(target)));
+        }
+        let own = t.ranges();
+        self.check_written(own);
+        let t = self.test.as_mut().unwrap();
+        let (n, counts) = (t.next(), t.next());
+        let want: Vec<u32> = (0..n).map(|_| t.next()).collect();
+        let known = (self.ported)(a).is_some() || a < 256;
+        if known && arguments.len() < want.len() {
+            self.wrong(format!("The port calls {} with {} arguments. It takes {}.", Gba::name(a), arguments.len(), want.len()));
+        }
+        for (i, (&w, &got)) in want.iter().zip(arguments).enumerate() {
+            if counts >> i & 1 != 0 && !self.equal(w, got) {
+                self.wrong(format!("The port calls {}({}) where the original gives it 0x{w:x} as argument {}.", Gba::name(a), list(arguments), i + 1));
+            }
+            let t = self.test.as_mut().unwrap();
+            if t.on_stack(w) {
+                t.stack.retain(|s| s.0 != w);
+                t.stack.push((w, got));
+            }
+        }
+        let t = self.test.as_mut().unwrap();
+        let (seen, written) = (t.ranges(), t.ranges());
+        let there: std::collections::HashMap<u32, u8> = seen.iter().copied().collect();
+        for (at, v) in seen {
+            let Some(mine) = self.test.as_ref().unwrap().mine(at) else { continue };
+            let whole = (0..4).map(|i| there.get(&((at & !3) + i)).map(|b| (*b as u32) << (i * 8))).sum::<Option<u32>>();
+            if self.peek(mine, 1) != v as u32 && !whole.is_some_and(|w| self.equal(w, self.peek(mine - (at & 3), 4))) {
+                self.wrong(format!("The port calls {}({}) with a local variable that differs: byte {} has 0x{:02x}, in the original 0x{v:02x}.", Gba::name(a), list(arguments), self.offset(mine, arguments), self.peek(mine, 1)));
+            }
+        }
+        for (at, v) in written {
+            let to = if self.test.as_ref().unwrap().on_stack(at) { self.test.as_ref().unwrap().mine(at) } else { Some(at) };
+            if let Some(p) = to.and_then(place) {
+                self.memory[p] = v;
+                let t = self.test.as_mut().unwrap();
+                if !t.known[p] {
+                    t.known[p] = true;
+                    t.touched.push(p);
+                }
+            }
+        }
+        let t = self.test.as_mut().unwrap();
+        let (mut r0, r1, r3) = (t.next(), t.next(), t.next());
+        t.r3 = r3;
+        self.flags = r3 & 15;
+        for i in (0..13).filter(|i| a > 255 && r3 >> (4 + i) & 1 != 0) {
+            self.kept[i] = self.test.as_mut().unwrap().next();
+        }
+        let t = self.test.as_mut().unwrap();
+        if t.on_stack(r0) {
+            r0 = t.mine(r0).unwrap_or(r0);
+        }
+        if t.done.len() < 12 {
+            t.done.push(format!("{}({}) gave 0x{r0:x}", Gba::name(a), list(arguments)));
+        }
+        let at = t.at;
+        if t.next() == 4 {
+            resume_unwind(Box::new(Stop)); // this call never comes back
+        }
+        t.at = at;
+        (r1 as u64) << 32 | r0 as u64
+    }
+
+    fn offset(&self, a: u32, arguments: &[u32]) -> String {
+        arguments.iter().enumerate().filter(|x| *x.1 <= a && a - x.1 < 0x600).min_by_key(|x| a - x.1).map_or(format!("at 0x{a:08x}"), |(i, v)| format!("{} of argument {}", a - v, i + 1))
+    }
+}
+
+/// The records of one card: every function with what the original does.
+pub struct Check {
+    rom: Vec<u8>,
+    base: u32,
+    records: Vec<u8>,
+    ported: fn(u32) -> Option<Ported>,
+}
+
+impl Check {
+    pub fn new(rom: &str, base: u32, records: &str, ported: fn(u32) -> Option<Ported>) -> Check {
+        let read = |p: &str| std::fs::read(p).unwrap_or_else(|e| panic!("{p}: {e}"));
+        Check { rom: read(rom), base, records: read(records), ported }
+    }
+
+    /// Run the port with every set of inputs. `result` is how many bytes the function returns.
+    pub fn run(self, name: &str, function: u32, result: u32, port: Ported) {
+        let word = |at: usize| u32::from_le_bytes(self.records[at..at + 4].try_into().unwrap());
+        let mut at = 0;
+        while word(at) != function {
+            at += 8 + word(at + 4) as usize;
+        }
+        let (mut from, cases) = (16, word(at + 12));
+        let data = std::sync::Arc::new(self.records[at..at + 8 + word(at + 4) as usize].to_vec());
+        assert!(cases > 0, "there are no records of {name}");
+        let mut m = Gba::new(self.rom, self.base, self.ported);
+        let clean: Vec<u8> = if self.base == 0x0200_0000 { m.memory[..EWRAM].to_vec() } else { Vec::new() };
+        let mut known = vec![false; ALL];
+        for case in 0..cases {
+            let mut t = Replay { data: data.clone(), at: from, number: 0, lowest: 0, known, touched: Vec::new(), before: Default::default(), stack: Vec::new(), look: Default::default(), done: Vec::new(), r3: 0, wrong: Default::default() };
+            from += 4 + t.next() as usize;
+            t.number = t.next();
+            t.lowest = t.next();
+            let arguments: Vec<u32> = (0..t.next()).map(|_| t.next()).collect();
+            for (a, v) in t.ranges() {
+                let p = place(a).unwrap();
+                m.memory[p] = v;
+                t.known[p] = true;
+                t.touched.push(p);
+            }
+            m.sp = STACK;
+            m.test = Some(Box::new(t));
+            let end = catch_unwind(AssertUnwindSafe(|| {
+                let got = port(&mut m, &arguments);
+                m.expected(3, "is finished");
+                let t = m.test.as_mut().unwrap();
+                let (r0, r1) = (t.next(), t.next());
+                let written = t.ranges();
+                m.check_written(written);
+                let mask = if result >= 4 { u32::MAX } else { (1u32 << (result * 8)) - 1 };
+                if result > 0 && !(m.equal(r0 & mask, got as u32 & mask) && (result < 5 || r1 == (got >> 32) as u32)) {
+                    let show = |v: u64| if result > 4 { format!("0x{v:x}") } else { format!("0x{:x}", v as u32 & mask) };
+                    m.wrong(format!("Return value: the original gives {}, the port {}.", show((r1 as u64) << 32 | r0 as u64), show(got)));
+                }
+            }));
+            let mut t = m.test.take().unwrap();
+            if let Err(e) = end {
+                let (wrong, strange) = (t.wrong.take(), t.look.take().strange);
+                if !(e.is::<Stop>() && wrong.is_empty()) {
+                    let inputs = arguments.iter().enumerate().map(|(i, v)| format!("param_{} = 0x{v:x}", i + 1)).collect::<Vec<_>>().join(", ");
+                    let before = if t.done.is_empty() { String::new() } else { format!("\nCalls until then: {}", t.done.join("; ")) };
+                    let odd = if strange.is_empty() { String::new() } else { format!("\nThe port reads these addresses, the original never does here: {}", strange.iter().map(|a| format!("0x{a:08x}")).collect::<Vec<_>>().join(", ")) };
+                    let what = if wrong.is_empty() { "The port panicked (message above). The original did not fail here." } else { &wrong };
+                    panic!("{name} differs from the original on test input {case} of {cases}.\n{what}\nInputs: {inputs}{before}{odd}");
+                }
+            }
+            known = std::mem::take(&mut t.known);
+            for p in t.touched {
+                known[p] = false;
+                m.memory[p] = if p < clean.len() { clean[p] } else { 0 };
+            }
+            for p in IO..PALETTE {
+                m.memory[p] = 0;
+            }
+        }
+    }
+}

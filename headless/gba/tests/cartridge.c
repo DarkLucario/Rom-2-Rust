@@ -1,0 +1,64 @@
+/* A tiny cartridge for the tests. Its header says BPEE, so mGBA gives it this hardware: 128 KB flash and a clock.
+ * Every frame: the top of the screen gets the colour KEYS. A saves a byte and prints a line, START plays a tone, B crashes. */
+typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32;
+#define R16(a) (*(volatile u16*) (a))
+#define FLASH(a) (*(volatile u8*) (0x0E000000 + (a)))
+#define CLOCK ((volatile u8*) 0x03000100)
+#define FRAMES (*(volatile u32*) 0x03000200)
+#define FOUND (*(volatile u32*) 0x03000204)
+
+__attribute__((naked, section(".start"))) void start(void) {
+	__asm__("b 1f\n .space 0xA8\n .ascii \"BPEE01\"\n .byte 0x96\n .space 29\n"
+	        "1: ldr sp, =0x03007F00\n ldr r0, =play\n bx r0\n .ltorg\n");
+}
+
+static void readClock(void) {
+	R16(0x080000C8) = 1;
+	R16(0x080000C6) = 7; R16(0x080000C4) = 1; R16(0x080000C4) = 5;
+	for (int i = 7; i >= 0; --i) { /* 0x65: read date and time */
+		u16 bit = ((0x65 >> i) & 1) << 1;
+		R16(0x080000C4) = bit | 4; R16(0x080000C4) = bit | 4; R16(0x080000C4) = bit | 5;
+	}
+	R16(0x080000C6) = 5;
+	for (int n = 0; n < 7; ++n) {
+		u32 v = 0;
+		for (int i = 0; i < 8; ++i) {
+			R16(0x080000C4) = 4; R16(0x080000C4) = 4; R16(0x080000C4) = 5;
+			v = v >> 1 | ((R16(0x080000C4) >> 1 & 1) << 7);
+		}
+		CLOCK[n] = v;
+	}
+	R16(0x080000C4) = 1; R16(0x080000C6) = 7;
+}
+
+static void command(u8 c) { FLASH(0x5555) = 0xAA; FLASH(0x2AAA) = 0x55; FLASH(0x5555) = c; }
+
+static void print(const char* text) {
+	R16(0x04FFF780) = 0xC0DE;
+	volatile u8* to = (volatile u8*) 0x04FFF600;
+	while (*text) *to++ = *text++;
+	*to = 0;
+	R16(0x04FFF700) = 0x100 | 4;
+}
+
+void play(void) {
+	u32 before = 0;
+	FOUND = FLASH(7);
+	readClock();
+	R16(0x04000000) = 0x0403;
+	for (;;) {
+		while (R16(0x04000006) >= 160);
+		while (R16(0x04000006) < 160);
+		u32 keys = ~R16(0x04000130) & 0x3FF, pressed = keys & ~before;
+		before = keys;
+		++FRAMES;
+		volatile u32* screen = (volatile u32*) 0x06000000;
+		for (int i = 0; i < 120 * 8; ++i) screen[i] = keys << 16 | keys; /* 8 lines: there is no time for more */
+		if (pressed & 1) { command(0xA0); FLASH(7) = 0x42; print("saved"); }
+		if (pressed & 8) {
+			R16(0x04000084) = 0x80; R16(0x04000080) = 0x1177; R16(0x04000082) = 2;
+			R16(0x04000062) = 0xF080; R16(0x04000064) = 0x8000 | 1750;
+		}
+		if (pressed & 2) ((void (*)(void)) 0x01000000)();
+	}
+}

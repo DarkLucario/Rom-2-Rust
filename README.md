@@ -1,0 +1,386 @@
+# Rom-2-Rust
+
+Turns a program into Rust in small pieces, and checks each piece against the original. It never changes the original and never decrypts anything.
+No games are included. Use only games that you may use.
+
+## Set up
+
+Windows only. You need Python 3.12, Rust, Visual Studio's C++ tools with the Windows SDK, an Android NDK (for clang), and Java with [Ghidra](https://github.com/NationalSecurityAgency/ghidra) in `tools/ghidra`.
+The Rust target for Android: `rustup target add aarch64-linux-android`. For the app also the Android SDK and `cargo install cargo-ndk`.
+
+```powershell
+git clone https://github.com/DarkLucario/Rom-2-Rust
+cd Rom-2-Rust
+.\rom2rust doctor
+```
+
+Add the folder to PATH to write `rom2rust` anywhere. The emulators in `headless/` are ready to use.
+
+| Variable | Meaning |
+|---|---|
+| `ROM2RUST_TOOLS` | The folder with `ghidra`, `jadx` and `apktool`, when it is not `tools/` here or in a folder above |
+| `ANDROID_HOME` | The Android SDK, when it is not in the usual place |
+| `ROM2RUST_MODELS` | The address of a local model server (llama.cpp). Only for `translate`, and for `run` with a model |
+
+The pipeline was called Any-To-Rust. Its folder in a project (`.anyrust`), its other variables (`ANYRUST_...`) and the names in generated code are still the old ones, so older projects go on working.
+
+## How it flows
+
+```
+intake   what is this, and which tools does it need?      -> output/intake/
+split    cut it into cards of about 5,000 tokens          -> a work folder with PROGRESS.html, the map of all cards
+original write the Rust stubs, C types and the comparison -> your Rust project
+         (a person or a model fills in the function bodies)
+work     run the comparison, mark the card done, show the next one
+run      do all of that by itself with the local models, card after card
+work ... data   carry over every table (graphics, text, maps, statistics) without a model, and prove each byte
+game     make the Android app that the ported game code runs in   -> a new project
+widescreen  list what to change so the port fills the whole screen   -> WIDESCREEN.md in your Rust project
+qa       the last step: test the whole program against the original, see below
+```
+
+Binaries are first turned into readable C by Ghidra (`tools/ghidra`). Run `rom2rust` with an unknown command, such as `rom2rust help`, to list every command.
+
+## Nothing stays running
+
+Start other programs with `run` or `Popen` from `pipeline/leash.py`, never with `subprocess`. Windows then ends them, and what they started,
+when they are done, too slow, or when the pipeline stops in any way. `tests/test_leash.py` checks this, also for new code.
+The comparison library runs no clean-up when a process ends (`anyrust_start` in `compare_engine/engine.c`): random inputs can damage
+the C library's lock, and the clean-up then waited for ever in a process that Windows could no longer stop.
+All cargo programs on a PC share one lock. If somebody else's build keeps it for more than three seconds, an offline cargo of the pipeline
+uses a folder of its own (`%TEMP%/anyrust-cargo`, with copies of the crates the project needs) and does not wait.
+
+## The automatic run
+
+`rom2rust run WORK_FOLDER RUST_PROJECT` works through the cards. Close the window or press Ctrl+C at any time: the same command goes on where it stopped.
+`rom2rust run WORK_FOLDER stop`, typed in another window, ends it after the current card.
+For C projects a run starts with the smallest category on the progress map and does all of it before it goes on to the next one. Cards that are set aside do not hold it up, and code
+for the screen, sound and input always comes last. `--group Item` takes only the cards of one block on the progress map, `--group blocked` only those that were set aside and may work with a newer pipeline. A card the model cannot do waits for a run with a second one (`--models FIRST,SECOND`).
+`--models none` uses no model at all, and what is left over waits for a run with a model. It does several cards at once (`pipeline/batch.py`): their comparisons are
+written at the same time, and then all of them are compiled into one test program. What does not match yet goes into the next build together with other cards.
+  Finished files import only the names that they use, which makes that build several times faster. When such a file does not compile that way, it gets all names back.
+The compiler's reading of a C file is used for all cards of that file in a round, and what nobody needs from it (the numbers inside long tables) is dropped while it is read.
+How many depends on the free memory: about 1 GB for each, and 2.5 GB stay free. With less than that it waits. `--at-once N` sets the most, `--at-once 1` does one after the other.
+Trying out the original's functions takes most of the time. That uses up to three quarters of the processor, at low priority.
+
+- For cards from C source the pipeline first writes every function itself (`pipeline/draft.py`), from the compiler's own reading of the C: all types, signs and steps
+  of pointers are spelled out there. The comparison judges it like any other port. The Rust reads like the C: raw pointers, `unsafe`. What the writer
+  has no certain translation for, such as a jump into the middle of a loop, it leaves out and says why (`.anyrust/compare/CARD/drafts.json`). A model gets only that.
+  Old consoles keep addresses in 32 bits, Android has 64. `to_32` and `from_32` in the project's `c_calls.rs` give the original's number and remember the rest of the address. A number that was made from an address (`(uintptr_t)p`) goes through
+  `to_32` too when it is stored in 32 bits. Code that reads or writes a pointer variable as one 32-bit number (`Load((u32 *)&callback)`) is not translated, as half of the
+  address would be lost: the comparison cannot see that. Replace that spot in the copy of the source first.
+- The model gets one function at a time: the C, and only the constants, types and calls that function needs. It gives back only that function. The pipeline puts
+  it in the file, compiles, compares and returns the first difference. The model never touches a file, a test or a command.
+- Slips that C allows and Rust does not (a missing cast in an argument, a missing `*` or `mut`) are put right without asking the model again. A type inside a
+  calculation is never touched, and the comparison has the last word on everything.
+- The first model gets 6 tries for each function. What it cannot do waits. A second, slower model gets 4 tries, but only if `--models` names one (`TRIES`, `FIRST`, `SECOND` in `pipeline/runner.py`).
+- A card that both cannot do, or that takes more than 60 minutes (`--minutes`), is set aside. Its text stays in `.anyrust/run/CARD.json`, the matching functions included.
+  When the pipeline learns to explain the C better (`ASK` in `compare.py`), those cards get another turn by themselves.
+- `--cards 5` or `--hours 8` limit a run. `--after-reboot` puts a file in Windows' Startup folder, so the run goes on after a restart. The file is gone when the run ends.
+- It waits while you use the model yourself, starts the model server again when that has stopped, and ends when less than 10 GB is free.
+  Test programs of finished cards (about 50 MB each) are cleared when they take more than 8 GB. Cargo can always make them again.
+- If someone changed the original source, or a finished card no longer compiles, it takes the last snapshot back. What was there is kept in `refs/tries`.
+- A run works with its own copy of the pipeline. You can change the pipeline during a run: the next run uses the changes.
+- `rom2rust work WORK_FOLDER aside` lists why cards were set aside, the most common reason first. One repair of the pipeline or one input often helps many cards.
+- When the project's own prepare script (`--prepare=FILE`) changes, the next run opens every finished card that it reads differently now. One card may write what another
+  reads, so both must follow the same rules.
+- `rom2rust work WORK_FOLDER changed` opens the cards whose original you changed on purpose, on the same lines. A run takes back a change of the original that is not in the
+  project's history yet. What only the old console can do belongs in the script of `--prepare`, not in the original: the script sees the text after the macros are filled in.
+- Everything it did is in `.anyrust/run.log`.
+
+## History
+
+`rom2rust history PROJECT on` starts a history of a project folder on this PC. Every finished or blocked card is a snapshot. Nothing is ever sent anywhere, and
+folders that already belong to a Git repository of your own are refused. `rom2rust history PROJECT` shows the snapshots, and how to get a file back.
+In such a folder the pipeline also writes `opencode.json` once: OpenCode then refuses edits to the original, the cards and the comparisons. It cannot stop a shell command, the history is for that.
+
+## Where the time and the data go
+
+`PROGRESS.html` has flame graphs of every second of work, every gigabyte that was read or written, and every gigabyte on the drive. Each block lies below what started it, and
+its width is its share. Click a block to look inside it. "Only builds" shows what cargo and the compilers did, wherever in the pipeline that was.
+
+- It is always on. Each `rom2rust` command looks twenty times a second which function and which program is at work, and adds that to the project's `.anyrust/flame/`.
+  Commands without a project are on the start page (`rom2rust home`). `ANYRUST_FLAME_OFF=1` turns it off. Delete that folder to start from zero.
+- When several things run at the same time, each moment is shared between them, so all widths together are the real time.
+- `rom2rust flame RUST_PROJECT [CARGO_OPTIONS]` measures one build from nothing, beside the project's own build, and shows the steps of the compiler too: checking, machine code and so on.
+- `rom2rust flame WORK_FOLDER` looks at the drive again. A command that takes longer than 30 seconds does that by itself, and a long run every ten minutes.
+- Not counted as read or written: files that a program maps into its memory. The compiler and the linker do that with some.
+- A run that was already going before a change of the pipeline goes on with its old copy, and its page too.
+
+## The last step: test the whole program
+
+For a GBA game, put the console around the port first. This is what makes it run as a whole, in the app and on the PC:
+
+```powershell
+rom2rust work WORK_FOLDER data RUST_PROJECT
+rom2rust console RUST_PROJECT
+```
+
+It copies `console_base/gba/` (screen, interrupts, copying, the functions of the GBA's own ROM, clock, save chip, null pointers), leads the game's calls there, does each
+copy when the game starts it, lets time pass in loops that wait, and writes the app with controller, touch, picture and save file. `src/gba_links.rs` is written once and holds what belongs
+to this game: where it starts and how it finds the function for an interrupt. Check it. Run the command again after new ports. Not there yet: sound, the timers,
+a link cable, and save chips of the kind EEPROM.
+
+Cards prove that each function gives the same results. They do not prove that the program works as a whole: order, timing, drawing, sound and saves.
+When no card is open or set aside any more, play the original in an emulator and the port side by side: the same button presses from the start, and compare
+picture, sound and save file at fixed points. One command does all of this step, also the two searches below, and writes `QA.md` into the project:
+
+```powershell
+rom2rust qa RUST_PROJECT
+```
+
+It asks four things: does the port have everything that the tables lead to, are its pictures those of the original in an emulator, does random play
+crash, and does any event crash. The project is finished when it says "Everything passed". What it could not do counts as not finished. `qa.json` in the project
+says which ROM, how long, which button file, and which crashes have an explanation (`known`: a place and why). The top of `pipeline/qa.py` lists every setting.
+Pictures: a new project says `NOT passed` until they are all the same, or until you looked at the different ones and ran it again. From then on fewer than before is a fault.
+The emulator also works by itself, for GBA, DS, 3DS and PSP games:
+
+```powershell
+rom2rust emulate game.gba --frames 3600 --input buttons.txt --at 600,3600 --ram
+```
+
+It plays the ROM without a window and writes a hash of every picture, the sound, and at the chosen frames a screenshot, the save and the memory.
+The same input gives the same files every time. The `README.md` in each folder of `headless/` (`gba`, `nds`, `3ds`, `psp`) explains the button script, the files, and how a
+port makes the same hash.
+
+Then look for crashes. Many copies of the game play at once with random buttons, far faster than anybody could:
+
+```powershell
+rom2rust swarm RUST_PROJECT 40
+```
+
+It lists each kind of crash with its place in the code, what the game did last, and the command that plays it again. A game made with `rom2rust game`
+has `examples/swarm.rs`; add to it what takes your game to other places, or it stays in the first menus. In one big game the first round had 30 crashes in 40
+games, although every card had passed: mostly values that one card writes and another reads. Fix one kind, then use new seeds, until rounds stay clean.
+
+Random play misses most of the story. When the game has a list of events (every person, sign, step and map script), start each of them:
+
+```powershell
+rom2rust events RUST_PROJECT 4
+```
+
+The project's program makes the list and plays one event: the top of `pipeline/events.py` says what it must print. Round 0 answers the scripts' questions as the save file does, the next rounds by chance, so that other branches run. The result has
+a score: which pieces of the scripts ran, and in `target/events.json` which never did. In one big game the first run found real faults that 24 random games had missed, in two minutes.
+
+## One file at a time
+
+```powershell
+rom2rust translate script.py
+```
+
+This is the quick way for a single file, in any language. A local model writes the Rust; the compiler and a comparison with the
+original send mistakes back to it. The project is saved next to the file, as `script_rs`, with a `REPORT.md`.
+
+| Result | Meaning | Exit code |
+|---|---|---|
+| MATCHES | same output and exit code as the original on every tested input | 0 |
+| COMPILES ONLY | builds, but was not compared with the original | 2 |
+| DIFFERENT | builds, but at least one tested input gives another result | 3 |
+| FAILED | no version compiled, nothing saved | 1 |
+
+- It asks before it runs the original. `--yes` agrees in advance, `--no-run` never runs anything. Runs are not sandboxed.
+- Comparing works for Python, JavaScript, TypeScript, Java, C, C++, C# and PowerShell, and for Perl, Ruby, PHP, Lua and Go when installed.
+- `--cases FILE.jsonl` sets the test inputs, one per line: `{"args": ["5"], "stdin": "text"}`. Without it the model suggests them.
+- For C and C++, suggested inputs with accented or other non-ASCII arguments are left out: Windows passes them in its old encoding.
+- One model goes first and a second takes over when it is stuck. Both, and the number of attempts, are at the top of `pipeline/translate.py`.
+- Whole folders and files over 60,000 characters go through `split`.
+
+## Cartridge ROMs
+
+`rom2rust split game.gba` also opens GBA, DS, NES and Genesis ROMs. `pipeline/roms.py` works out where the code sits in memory and where
+functions start; two Ghidra scripts carry that out. Things to know:
+
+- **GBA**: game cartridges and link-cable programs. Hardware registers are shown by name.
+- **DS**: the main processor's program, unpacked, with its overlays (`ov003__...`). The second processor's program is left out. An encrypted dump is refused.
+- **NES**: mappers 0, 1, 2, 3, 4, 7, 11, 34, 66, 71 and 206. These games are assembly, so the pseudo-C is rough. Other mappers are refused by name.
+- **Genesis**: `.md`, `.gen` and `.smd`.
+- `NOT CODE` in the result marks data that looked like a function. Notes about the ROM are at the top of `recovered.c`.
+- Functions that are only reached through a computed address can be missing. Without the original C there is no automatic comparison: check against an emulator.
+
+## Widescreen
+
+```powershell
+rom2rust widescreen RUST_PROJECT SOURCE_OR_WORK_FOLDER gba
+```
+
+It shows more of the game's world. It does not stretch the picture. The command adds `src/wide.rs` and writes `WIDESCREEN.md`: the steps for
+that platform, the checks, and the files and lines of the original where the screen's width matters. It changes no game code itself.
+
+- Port exactly first, then widen. `wide::extra()` is 0 in comparison tests, so they still check the original behaviour.
+- `rom2rust game` projects already draw as wide as the display. Screens that are not converted yet ask for the original width.
+- `rom2rust game` draws 2D only. For 3D ports there are steps and tested camera functions, but the renderer is still up to the port.
+
+## Where to change what
+
+| To change | Edit |
+|---|---|
+| A command or its arguments | `rom2rust.py` |
+| A folder or tool location | `pipeline/common.py` |
+| How other programs are started and always ended | `pipeline/leash.py` |
+| A platform (name, tools, extensions) | `platforms.json` |
+| How a platform is recognised | `detect_platform` in `pipeline/intake.py` |
+| How code is cut into cards, and what counts as done | `pipeline/cards.py` |
+| The automatic run: models, number of tries, what a model is told | `pipeline/runner.py` |
+| Valid inputs for a function that random ones do not get through | `WORK_FOLDER/inputs/` |
+| Rust that the pipeline writes without a model | `pipeline/draft.py` |
+| Several cards at once, and how much memory that may take | `pipeline/batch.py` |
+| Snapshots, and taking a failed try back | `pipeline/history.py` |
+| The flame graphs: measuring and adding up, drawing | `pipeline/flame.py`, `pipeline/flame_draw.js` |
+| How C types, stubs and comparison tests are written | `pipeline/compare.py` |
+| How tables are carried over and proven | `pipeline/tables.py`, `pipeline/c_data.rs` |
+| Which C file uses which header, assembly and private names | `pipeline/sources.py` |
+| The random inputs, and how results are compared | `compare_engine/engine.c` |
+| The same for a GBA ROM: what is tried and written down | `rom_engine/record.c`, `pipeline/rom_calls.py` |
+| The GBA's memory and the check in the Rust project | `rom_files/gba.rs` |
+| The Android game base that `rom2rust game` copies | `game_base/` (its README explains each file) |
+| The GBA around a ported game, and its app | `console_base/`, `pipeline/console.py` |
+| The search for crashes in the whole game | `pipeline/swarm.py`, and what one game does: `game_base/examples/swarm.rs` |
+| Every event of a game, and the test of the whole program | `pipeline/events.py`, `pipeline/qa.py` |
+| A platform's picture size, and which widescreen steps it gets | `screen`, `shape`, `wide` in `platforms.json` |
+| The widescreen steps, and how the places are found | `pipeline/widescreen.py` |
+| Widescreen functions that are copied into projects | `widescreen_files/wide.rs` |
+| Gamepad support that is copied into projects | `controller_files/` |
+| Values from the real game for the comparison | `pipeline/real.py` |
+| How the original GBA, DS, 3DS or PSP game is played | `pipeline/emulate.py`. The emulators: `headless/` |
+| How a cartridge ROM is opened | `pipeline/roms.py`, `ghidra_scripts/PrepareRom.java`, `FinishRom.java` |
+| What is exported from Ghidra | `ghidra_scripts/ExportPseudoC.java` |
+| Translating one file: models, attempts, allowed crates, languages | `pipeline/translate.py` |
+| The setup check | `pipeline/doctor.py` |
+| The start page | `pipeline/start_page.py` |
+
+`output/` holds results only.
+
+## How the comparison works
+
+`rom2rust original` asks clang what types, globals and calls a C file uses, builds the original into a DLL together with
+`engine.c`, and writes a Rust test. The test runs the original and the port on the same 3,000 random inputs at the same
+addresses, then compares the return value, all memory, the globals, and the calls to other files.
+
+- Half of the inputs are random. The other half start from an earlier input that got further than others, with a few values changed, mostly to numbers the original
+  compared something with. That way the test finds its way through loops, tables and exact matches.
+- Inputs that crash the original, never end, or have undefined behaviour in C are skipped.
+- A function is only offered when the original gives the same result twice. `rom2rust original` cuts a card around a function that cannot
+  be compared: that function gets a card of its own, set aside with the reason, and the rest can go on. A newer pipeline (`KIT` in `compare.py`) tries it again.
+- The stub shows the original C above every function, with its constants, macros and the types of its globals. A failed check names every
+  function that differs, shows the C beside the port, names invented constants, and gives the line where the port touched wrong memory.
+- The test is written again before every check, so editing it does not help.
+- Not covered: functions with assembly and every function that calls them, loops that never end, and code that still needs more order in its data than these inputs have.
+  For assembly: write the same function in C in a COPY of the source, and check it against the instructions.
+- A function that shows an error and never comes back (declared `noreturn`) ends the call. The port must stop at the same place. When nearly every random input ends
+  that way, the function counts as not compared.
+- Some code needs valid data, such as a linked list or packed graphics. Describe it in `WORK_FOLDER/inputs/PATH_OF_THE_C_FILE`, for example `cards/inputs/src/malloc.c`:
+  `INPUT(Function) { a->count = 1 + anyrust_below(20); a->list = anyrust_room(20 * sizeof(int)); }`. It is C, runs after the random filling, sees the file's own types and
+  globals, and `a` holds the arguments. `anyrust_below(n)` gives a number from 0 to n - 1, `anyrust_room(bytes)` gives memory filled with random bytes. `INPUT(Step_*)` is for every function whose name fits and that has no rule of its own. It only chooses the inputs:
+  the result still comes from the original.
+- Often it is not the data but the answer of another function that must make sense: a random "end of the text" never comes. `ANSWER(AddWord) { p0[0] = 65; *r = p0 + 1; }` in the
+  same file corrects it: `r` points to the random answer, `p0`, `p1` and so on are the arguments. In `inputs/usual.c` it counts for every card: `ANSWER(GetType) { *r %= 21; }`.
+  Both sides get the same answer. A program that keeps a function's address in 32 bits gets one with `*r = anyrust_low(some_function)`. The address of a variable, or of `anyrust_room`, fits in 32 bits as it is: `*r = (u32)(uintptr_t)anyrust_room(64)`.
+- **Values from the real game.** When random inputs do not get through a function, the comparison can start from moments of the real game. `WORK_FOLDER/inputs/game` needs:
+  `game.elf`, the original built from the SAME source with its types (`-g`); `gdb.txt`, the path of the debugger that came with that compiler; and one folder for each play-through, made with
+  `rom2rust emulate game.gba --input keys.txt --at 3500 --ram --out WORK_FOLDER/inputs/game/NAME`. The debugger reads the variables, `real.py` turns them into C and follows the
+  addresses, so everything also fits where an address has 8 bytes. A dozen moments at most are used. Only for a GBA game with source code so far.
+- The original may do anything with random inputs, also write over its own stack. The engine then goes back to a state it saved, and leaves that input out. An input also proves nothing when the
+  original gives another result with other leftovers on the stack, or in the place of the port.
+- A variable that only has a few values in the real program: `USUAL(gCount) { gCount = anyrust_below(2) ? 2 : 4; }` in `WORK_FOLDER/inputs/usual.c` counts for every card that uses it.
+- A function that rightly does nothing, because the program's own options switch it off: `IDLE(FindBonus)`, alone on a line. It is still compared.
+- `anyrust_low(function)` gives the address of a function as 32 bits, and `anyrust_stops()` ends the program at that point on both sides, for a function that never returns.
+- Macros of the original (`#define`) do not exist in these files: write the number. Names of an `enum` do.
+- Code that waits in a loop for the hardware (the line that the screen draws, a key, the link cable) never ends with fixed memory. Let the project's `prepare.py` turn that
+  read into a call of a function, such as `anyrust_line()`, and give it an `ANSWER`. The port writes that function by hand.
+- A function that takes any number of arguments (`void Print(const char *text, ...)`) gets the others as a list with 8 bytes for each: `anyrust_more`. That works the same on Windows and Android.
+- In a test, the original's `Wait` and the port's `Wait` are two places. `c_calls::is_it` compares a place with a function by name, and `c_calls::theirs` passes the original's function to code that the test
+  runs in the original. In the real program both do nothing special.
+- The comparison finds some valid data by itself. A `void *` that comes from a function points to the struct it is cast to. A function pointer in an input often holds
+  a function that the C names, so `if (task->func == Task_Fade)` gets tried both ways. Functions in a short constant table (`sSteps[state](task)`) count as called.
+  A function that returns another struct for every fixed argument (`GetPart(PART_LIST)`) gives the right one. When an input holds a place past the end of a table, the engine
+  moves that number inside the table and starts the original again; both sides get the same repaired input. The message of a difference then says `(every 200 became 3)`. Some inputs that did go through are
+  also tried with two compared values made equal, so `save->mapNum == save->eventMap` is reached. The variable behind a constant pointer (`struct Weather *const gWeatherPtr = &gWeather;`) gets random values too.
+- "random inputs do not get through the original" names the line of the C that stops most of them. That is what the inputs must make possible. Macros have no names there: write their numbers.
+- A chip on a port, such as the clock in a GBA cartridge (`DEVICES` in `compare.py`), answers both sides with the same bits, and every access counts as a result. A real chip is not tested.
+- Consoles keep things at fixed addresses. The screen, colour and register areas of the GBA have names in `c_globals.rs`. Other fixed addresses must become variables in the copy of the source.
+- Constant tables of the C file are shared with the port, also those inside a function (`Function__sName`).
+- Two functions with the same code can get one address in Rust. The comparison knows that and treats them as equal.
+- `original`, `done` and `data` take turns when two chats work on one project.
+- `original` adds `[profile.test]` to `Cargo.toml` when it is missing: C reads odd addresses, and Rust's own check would end the test before anything is compared.
+- `--prepare=FILE.py` names a script of the project that turns graphics and text macros into plain C. It is also the place for tricks that only work on the old console, such as running code that was copied to memory. The choice and the compiler options are remembered.
+
+A GBA goes on where a PC stops or answers differently. In a project for a console the pipeline therefore writes such places with functions from `c_calls.rs`: `arm_div` and
+`arm_rem` (by 0 gives the biggest number), `arm_shl` and `arm_shr` (by 32 or more leaves nothing), `low_half` (half an address, without its sign), and an index without a sign wraps
+around in 32 bits. The original in a test runs on a PC, so during a comparison shifts and halves are those of the PC.
+A main loop never ends. When it has waited for the next picture often enough, the test ends it at the same place on both sides.
+
+## When there is only a ROM
+
+For a GBA ROM the same commands work without any source code: `split` the ROM, then `original`, `work` and `run` as usual. The ROM itself is the original.
+
+- `rom_engine/record.c` contains the processor of the mGBA emulator. It jumps straight to one function of the ROM, gives it inputs, and writes down what it returns, what it changes
+  in memory, what it writes to the hardware, and which functions it calls with what. About 4,000 inputs are tried for each function. Those that take another way through the code are kept,
+  each with several sets of values.
+- The test needs no emulator: `src/gba.rs` plays the notes back to the Rust port. A call to another function gets the recorded answer, so cards can be ported in any order.
+- In the port, memory has the same addresses as in the game: `m.u16(0x03005144)`. `src/GUIDE.md` in the Rust project explains it, with an example. The local models get the same text.
+- C from Ghidra does not always show whether numbers count as signed. Where that is unclear, the C has a mark: `</*u32*/` or `>>/*i32*/`. Brackets are added where the order of a calculation is easily misread.
+- Ghidra overlooks some arguments and results. Before the first card, a quick look at the whole ROM finds missing arguments in registers, and callers tell which "void" functions return something.
+- Values from the real game help to reach more code. Play the ROM first and keep the memory in the folder `snapshot` of the work folder; the comparison starts from it:
+  `rom2rust emulate game.gba --frames 3600 --at 3600 --ram --out WORK_FOLDER/snapshot`
+- A function that never ends (it waits for something, or shows a last screen) is compared up to its 200th call, or up to the place where it only waits. What comes after that is not compared.
+  One with big lists on the stack gets more room. When `record.c` learns more, raise `RECORDER` in `pipeline/rom_calls.py`: only the ROM cards that were set aside for it are tried again.
+- Not covered: functions that wait for interrupts without calling anything, copies that wait for the screen or the sound, and functions that get values in registers no normal function uses. They are set aside with
+  the reason. A function that nothing in the ROM seems to call is not found at all.
+- Functions are written without a model: `pipeline/lift.py` turns the exact machine instructions into Rust. `run --models none` uses it.
+- The data gets cards too (`pipeline/rom_data.py`). `split` lets the emulator play the game by itself and notes what the game does with each part of the ROM, finds the game's own
+  unpacking function and lets it unpack every block. `work FOLDER data RUST_PROJECT` writes a file for each piece into `assets/` (pictures, maps, sound, colours, text, tables), reads it back
+  and compares it with the ROM. What a piece is for is a good guess; its bytes are proven. A card whose use nobody could see stays amber as "Unknown data".
+- Only for the GBA so far. ROMs of other consoles are recovered and cut into cards, but their cards need a test written by hand.
+
+## When is a card done?
+
+Only when everything in it matches the original and the project compiles for Android. Nothing else counts, and nobody can set it by hand.
+
+| Colour on the map | Meaning |
+|---|---|
+| green | done: all of it was compared with the original and matches |
+| amber | partial: some of it could not be compared, so it is not done |
+| red | blocked, with a reason |
+
+Tables that this version of the program does not use (another language or edition) are left out of the count.
+
+## Tables
+
+`rom2rust work WORK data RUST_PROJECT` compiles each table for the original's layout, packs it into `src/data/*.bin`, and links the original with the real
+linker. The bytes and every pointer must be equal. Call `c_data::connect()` once when the program starts.
+Scripts written in assembly keep 32-bit pointers: use `c_data::real` to turn one into an address.
+Pointers have 64 bits on Android. A size check of the original that fails means that a buffer became too small: make it bigger in the copy of the source, never remove the check.
+
+## Tests
+
+```powershell
+python tests/test_cards.py
+python tests/test_compare.py
+python tests/test_inputs.py
+python tests/test_runner.py
+python tests/test_draft.py
+python tests/test_listing.py
+python tests/test_batch.py
+python tests/test_history.py
+python tests/test_flame.py
+python tests/test_leash.py
+python tests/test_tables.py
+python tests/test_translate.py
+python tests/test_game.py
+python tests/test_swarm.py
+python tests/test_qa.py
+python tests/test_console.py
+python tests/test_widescreen.py
+python tests/test_roms.py
+python tests/test_emulate.py
+python tests/test_rom_calls.py
+python tests/test_real.py
+python tests/test_starts.py
+python tests/test_no_roms.py
+```
+
+`test_compare.py` checks that a right port passes and that 13 deliberate mistakes are caught. It takes about a minute.
+`test_no_roms.py` fails when a ROM, a save or an archive is among the files for Git, also under another name.
+`test_rom_calls.py` does the same for a small GBA ROM that it builds itself.
+`test_game.py` makes a new game project, runs its tests, and builds its APK. It does not touch a connected device.
+Needs: Python 3.12, Rust, Visual Studio's C++ tools with the Windows SDK, and an Android NDK (for clang).

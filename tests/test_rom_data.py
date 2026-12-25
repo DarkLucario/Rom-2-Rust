@@ -1,0 +1,111 @@
+"""The data of a ROM: files for people and back, and a small game whose own unpacker has to be found. The last part needs the NDK and the GBA emulator."""
+import random
+import struct
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
+from pipeline import common, rom_data
+from test_roms import CRT, link
+
+
+class Files(unittest.TestCase):
+    def test_every_file_stands_for_the_same_bytes(self):
+        r = random.Random(1)
+        for kind in (*rom_data.GROUPS, "other"):
+            for size in (1, 2, 4, 31, 32, 64, 96, 256, 512, 2048, 15424, 16384, 65348):
+                for b in (r.randbytes(size), bytes(size), bytes(i // 9 & 15 for i in range(size)), (b"Hero: \\x41 100%\n\0" * size)[:size]):
+                    ending, made = rom_data.export(kind, b)
+                    self.assertEqual(rom_data.back(ending, made), b, (kind, size, ending))
+
+    def test_tiles_become_a_picture(self):
+        ending, made = rom_data.export("sprites", bytes([5] * 64 + [9] * 64 + [0] * 128))
+        self.assertEqual((ending, made[:4]), (".256.png", b"\x89PNG"))
+        w, h, pixels = rom_data._pixels(made)
+        self.assertEqual((w, h, pixels[0], pixels[8]), (16, 16, 5, 9))
+
+
+class Sorting(unittest.TestCase):
+    """A ROM made by hand: 0x100 bytes of code, then data."""
+    def rom(self, data: bytes, pcode: str) -> rom_data.Rom:
+        self.t = tempfile.TemporaryDirectory()
+        self.addCleanup(self.t.cleanup)
+        Path(self.t.name, "functions.tsv").write_text("FUN_08000000\t08000000\tT\t08000000-080000ef\t-\t0\n", "utf-8")
+        Path(self.t.name, "pcode.tsv").write_text(pcode, "utf-8")
+        return rom_data.Rom(Path(self.t.name), bytes(0xF0) + struct.pack("<4I", 0x08000100, 0, 0, 0) + data)
+
+    def test_tables_lead_to_all_pieces_and_every_byte_has_a_card(self):
+        noise = random.Random(2).randbytes(0x9000)
+        at = [0x08000120 + i * 0x1200 for i in range(8)]
+        r = self.rom(struct.pack("<8I", *at) + noise + b"\1", "P\tLOAD\tr:20:4\tc:80000f0:4\n")
+        pieces = rom_data.follow(r, {})
+        self.assertLessEqual({0x08000100, *at}, set(pieces))
+        self.assertLess(len(pieces), 14, "a number in the noise that looks like an address leads nowhere")
+        kinds = rom_data.name(r, pieces, {}, [(at[0], at[0] + 0x1200, rom_data.READ | rom_data.SOUND, {0x08000010}), (at[1], at[1] + 0x1200, rom_data.READ, {0x08000010})])
+        self.assertEqual(kinds[at[0]][0], "sound")
+        self.assertIn("same instruction", kinds[at[1]][1])
+        ranges = rom_data.cut(r, pieces, kinds, 0x08000100)
+        self.assertEqual((ranges[0][0], ranges[-1][1]), (0x08000100, r.end))
+        self.assertTrue(all(a[1] == b[0] for a, b in zip(ranges, ranges[1:])), "no hole and nothing twice")
+
+    def test_one_stray_mark_decides_nothing(self):
+        r = self.rom(random.Random(3).randbytes(0x1000), "P\tLOAD\tr:20:4\tc:80000f0:4\n")
+        self.assertEqual(rom_data.name(r, [0x08000100], {}, [(0x08000200, 0x08000204, rom_data.READ | rom_data.SOUND, {0x08000010})])[0x08000100][0], "unknown")
+
+
+# The packing of this game is nobody's: pairs of (how often, value), and the size in front.
+GAME = """typedef unsigned u; typedef unsigned char u8; typedef unsigned short u16;
+#define N __attribute__((noinline))
+extern const u *const list[]; extern const u16 colours[256];
+N void grow(u8 *to, const u8 *from) { for (u n = *from++; n; n = *from++) { u v = *from++; while (n--) *to++ = v; } }
+N void copy(u16 *to, const u16 *from, u n) { while (n--) *to++ = *from++; }
+int game_main(void) {
+  *(volatile u16 *)0x04000000 = 0x0100; *(volatile u16 *)0x04000008 = 31 << 8;
+  copy((u16 *)0x05000000, colours, 256);
+  for (u i = 0;; i = (i + 1) % 12) { const u *p = list[i]; grow((u8 *)0x02000000, (const u8 *)(p + 2)); copy((u16 *)0x06000000, (const u16 *)0x02000000, p[1] / 2); }
+}
+"""
+
+
+@unittest.skipUnless(common.EMULATORS[".gba"].is_file(), "needs the GBA emulator")
+class Watching(unittest.TestCase):
+    def test_the_unpacker_of_an_unknown_game_is_found(self):
+        r, blocks, text = random.Random(4), [], ""
+        for i in range(12):
+            runs = [(r.randint(4, 200), r.randint(0, 255)) for _ in range(40)]
+            size = sum(n for n, _ in runs)
+            runs.append((1 + (-size - 1) % 64, 7))
+            blocks.append(b"".join(bytes([v]) * n for n, v in runs))
+            packed = b"".join(map(bytes, runs)) + b"\0"
+            words = struct.unpack(f"<{-(-len(packed) // 4)}I", packed.ljust(-(-len(packed) // 4) * 4, b"\0"))
+            text += f"const u b{i}[] = {{ 77, {len(blocks[-1])}, {', '.join(f'{w}u' for w in words)} }};\n"
+        text += "const u *const list[] = { " + ", ".join(f"b{i}" for i in range(12)) + " };\nconst u16 colours[256] = { " + ", ".join(str(i * 97 & 32767) for i in range(256)) + " };\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            rom, names = link(t / "gba", 0x08000000, {"crt.s": CRT, "game.c": GAME + text}, first="")
+            (t / "cart.gba").write_bytes(rom)
+            end = max(names.values()) + 0x100
+            (t / "functions.tsv").write_text("".join(f"FUN_{a:08x}\t{a:08x}\tT\t{a:08x}-{a + 0x1f:08x}\tr0:4,r1:4\t0\n" for a in sorted({*names.values()})), "utf-8")
+            (t / "pcode.tsv").write_text("".join(f"P\tLOAD\tr:20:4\tc:{a:x}:4\n" for a in range(0x08000000, end, 4)), "utf-8")
+            where = [struct.unpack_from("<I", rom, i)[0] for i in range(0, len(rom) - 3, 4)]
+            starts = sorted({x for x in where if 0x08000000 <= x < 0x08000000 + len(rom) and x % 4 == 0 and struct.unpack_from("<I", rom, x - 0x08000000)[0] == 77})
+            self.assertEqual(len(starts), 12)
+            known = {a: {"thumb": True} for a in names.values()}
+            m = rom_data.Rom(t, rom)
+            pieces = sorted({*starts, 0x08000000, rom.index(struct.pack("<4H", 0, 97, 194, 291)) + 0x08000000})
+            seen = rom_data.watch(t / "cart.gba", 1, 300)
+            how = rom_data.unpackers(m, t / "cart.gba", pieces, seen, known)
+            self.assertEqual([(u["function"] & ~1, u["order"], u["skip"], u["size"], u["same"]) for u in how[:1]], [(names["grow"], 0, 8, 1, {0: 77})])
+            packed = rom_data.unpack(m, t / "cart.gba", pieces, how)
+            self.assertEqual({p: x["data"] for p, x in packed.items()}, {p: next(b for b in blocks if len(b) == m.word(p + 4) and packed[p]["data"] == b) for p in starts})
+            kinds = rom_data.name(m, pieces, packed, seen)
+            self.assertEqual({kinds[p][0] for p in starts}, {"tiles"})
+            self.assertEqual(kinds[pieces[-1] if pieces[-1] not in starts else next(p for p in pieces if p not in starts and p != 0x08000000)][0], "colours")
+
+
+if __name__ == "__main__":
+    unittest.main()

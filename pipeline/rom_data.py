@@ -1,0 +1,576 @@
+"""The data of a GBA ROM: pictures, maps, colours, sound, text and tables. No model and no knowledge of the game.
+
+1. follow: from the code through all tables to every piece of data that is used.
+2. watch: the emulator plays by itself and notes what the game does with each piece.
+3. unpack: functions of the game that read pieces are tried on them. One that turns them into bigger, complete blocks is the game's unpacker, and then it unpacks all others.
+4. name: pieces nobody saw in use get the kind of those that stand in the same place of the same sort of table.
+5. cards: the whole ROM behind the code is cut into ranges. A range that nobody understands is a card too: "unknown"."""
+import bisect
+import collections
+import functools
+import json
+import random
+import re
+import shutil
+import struct
+import subprocess
+import tempfile
+import zlib
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from pipeline import common, leash
+
+READ, TILES, MAP, SPRITES, COLOURS, SOUND, PLACES, HARDWARE, MEMORY, COPIED = (1 << i for i in range(10))  # as in headless/gba/watch.h
+KINDS = {TILES: "tiles", MAP: "maps", SPRITES: "sprites", COLOURS: "colours", SOUND: "sound", PLACES: "positions"}
+GROUPS = {"tiles": "Backgrounds", "maps": "Backgrounds", "sprites": "Sprites", "colours": "Colours", "sound": "Sound", "positions": "Positions", "text": "Text", "table": "Tables", "copied": "Code in fast memory", "unknown": "Unknown data"}
+RUNS, FRAMES = 6, 14400  # how often the emulator plays, and how long: 4 minutes of the game each
+STEPS = 3_000_000  # instructions that a trial call gets. A wrong guess often never ends
+CARD = 0x4000  # bytes of the ROM in one card, unless one piece alone is bigger
+
+
+class Rom:
+    def __init__(self, folder: Path, rom: bytes, base: int = 0x08000000):
+        self.rom, self.base, self.folder = rom, base, folder
+        end = len(rom)
+        while end and rom[end - 1] == rom[-1] and rom[-1] in (0, 255):
+            end -= 1
+        self.end = base + (end + 3 & ~3)  # what follows is empty
+        self.words = struct.unpack(f"<{(self.end - base) // 4}I", rom[:self.end - base].ljust(self.end - base, b"\0"))
+        self.code = sorted((int(a, 16), int(b, 16) + 1) for row in (folder / "functions.tsv").read_text("utf-8").splitlines() for a, b in (r.split("-") for r in row.split("\t")[3].split(",")) if int(a, 16) >= base)
+        self.first = [a for a, _ in self.code]
+
+    def word(self, a: int) -> int:
+        return self.words[a - self.base >> 2]
+
+    def inside(self, a: int) -> bool:
+        return self.base <= a < self.end
+
+    def is_code(self, a: int) -> bool:
+        i = bisect.bisect_right(self.first, a) - 1
+        return i >= 0 and a < self.code[i][1]
+
+    def bytes(self, a: int, b: int) -> bytes:
+        return self.rom[a - self.base:b - self.base]
+
+
+def follow(r: Rom, packed: dict[int, int]) -> list[int]:
+    """The first address of every piece. `packed`: {first: end} of blocks that are known to be packed: what looks like an address in there is none."""
+    named = {int(x, 16) for x in re.findall(r"\b[cm]:(\w+):4\b", (r.folder / "pcode.tsv").read_text("utf-8")) if len(x) == 7}
+    pool = {a for a in named if r.inside(a) and not r.is_code(a)}
+    known = pool | {x for a in pool if a % 4 == 0 and r.inside(x := r.word(a)) and not r.is_code(x & ~1)}
+    first = sorted(packed)
+    def hidden(a):
+        i = bisect.bisect_right(first, a) - 1
+        return i >= 0 and first[i] < a < packed[first[i]]
+    known = {a for a in known | set(packed) if not hidden(a)}
+    todo = set(known)
+    while todo:
+        order, new = sorted(known), set()
+        for a in todo - packed.keys():
+            i = bisect.bisect_right(order, a)
+            low, high = a + 3 & ~3, (order[i] if i < len(order) else r.end) & ~3
+            values = r.words[low - r.base >> 2:high - r.base >> 2]
+            at = {k for k, x in enumerate(values) if r.inside(x) and not r.is_code(x & ~1)}
+            for k in at:  # in pictures and sound, one number of 500 looks like an address: believe it only in a table
+                if len(at) * 6 >= len(values) or any(k + d in at and (k + 2 * d in at or k - d in at) or k - d in at and k - 2 * d in at for d in range(1, 17)):
+                    if values[k] not in known and not hidden(values[k]):
+                        new.add(values[k])
+        known |= new
+        todo = new
+    return sorted(known)
+
+
+# ---- With the emulator ----
+
+def _buttons(seed: int) -> str:
+    """Somebody who does not know the game: through the menus first, then around."""
+    r, rows = random.Random(seed), []
+    for at in range(300, 2400 + 600 * seed, 60):
+        rows += [f"{at} {('START', 'A')[at // 60 % 2]}", f"{at + 6} -"]
+    while (at := at + r.randint(8, 70)) < FRAMES:
+        rows.append(f"{at} {r.choice(['LEFT', 'RIGHT', 'UP', 'DOWN', 'LEFT', 'RIGHT', 'UP', 'DOWN', 'A', 'A', 'B', 'L', 'R', 'A+RIGHT', 'B+LEFT', '-', 'START'])}")
+    return "\n".join(rows)
+
+
+def _play(rom: Path, out: Path, frames: int, *more) -> None:
+    done = leash.output([common.EMULATORS[".gba"], rom, "--out", out, "--frames", frames, "--no-sound", *more], timeout=300)
+    if done.returncode not in (0, 3):  # 3: the game crashed, which still shows something
+        raise RuntimeError("The emulator cannot play this ROM: " + done.stdout[-300:])
+
+
+def watch(rom: Path, runs: int = RUNS, frames: int = FRAMES) -> list[tuple[int, int, int, set[int]]]:
+    """(first, end, uses, instructions that read it) from several games played at the same time."""
+    uses, readers = {}, collections.defaultdict(set)
+    with tempfile.TemporaryDirectory(prefix="anyrust-watch-") as tmp:
+        def one(seed):
+            keys = Path(tmp, f"{seed}.txt")
+            keys.write_text(_buttons(seed), "utf-8")
+            _play(rom, Path(tmp, str(seed)), frames, "--input", keys, "--watch")
+            return (Path(tmp, str(seed), "watch.tsv")).read_text("utf-8").splitlines()
+        with ThreadPoolExecutor(3) as pool:
+            for rows in pool.map(one, range(runs)):
+                for a, b, use, reader in (map(functools.partial(int, base=16), row.split("\t")) for row in rows):
+                    for w in range(a, b, 4):
+                        uses[w] = uses.get(w, 0) | use
+                        readers[w].add(reader)
+    out = []
+    for a in sorted(uses):
+        if out and out[-1][1] == a and out[-1][2] == uses[a] and out[-1][3] == readers[a]:
+            out[-1][1] = a + 4
+        else:
+            out.append([a, a + 4, uses[a], readers[a]])
+    return [tuple(x) for x in out]
+
+
+def call(rom: Path, calls: list[tuple[int, ...]]) -> list[dict]:
+    """What functions of the game do with chosen arguments, after the game has started."""
+    if len(calls) > 200:  # three emulators at the same time
+        part = -(-len(calls) // 3)
+        with ThreadPoolExecutor(3) as pool:
+            return [x for some in pool.map(lambda i: _call(rom, calls[i:i + part]), range(0, len(calls), part)) for x in some]
+    return _call(rom, calls) if calls else []
+
+
+def _call(rom: Path, calls: list[tuple[int, ...]]) -> list[dict]:
+    with tempfile.TemporaryDirectory(prefix="anyrust-try-") as tmp:
+        Path(tmp, "calls.txt").write_text("\n".join(" ".join(f"{x:x}" for x in c) for c in calls), "utf-8")
+        _play(rom, Path(tmp, "out"), 300, "--try", Path(tmp, "calls.txt"))
+        data, at, out = Path(tmp, "out/tries.bin").read_bytes(), 0, []
+        for row in Path(tmp, "out/tries.tsv").read_text("utf-8").splitlines():
+            state, *numbers = row.split("\t")
+            _, low, high, start, end, count, _ = (int(x, 16) for x in numbers)
+            out.append({"ok": state == "ok", "read": (low, high), "at": start, "whole": count == end - start, "data": data[at:at + end - start]})
+            at += end - start
+    return out
+
+
+def unpackers(r: Rom, rom: Path, pieces: list[int], seen, known: dict[int, dict]) -> list[dict]:
+    """Which functions unpack, how they are called, and how a packed piece begins: {function, order, skip, size: place of the unpacked size or None, same: {place: number}}."""
+    size = dict(zip(pieces, [*pieces[1:], r.end]))
+    starts, by = sorted(known), collections.defaultdict(set)
+    for a, b, use, readers in seen:
+        i = bisect.bisect_right(pieces, a) - 1
+        for pc in readers if i >= 0 and size[pieces[i]] - pieces[i] >= 12 and use & MEMORY | use & TILES else ():
+            k = bisect.bisect_right(starts, pc) - 1
+            if k >= 0 and pc - starts[k] < 0x800:
+                by[starts[k]].add(pieces[i])
+    odd = lambda f: f | known[f]["thumb"]
+    def attempt(ways, most, steps):
+        tries = [(way, p) for way in ways for p in some[way[0]][:most]]
+        results = call(rom, [(odd(f), *((0x02000000, p + skip) if order == 0 else (p + skip, 0x02000000)), 0, 0, steps) for (f, order, skip), p in tries])
+        good = collections.defaultdict(list)
+        for ((f, order, skip), p), x in zip(tries, results):
+            fine = x["ok"] and x["whole"] and x["at"] == 0 and x["read"][0] in range(p + skip, p + skip + 4) and len(x["data"]) > x["read"][1] - p and len(x["data"]) >= 32
+            good[f, order, skip].append((p, x if fine else None))
+        return good
+    some = {}
+    for f, read in by.items():
+        read = sorted(p for p in read if p % 4 == 0)
+        if len(read) >= 3:
+            some[f] = random.Random(1).sample(read, min(len(read), 24))
+    first = attempt([(f, order, skip) for f in some for order in (0, 1) for skip in (0, 4, 8, 12)], 4, STEPS // 6)
+    good = attempt([way for way, rows in first.items() if sum(bool(x) for _, x in rows) >= 2], 24, STEPS)
+    found = []
+    for (f, order, skip), rows in good.items():
+        ok = [(p, x) for p, x in rows if x]
+        if len(ok) < 3 or len(ok) * 10 < len(rows) * 6 or len({x["data"] for _, x in ok}) * 2 < len(ok):  # the same result for everything is no unpacking
+            continue
+        heads = [([r.word(p + i) for i in range(0, max(skip, 4), 4)], len(x["data"])) for p, x in ok]
+        size = {(i, shift): [h for h, n in heads if h[i] >> shift == n] for i in range(len(heads[0][0])) for shift in (0, 8)}
+        place, heads = max(size.items(), key=lambda x: len(x[1]))
+        if len(heads) < 3 or len(heads) * 10 < len(ok) * 7:  # a few pieces of something else can unpack to nonsense. Without the size, a wrong place cannot be told from a right one
+            continue
+        same = {i: heads[0][i] for i in range(len(heads[0])) if i != place[0] and len({h[i] for h in heads}) == 1}
+        if place[1]:
+            same[place[0]] = heads[0][place[0]] & 255
+        found.append({"function": odd(f), "order": order, "skip": skip, "size": place[0], "shift": place[1], "same": same, "worked": len(heads)})
+    return sorted(found, key=lambda u: -u["worked"])
+
+
+def unpack(r: Rom, rom: Path, pieces: list[int], how: list[dict]) -> dict[int, dict]:
+    """Every piece that begins like a packed one and really unpacks: {first: {end, data, how}}."""
+    out = {}
+    for n, u in enumerate(how):
+        def begins(p):
+            if p % 4 or p in out or p + u["skip"] + 4 > r.end:
+                return 0
+            head = [r.word(p + i) for i in range(0, max(u["skip"], 4), 4)]
+            if any((head[i] & 255 if u["shift"] and i == u["size"] else head[i]) != v for i, v in u["same"].items()):
+                return 0
+            return head[u["size"]] >> u["shift"]
+        some = [p for p in pieces if 0 < begins(p) <= 0x3FF00]
+        for p, x in zip(some, call(rom, [(u["function"], *((0x02000000, p + u["skip"]) if u["order"] == 0 else (p + u["skip"], 0x02000000)), 0, 0) for p in some])):
+            if x["ok"] and x["whole"] and x["at"] == 0 and len(x["data"]) == begins(p) and x["read"][0] in range(p + u["skip"], p + u["skip"] + 4):
+                out[p] = {"end": min(x["read"][1] + 3 & ~3, r.end), "data": x["data"], "how": n}
+    last = 0
+    for p in sorted(out):  # a block inside another one is chance
+        if p < last:
+            del out[p]
+        else:
+            last = out[p]["end"]
+    return out
+
+
+# ---- What each piece is ----
+
+def _text(b: bytes) -> bool:
+    b = b.rstrip(b"\0")
+    return len(b) >= 4 and sum(32 <= c < 127 or c in (0, 9, 10, 13) for c in b) >= len(b) * .97 and sum(chr(c).isalpha() or c == 32 for c in b) >= len(b) * .6
+
+
+def name(r: Rom, pieces: list[int], packed: dict[int, dict], seen) -> dict[int, tuple[str, str]]:
+    """{first: (kind, how it is known)}"""
+    ends = dict(zip(pieces, [*pieces[1:], r.end]))
+    votes, who = {p: collections.Counter() for p in pieces}, collections.defaultdict(collections.Counter)
+    for a, b, use, readers in seen:
+        i = bisect.bisect_right(pieces, a) - 1
+        while 0 <= i < len(pieces) and pieces[i] < b:
+            part = min(b, ends[pieces[i]]) - max(a, pieces[i])
+            for pc in readers if pieces[i] not in packed else ():  # what one instruction reads is usually one kind of data
+                who[pieces[i]][pc] += part
+            for bit, kind in KINDS.items():
+                if use & bit:
+                    votes[pieces[i]][kind] += part
+            if use & (HARDWARE | COPIED) == COPIED:
+                votes[pieces[i]]["copied"] += part / 2
+            i += 1
+    out, places = {}, collections.defaultdict(list)  # places: how the table looks around each address of the piece
+    shape = lambda x: "z" if not x else "P" if x in packed else "p" if r.inside(x) else "s" if x < 0x1000 else "n"
+    for p in pieces:
+        if p not in packed:
+            row = [shape(x) for x in r.words[(p + 3 & ~3) - r.base >> 2:(ends[p] & ~3) - r.base >> 2]]
+            for i, c in enumerate(row):
+                if c in "Pp":
+                    places[r.words[((p + 3 & ~3) - r.base >> 2) + i]].append("".join(row[max(0, i - 4):i]).rjust(4, ".") + c + "".join(row[i + 1:i + 3]).ljust(2, "."))
+    size = lambda p: len(packed[p]["data"]) if p in packed else 0
+    for p in pieces:  # stray marks are normal: it counts when much of the piece went one way
+        most = [*votes[p].most_common(2), ("", 0), ("", 0)]
+        if most[0][1] * 8 >= min(ends[p] - p, 2048) and most[0][1] >= 2 * most[1][1]:
+            out[p] = most[0][0], "seen in the running game"
+    def keys(p):
+        """From the closest likeness to the loosest."""
+        near = list(dict.fromkeys(places[p]))[:8]
+        if p not in packed:
+            return near
+        return [(s, size(p)) for s in near] + [(s[:5], size(p)) for s in near] + [(s[2:5], size(p)) for s in near] + near + [size(p)]
+    learned = collections.defaultdict(collections.Counter)
+    sure = lambda c, enough: c.total() >= enough and c.most_common(1)[0][1] * 10 >= c.total() * 7
+    for p in pieces:
+        for pc in who[p] if votes[p] else ():
+            for kind, n in votes[p].items():
+                learned[pc][kind] += min(n, 1024)
+    for p in pieces:
+        if p not in out and ends[p] - p >= 64 and sum(who[p].values()) * 8 >= min(ends[p] - p, 2048) and sure(learned[pc := who[p].most_common(1)[0][0]], 256):
+            out[p] = learned[pc].most_common(1)[0][0], "read by the same instruction as others that were seen"
+    for p in pieces:
+        for k in set(keys(p)) if votes[p] or p in out else ():
+            for kind, n in ({out[p][0]: ends[p] - p} if p in out else votes[p]).items():
+                learned[k][kind] += min(n, 1024)
+    for p in pieces:
+        if p in out:
+            continue
+        for k in keys(p):
+            if (p in packed or ends[p] - p >= 64) and sure(learned[k], 64):
+                out[p] = learned[k].most_common(1)[0][0], "stands in the same place as others that were seen"
+                break
+        else:
+            b, w = r.bytes(p, ends[p]), r.words[(p + 3 & ~3) - r.base >> 2:(ends[p] & ~3) - r.base >> 2]
+            if p in packed:
+                out[p] = "unknown", "unpacked, but nobody saw it in use"
+            elif _text(b):
+                out[p] = "text", "reads as text"
+            elif len(b) < 64 or w and sum(x < 0x1000 or r.inside(x) or x >= 0xFFFFF000 for x in w) * 10 >= len(w) * 6:
+                out[p] = "table", "addresses and small numbers"
+            else:
+                out[p] = "unknown", "nobody saw it in use"
+    # What is not packed has no clear end. An unknown rest between two parts of the same kind belongs to them.
+    raw = [p for p in pieces if p not in packed]
+    for before, p, after in zip(raw, raw[1:], raw[2:]):
+        if out[p][0] in ("unknown", "table") and out[before][0] == out[after][0] == "sound" and ends[before] == p and ends[p] == after:
+            out[p] = "sound", "lies between parts of a sound"
+    return out
+
+
+def cut(r: Rom, pieces: list[int], kinds: dict[int, tuple[str, str]], start: int) -> list[tuple[int, int, str]]:
+    """The ROM from `start` on in ranges of about one card: (first, end, kind). Pieces of the same table stay together: a table stands behind what it points to, or before it."""
+    pieces = [p for p in pieces if p >= start]
+    ends = dict(zip(pieces, [*pieces[1:], r.end]))
+    rows = []  # small tables do not break up what they belong to
+    for p in pieces:
+        kind = GROUPS[kinds[p][0]]
+        if rows and (rows[-1][2] == kind or kind == "Tables" and ends[p] - p < 0x400 and rows[-1][2] != "Text"):
+            rows[-1][1] = ends[p]
+        elif rows and rows[-1][2] == "Tables" and rows[-1][1] - rows[-1][0] < 0x400:
+            rows[-1][1:] = ends[p], kind
+        else:
+            rows.append([p, ends[p], kind])
+    if rows and rows[0][0] > start:
+        rows.insert(0, [start, rows[0][0], "Unknown data"])
+    i = 1
+    while i < len(rows):  # a few bytes of another kind get no card of their own
+        if rows[i][2] == rows[i - 1][2] or rows[i][1] - rows[i][0] < 0x200:
+            rows[i - 1][1] = rows.pop(i)[1]
+        else:
+            i += 1
+    out, tied = [], [0] * (len(pieces) + 1)
+    for i, p in enumerate(pieces):  # do not cut between a table and what it points to
+        for x in r.words[(p + 3 & ~3) - r.base >> 2:(ends[p] & ~3) - r.base >> 2] if kinds[p][0] == "table" and ends[p] - p < 0x400 else ():
+            k = bisect.bisect_right(pieces, x) - 1
+            if r.inside(x) and k >= 0 and pieces[k] == x and abs(k - i) < 200:
+                for j in range(min(i, k), max(i, k)):
+                    tied[j] += 1
+    for a, b, kind in rows:
+        while b - a > CARD:
+            first, last = bisect.bisect_right(pieces, a + CARD // 2), bisect.bisect_right(pieces, a + CARD)
+            here = min(range(first, last), key=lambda k: (tied[k - 1], -pieces[k]), default=0)
+            c = pieces[here] if here and pieces[here] < b else min(b, next((p for p in pieces[last:last + 1]), b))
+            out.append((a, c, kind))
+            a = c
+        if b > a:
+            out.append((a, b, kind))
+    return out
+
+
+# ---- Files that a person can open, and back ----
+
+def _png(w: int, h: int, pixels: bytes) -> bytes:
+    part = lambda t, b: struct.pack(">I", len(b)) + t + b + struct.pack(">I", zlib.crc32(t + b))
+    ramp = b"".join(bytes([i, i, i]) for i in range(256))
+    return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 3, 0, 0, 0)) + part(b"PLTE", ramp) + part(b"IDAT", zlib.compress(b"".join(b"\0" + pixels[y * w:y * w + w] for y in range(h)), 6)) + part(b"IEND", b"")
+
+
+def _pixels(png: bytes) -> tuple[int, int, bytes]:
+    w, h = struct.unpack(">II", png[16:24])
+    at, body = 8, b""
+    while at < len(png):
+        n, kind = struct.unpack(">I4s", png[at:at + 8])
+        body += png[at + 8:at + 8 + n] if kind == b"IDAT" else b""
+        at += n + 12
+    flat = zlib.decompress(body)
+    return w, h, b"".join(flat[y * (w + 1) + 1:(y + 1) * (w + 1)] for y in range(h))
+
+
+def _deep(b: bytes) -> bool:
+    """Tiles with 256 colours, not 16: read the wrong way, neighbours differ more."""
+    a = b[:8192]
+    whole = sum(a[i] == a[i + 1] for i in range(len(a) - 1) if i % 8 < 7) / max(1, len(a) * 7 / 8)
+    half = [n for c in a for n in (c & 15, c >> 4)]
+    return whole >= sum(half[i] == half[i + 1] for i in range(len(half) - 1) if i % 8 < 7) / max(1, len(half) * 7 / 8) or max(a, default=0) < 16
+
+
+def export(kind: str, b: bytes) -> tuple[str, bytes]:
+    """The ending and the bytes of a file for this piece."""
+    if kind in ("tiles", "sprites") and len(b) >= 32 and len(b) % 32 == 0:
+        deep = len(b) % 64 == 0 and _deep(b)
+        a = b if deep else bytes(n for c in b for n in (c & 15, c >> 4))
+        count = len(a) // 64
+        wide = next((w for w in (32, 30, 16, 8, 4, 2, 1) if count % w == 0 and w * w <= count * 2), 1)
+        rows = b"".join(a[(t * wide + x) * 64 + y * 8:(t * wide + x) * 64 + y * 8 + 8] for t in range(count // wide) for y in range(8) for x in range(wide))
+        return (".256.png" if deep else ".16.png"), _png(wide * 8, count // wide * 8, rows)
+    if kind == "sound" and len(b) >= 256:
+        body = bytes(c ^ 128 for c in b)
+        return ".wav", b"RIFF" + struct.pack("<I4s4sIHHIIHH4sI", 36 + len(body), b"WAVE", b"fmt ", 16, 1, 1, 16000, 16000, 1, 8, b"data", len(body)) + body
+    if kind == "colours" and len(b) % 2 == 0:
+        return ".colours.txt", "".join(f"{v:04x} #{(v & 31) * 255 // 31:02x}{(v >> 5 & 31) * 255 // 31:02x}{(v >> 10 & 31) * 255 // 31:02x}\n" for v, in struct.iter_unpack("<H", b)).encode()
+    if kind == "maps" and len(b) % 2 == 0:
+        v = [f"{x:04x}" for x, in struct.iter_unpack("<H", b)]
+        return ".map.csv", "".join(",".join(v[i:i + 32]) + "\n" for i in range(0, len(v), 32)).encode()
+    if kind == "text":
+        return ".txt", "".join(chr(c) if 32 <= c < 127 and c != 92 else f"\\x{c:02x}" + ("\n" if c in (0, 10) else "") for c in b).encode()
+    if kind == "table" and len(b) % 4 == 0:
+        return ".words.txt", "".join(f"{x:08x}\n" for x, in struct.iter_unpack("<I", b)).encode()
+    return ".bin", b
+
+
+def back(ending: str, f: bytes) -> bytes:
+    """The bytes that a file of `export` stands for."""
+    if ending.endswith(".png"):
+        w, h, p = _pixels(f)
+        a = b"".join(p[(ty * 8 + y) * w + x:(ty * 8 + y) * w + x + 8] for ty in range(h // 8) for x in range(0, w, 8) for y in range(8))
+        return a if ending == ".256.png" else bytes(a[i] | a[i + 1] << 4 for i in range(0, len(a), 2))
+    if ending == ".wav":
+        return bytes(c ^ 128 for c in f[44:])
+    if ending in (".colours.txt", ".map.csv"):
+        return b"".join(struct.pack("<H", int(x, 16)) for x in (re.findall(r"^\w+", f.decode(), re.M) if ending == ".colours.txt" else re.findall(r"\w+", f.decode())))
+    if ending == ".txt":
+        return re.sub(rb"\\x(..)", lambda m: bytes([int(m[1], 16)]), f.replace(b"\n", b""))
+    if ending == ".words.txt":
+        return b"".join(struct.pack("<I", int(x, 16)) for x in f.split())
+    return f
+
+
+# ---- The step in the pipeline ----
+
+def scan(folder: Path, rom: Path, say=print) -> list[tuple[int, int, str]]:
+    """Writes data/GROUP/data_ADDRESS.c for each card, pieces.tsv and unpackers.json into the folder of the recovered program."""
+    from pipeline import rom_calls
+    r = Rom(folder, rom.read_bytes())
+    known = rom_calls.functions(folder)
+    pieces, seen, how, packed = follow(r, {}), [], [], {}
+    if common.EMULATORS[".gba"].is_file():
+        try:
+            seen = watch(rom)
+            how = unpackers(r, rom, pieces, seen, known)
+            packed = unpack(r, rom, pieces, how)
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+            say(f"The game could not be watched, so its data is only sorted by its looks: {str(e)[:300]}")
+        pieces = follow(r, {p: x["end"] for p, x in packed.items()})
+        for p, x in packed.items():  # what follows a packed block is a piece of its own
+            if x["end"] < r.end and x["end"] not in packed:
+                bisect.insort(pieces, x["end"])
+        pieces = sorted(set(pieces))
+    else:
+        say("The GBA emulator is missing, so nobody can see what the data is for.")
+    kinds = name(r, pieces, packed, seen)
+    start = _behind(r)
+    ranges = cut(r, pieces, kinds, start)
+    ends = dict(zip(pieces, [*pieces[1:], r.end]))
+    (folder / "pieces.tsv").write_text("".join(f"{p:08x}\t{ends[p]:08x}\t{kinds[p][0]}\t{len(packed[p]['data']) if p in packed else 0}\t{packed[p]['how'] if p in packed else '-'}\t{kinds[p][1]}\n" for p in pieces), "utf-8")
+    (folder / "unpackers.json").write_text(json.dumps(how, indent=1), "utf-8")
+    (folder / "watch.tsv").write_text("".join(f"{a:08x}\t{b:08x}\t{use:x}\t{','.join(f'{x:x}' for x in sorted(who))}\n" for a, b, use, who in seen), "utf-8")
+    shutil.rmtree(folder / "data", ignore_errors=True)  # of an earlier split
+    for a, b, group in ranges:
+        file = folder / "data" / group.lower().replace(" ", "_") / f"data_{a:08x}.c"
+        file.parent.mkdir(parents=True, exist_ok=True)
+        rows = [p for p in pieces[bisect.bisect_left(pieces, a):bisect.bisect_left(pieces, b)]]
+        file.write_text(f"// {group}: ROM {a:08x} to {b:08x}, {b - a:,} bytes, {len(rows)} pieces. Written by the pipeline, which also does this card.\nconst unsigned char data_{a:08x}[{b - a}] = {{\n"
+                        + "".join(f"  [0x{p - a:x}] = {{ {kinds[p][0]}, {ends[p] - p}{f', unpacked {len(packed[p]["data"])}' if p in packed else ''} }},\n" for p in rows) + "};\n", "utf-8")
+    count = collections.Counter()
+    for a, b, group in ranges:
+        count[group] += b - a
+    say(f"Data: {len(pieces):,} pieces, {len(packed):,} of them packed ({sum(x['end'] - p for p, x in packed.items()):,} bytes, {sum(len(x['data']) for x in packed.values()):,} unpacked). "
+        + ", ".join(f"{k} {v:,}" for k, v in count.most_common()) + " bytes.")
+    return ranges
+
+
+def _behind(r: Rom) -> int:
+    """Where the code ends: the first long part without any function. Constants between functions belong to the code."""
+    for (_, a), (b, _) in zip(r.code, [*r.code[1:], (r.end, 0)]):
+        if b - a > 0x8000:
+            return a + 3 & ~3
+    return r.end
+
+
+def from_rom(data: dict) -> bool:
+    return Path(data["root"], "pieces.tsv").is_file()
+
+
+def carry(data: dict, project: Path) -> dict[str, dict]:
+    """Do all data cards of a ROM: a file for every piece in assets/, and proof that each stands for exactly the bytes of the game. Returns the state of each card."""
+    folder, rom = Path(data["root"]), Path(data["source"])
+    r, how = Rom(folder, rom.read_bytes()), json.loads((folder / "unpackers.json").read_text("utf-8"))
+    for u in how:
+        u["same"] = {int(k): v for k, v in u["same"].items()}
+    rows = [x.split("\t") for x in (folder / "pieces.tsv").read_text("utf-8").splitlines()]
+    pieces = [(int(a, 16), int(b, 16), kind, int(n)) for a, b, kind, n, _, _ in rows]
+    packed = unpack(r, rom, [a for a, _, _, n in pieces if n], how)
+    first, out = [p[0] for p in pieces], {}
+    for c in (c for c in data["cards"] if c["kind"] == "data" and c.get("recovered")):
+        m = re.fullmatch(r"data/(\w+)/data_(\w{8})\.c", c["file"])
+        text = (folder / c["file"]).read_text("utf-8") if m else ""
+        if not m or not (span := re.search(r"ROM (\w+) to (\w+),", text)):
+            continue
+        a, b = int(span[1], 16), int(span[2], 16)
+        to, wrong, unknown, files, at = project / "assets" / m[1] / m[2], [], 0, 0, a
+        to.mkdir(parents=True, exist_ok=True)
+        rows, whole = pieces[bisect.bisect_left(first, a):bisect.bisect_left(first, b)], []
+        for p, end, kind, size in rows:  # small raw pieces side by side share a file
+            if whole and not size and not whole[-1][3] and kind == whole[-1][2] and p == whole[-1][1] and kind not in ("tiles", "sprites"):
+                whole[-1][1] = end
+            else:
+                whole.append([p, end, kind, size])
+        for p, end, kind, size in whole:
+            if p != at:
+                wrong.append(f"{at:08x} to {p:08x} is in no piece")
+            at = end
+            if size and p not in packed:
+                wrong.append(f"{p:08x} does not unpack any more")
+                continue
+            want = packed[p]["data"] if size else r.bytes(p, end)
+            ending, made = export(kind, want)
+            file = to / f"{p:08x}{ending}"
+            file.write_bytes(made)
+            files += 1
+            if back(ending, file.read_bytes()) != want:
+                wrong.append(f"{file.name} is not the same as the ROM")
+            unknown += (end - p) * (kind == "unknown")
+        if at != b:
+            wrong.append(f"{at:08x} to {b:08x} is in no piece")
+        if wrong:
+            out[c["id"]] = {"state": "partial", "part": "; ".join(wrong)[:600]}
+        elif unknown * 10 > b - a:
+            out[c["id"]] = {"state": "partial", "part": f"Nobody knows yet what {unknown:,} of the {b - a:,} bytes are: no game that the pipeline played used them. The bytes themselves are in {to.relative_to(project).as_posix()}."}
+        else:
+            out[c["id"]] = {"state": "done", "proven": True, "check": "every file was read back and compared with the ROM", "cwd": str(project), "passed": files, "note": f"{b - a:,} bytes in {files} files: {to.relative_to(project).as_posix()}"}
+    return out
+
+
+# ---- What the code is for ----
+
+HARDWARE_PARTS = ((0x000, 0x058, "Graphics"), (0x060, 0x0A8, "Sound"), (0x100, 0x110, "Timing"), (0x120, 0x130, "Link cable"), (0x130, 0x134, "Buttons"), (0x134, 0x160, "Link cable"), (0x200, 0x20C, "Timing"))
+DATA_PARTS = {"tiles": "Backgrounds", "maps": "Backgrounds", "sprites": "Sprites", "positions": "Sprites", "colours": "Graphics", "sound": "Sound", "text": "Text"}
+
+
+def parts(folder: Path, rom: Path, cards: list[dict]) -> None:
+    """The part of the game that each code card belongs to, for the map: by names of source files left in the ROM, the hardware it uses, the data it uses, and what it calls."""
+    if not (folder / "pieces.tsv").is_file():
+        return
+    r, rows = Rom(folder, rom.read_bytes()), [x.split("\t") for x in (folder / "pieces.tsv").read_text("utf-8").splitlines()]
+    first, kind = [int(x[0], 16) for x in rows], [x[2] for x in rows]
+    names, spans = {}, []
+    for row in (folder / "functions.tsv").read_text("utf-8").splitlines():
+        n, at, _, ranges, *_ = row.split("\t")
+        names[int(at.split(":")[-1], 16)] = n
+        spans += [(int(a, 16), int(b, 16) + 1, n) for a, b in (x.split("-") for x in ranges.split(","))]
+    spans.sort()
+    low = [x[0] for x in spans]
+    points, calls, now = collections.defaultdict(collections.Counter), collections.defaultdict(set), ""
+    source = re.compile(rb"(?:[\w .:-]+[\\/])+([\w-]+)\.(?:c|cc|cpp|cxx|h|hpp)\0")
+    for line in (folder / "pcode.tsv").read_text("utf-8").splitlines():
+        x = line.split("\t")
+        if x[0] == "F":
+            now = names.get(int(x[1], 16), "")
+        elif x[0] == "P":
+            if x[1] in ("CALL", "BRANCH") and (m := re.search(r"m:(\w+):4", line)) and (n := names.get(int(m[1], 16))) and n != now:
+                calls[now].add(n)
+            for a in (int(v, 16) for v in re.findall(r"\b[cm]:(\w{7,8}):4\b", line)):
+                for v in (a, r.word(a) if a % 4 == 0 and r.inside(a) and not r.is_code(a) else 0):
+                    if v >> 24 == 4:
+                        for a0, b0, part in HARDWARE_PARTS:
+                            points[now][part] += 3 * (a0 <= v & 0xFFFFFF < b0)
+                    elif v >> 24 in (0x0D, 0x0E):
+                        points[now]["Saving"] += 3
+                    elif r.inside(v) and not r.is_code(v & ~1) and v >= first[0]:
+                        i = bisect.bisect_right(first, v) - 1
+                        if m := source.match(r.rom, v - r.base):
+                            points[now][m[1].decode()] += 50
+                        elif part := DATA_PARTS.get(kind[i]):
+                            points[now][part] += 2
+    for row in (folder / "watch.tsv").read_text("utf-8").splitlines():
+        a, _, _, who = row.split("\t")
+        i = bisect.bisect_right(first, int(a, 16)) - 1
+        for pc in (int(x, 16) for x in who.split(",")):
+            k = bisect.bisect_right(low, pc) - 1
+            if i >= 0 and k >= 0 and pc < spans[k][1] + 8 and (part := DATA_PARTS.get(kind[i])) and points[spans[k][2]][part] < 6:
+                points[spans[k][2]][part] += 1
+    weight = {f: {k: float(v) for k, v in c.items() if v} for f, c in points.items()}
+    for _ in range(2):  # what a function calls says something about it, but less
+        new = {}
+        for f in names.values():
+            c = collections.Counter(weight.get(f, {}))
+            for g in calls[f]:
+                near = weight.get(g, {})
+                for k, v in near.items():
+                    c[k] += min(v, 3) / (2 * max(1, len(calls[f])))
+            new[f] = dict(c)
+        weight = new
+    usual = {*DATA_PARTS.values(), *(x[2] for x in HARDWARE_PARTS), "Saving"}
+    for c in cards:
+        if c["kind"] != "data" and c.get("recovered"):
+            total = collections.Counter()
+            for n in c["defines"]:
+                for k, v in weight.get(n, {}).items():
+                    total[k] += min(v, 6 if k in usual else 50)  # a file name that the programmers left behind is worth more
+            best = total.most_common(1)
+            c["part"] = best[0][0] if best and best[0][1] * 4 >= len(c["defines"]) and best[0][1] * 10 >= total.total() * 4 else "Game logic"
