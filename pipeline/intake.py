@@ -15,6 +15,7 @@ import zipfile
 from pathlib import Path
 
 from pipeline import common
+from pipeline.emulate import disc_system
 
 BASE = Path(__file__).resolve().parents[1]
 PLATFORMS = {p["id"]: p for p in json.loads((BASE / "platforms.json").read_text("utf-8"))["platforms"]}
@@ -244,7 +245,7 @@ def detect_platform(path: Path) -> tuple[str, dict]:
     # --- PSP CSO / PBP ---
     if head[:4] == b"CISO" or ext == ".cso":
         facts["container_format"] = "CSO"
-        return "psp", facts
+        return "ps2" if disc_system(path) == b"PLAYSTATION" else "psp", facts
     if head[:4] == b"\x00PBP" or ext == ".pbp":
         facts["container_format"] = "PBP (PS1/PSP container)"
         return "psp", facts

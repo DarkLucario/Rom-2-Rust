@@ -17,7 +17,8 @@ RUST_ANYTHING = Path(os.environ.get("RUST_ANYTHING") or shutil.which("rust-anyth
 HEADLESS = ROOT / "headless"
 EMULATORS = {".gba": HEADLESS / "gba/gba-headless.exe", ".nds": HEADLESS / "nds/nds-headless.exe",
              **dict.fromkeys((".iso", ".cso", ".pbp"), HEADLESS / "psp/psp-headless.exe"),
-             **dict.fromkeys((".3ds", ".cci", ".cxi", ".3dsx"), HEADLESS / "3ds/3ds-headless.exe")}  # they play without a window
+             **dict.fromkeys((".3ds", ".cci", ".cxi", ".3dsx"), HEADLESS / "3ds/3ds-headless.exe"),
+             **dict.fromkeys((".chd", ".zso"), HEADLESS / "ps2/ps2-headless.exe")}  # they play without a window
 OUTPUT = ROOT / "output"  # everything the pipeline writes by default
 
 ANDROID_SDK = Path(os.environ.get("ANDROID_HOME") or Path(os.environ["LOCALAPPDATA"]) / "Android/Sdk")

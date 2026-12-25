@@ -135,14 +135,14 @@ It asks four things: does the port have everything that the tables lead to, are 
 crash, and does any event crash. The project is finished when it says "Everything passed". What it could not do counts as not finished. `qa.json` in the project
 says which ROM, how long, which button file, and which crashes have an explanation (`known`: a place and why). The top of `pipeline/qa.py` lists every setting.
 Pictures: a new project says `NOT passed` until they are all the same, or until you looked at the different ones and ran it again. From then on fewer than before is a fault.
-The emulator also works by itself, for GBA, DS, 3DS and PSP games:
+The emulator also works by itself, for GBA, DS, 3DS, PSP and PlayStation 2 games:
 
 ```powershell
 rom2rust emulate game.gba --frames 3600 --input buttons.txt --at 600,3600 --ram
 ```
 
 It plays the ROM without a window and writes a hash of every picture, the sound, and at the chosen frames a screenshot, the save and the memory.
-The same input gives the same files every time. The `README.md` in each folder of `headless/` (`gba`, `nds`, `3ds`, `psp`) explains the button script, the files, and how a
+The same input gives the same files every time. The `README.md` in each folder of `headless/` (`gba`, `nds`, `3ds`, `psp`, `ps2`) explains the button script, the files, and how a
 port makes the same hash.
 
 Then look for crashes. Many copies of the game play at once with random buttons, far faster than anybody could:
@@ -243,7 +243,7 @@ that platform, the checks, and the files and lines of the original where the scr
 | Widescreen functions that are copied into projects | `widescreen_files/wide.rs` |
 | Gamepad support that is copied into projects | `controller_files/` |
 | Values from the real game for the comparison | `pipeline/real.py` |
-| How the original GBA, DS, 3DS or PSP game is played | `pipeline/emulate.py`. The emulators: `headless/` |
+| How the original GBA, DS, 3DS, PSP or PlayStation 2 game is played | `pipeline/emulate.py`. The emulators: `headless/` |
 | How a cartridge ROM is opened | `pipeline/roms.py`, `ghidra_scripts/PrepareRom.java`, `FinishRom.java` |
 | What is exported from Ghidra | `ghidra_scripts/ExportPseudoC.java` |
 | Translating one file: models, attempts, allowed crates, languages | `pipeline/translate.py` |

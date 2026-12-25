@@ -22,6 +22,7 @@ def checks():
         ('CHECK', 'DS emulator', EMULATORS['.nds']),
         ('CHECK', 'PSP emulator', EMULATORS['.iso']),
         ('CHECK', '3DS emulator', EMULATORS['.3ds']),
+        ('CHECK', 'PlayStation 2 emulator', EMULATORS['.chd']),
         ('INFO', 'Java platform', _newest(ANDROID_SDK / 'platforms', 'android.jar')),
         ('INFO', 'APK metadata', _newest(ANDROID_SDK / 'build-tools', 'aapt.exe')),
         ('INFO', 'ADB', ANDROID_SDK / 'platform-tools/adb.exe'),

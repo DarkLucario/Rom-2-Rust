@@ -1,4 +1,4 @@
-/* What gba-headless, nds-headless, psp-headless and 3ds-headless share: arguments, the button script, checkpoints, and writing files. Valid C and C++. */
+/* What the five headless emulators share: arguments, the button script, checkpoints, and writing files. Valid C and C++. */
 #ifndef HEADLESS_COMMON_H
 #define HEADLESS_COMMON_H
 
@@ -20,7 +20,13 @@
 #define POINTER "TOUCH:" /* the one name in the button script that has a place: NAME:x,y */
 #endif
 #define NO_TOUCH -1
-/* A console with a touch screen and a stick also defines STICK_EDGE: then STICK:x,y works too, from -STICK_EDGE to STICK_EDGE, with right and up positive. */
+/* A console with a touch screen and a stick also defines STICK_EDGE: then STICK:x,y works too, from -STICK_EDGE to STICK_EDGE, with right and up positive.
+ * A console with two sticks defines POINTER for the left one and POINTER2, such as "RSTICK:", for the right one. Both have the same places. */
+#ifdef POINTER2
+#define STICK_REST NO_TOUCH
+#else
+#define STICK_REST 0
+#endif
 
 enum { DONE = 0, BAD_INPUT = 1, CRASHED = 3 };
 
@@ -202,7 +208,7 @@ struct Script { struct Press* list; size_t count, next; struct Press now; };
 static bool parseKeys(char* text, const char* const* names, int count, int width, int height, struct Press* p) {
 	p->keys = 0;
 	p->x = p->y = NO_TOUCH;
-	p->stickX = p->stickY = 0;
+	p->stickX = p->stickY = STICK_REST;
 	if (!strcmp(text, "-")) {
 		return true;
 	}
@@ -218,6 +224,15 @@ static bool parseKeys(char* text, const char* const* names, int count, int width
 			}
 			continue;
 		}
+#ifdef POINTER2
+		if (!_strnicmp(name, POINTER2, strlen(POINTER2))) {
+			char rest;
+			if (sscanf(name + strlen(POINTER2), "%d,%d%c", &p->stickX, &p->stickY, &rest) != 2 || p->stickX < 0 || p->stickX >= width || p->stickY < 0 || p->stickY >= height) {
+				return false;
+			}
+			continue;
+		}
+#endif
 #ifdef STICK_EDGE
 		if (!_strnicmp(name, "STICK:", 6)) {
 			char rest;
@@ -243,6 +258,7 @@ static struct Script readScript(const wchar_t* path, const char* const* names, i
 	struct Script s;
 	memset(&s, 0, sizeof(s));
 	s.now.x = s.now.y = NO_TOUCH;
+	s.now.stickX = s.now.stickY = STICK_REST;
 	if (!path) {
 		return s;
 	}

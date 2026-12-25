@@ -1,4 +1,4 @@
-"""What the four build.py scripts share: unpacking an emulator's source, and finding Visual Studio."""
+"""What the five build.py scripts share: unpacking an emulator's source, and finding Visual Studio."""
 import os
 import shutil
 import subprocess

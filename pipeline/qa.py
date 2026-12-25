@@ -8,6 +8,7 @@ A step that the project cannot do yet says so in the report: it does not count a
 
 The project's `qa.json` says what belongs to this game. Everything in it is optional:
   rom, frames, buttons, clock   what the emulator plays, how long, with which button file, and the time of its clock
+  bios                          the BIOS file. A PlayStation 2 game needs one
   lag, late                     so many pictures the original is behind, and "FRAME:MORE,..." where the console needed more time for its work (for the port's program)
   same                          so many pictures were the same at best. Fewer is a step back. A better result is written down here
   games, game_frames, rounds    how much to play
@@ -21,6 +22,7 @@ import tempfile
 from pathlib import Path
 
 from pipeline import common, events, leash, swarm
+from pipeline.emulate import emulator_for
 
 
 def _pictures(path: Path) -> list[str]:
@@ -36,14 +38,14 @@ def pictures(project: Path, exe: Path, wants: dict) -> tuple[bool | None, str]:
     if not wants.get("rom"):
         return None, "Not done: `qa.json` does not say where the original ROM is."
     rom = rom if rom.is_absolute() else project / rom
-    emulator = common.EMULATORS.get(rom.suffix.lower())
+    emulator = emulator_for(rom)
     if not rom.is_file() or not emulator or not emulator.is_file():
         return None, f"Not done: there is no ROM at {rom}, or no emulator for it."
     if exe.stem != "play":
         return None, "Not done: this project has no `examples/play.rs` that writes its pictures."
     clock, keys = str(wants.get("clock", 1766650000)), [str(project / wants["buttons"])] if wants.get("buttons") else []
     with tempfile.TemporaryDirectory(prefix="rom2rust-qa-") as t:
-        a = leash.output([str(emulator), str(rom), "--frames", str(frames + lag), "--clock", clock, "--out", t + "/original", *(["--input", *keys] if keys else [])], project, 600)
+        a = leash.output([str(emulator), str(rom), "--frames", str(frames + lag), "--clock", clock, "--out", t + "/original", *(["--bios", str(project / wants["bios"])] if wants.get("bios") else []), *(["--input", *keys] if keys else [])], project, 600)
         b = leash.run([str(exe), t + "/port", str(frames), clock, *keys], cwd=project, env={**os.environ, "LATE": wants["late"]} if wants.get("late") else None, timeout=600,
                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf8", errors="replace")
         try:

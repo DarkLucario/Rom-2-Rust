@@ -40,7 +40,7 @@ Any program
   controller RUST_PROJECT                    add gamepad support only
   history PROJECT [on]                       every finished card as a snapshot you can go back to (Git, only on this PC)
   emulate ROM --frames N [--input BUTTONS.txt] [--at 60,600] [--every N] [--ram] [--save SAVE] [--clock SECONDS] [--out FOLDER]
-                                             play the original GBA, DS, 3DS or PSP game without a window, and write down pictures, sound and save
+                                             play the original GBA, DS, 3DS, PSP or PS2 game without a window, and write down pictures, sound and save
   bench BASELINE.json RUST.json              compare speed and memory
   flame WORK_FOLDER | flame RUST_PROJECT [CARGO_OPTIONS]
                                              where every second and gigabyte went: a new look at the drive, or one build from nothing. The graphs are in PROGRESS.html

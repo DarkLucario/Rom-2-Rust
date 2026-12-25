@@ -38,6 +38,14 @@ target/
 *.iso
 *.cso
 *.sav
+*.zso
+*.ps2
+*.nvm
+*.mec
+*.rom0
+*.rom1
+*.rom2
+*.erom
 # the unpacked emulators and their builds. mGBA stays: the comparison with a ROM compiles its processor
 /headless/archives/
 /headless/gba/mgba/cinema/
@@ -45,6 +53,8 @@ target/
 /headless/nds/melonDS/
 /headless/psp/ppsspp/
 /headless/3ds/azahar/
+/headless/ps2/pcsx2/
+/headless/ps2/libs/
 *.part/
 # made while the pipeline runs
 .rom2rust/

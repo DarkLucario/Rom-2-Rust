@@ -78,7 +78,7 @@ class Qa(unittest.TestCase):
             self.assertIn("2 of 3 pictures are the same. Different: 3", said)
 
     def test_the_pictures_of_every_console_are_compared(self):
-        for ending, columns in ((".gba", "keys picture"), (".nds", "keys touch top bottom"), (".iso", "keys stick picture"), (".cci", "keys touch stick picture")):
+        for ending, columns in ((".gba", "keys picture"), (".nds", "keys touch top bottom"), (".iso", "keys stick picture"), (".cci", "keys touch stick picture"), (".chd", "keys stick rstick picture")):
             (self.at / ("x" + ending)).write_text("")
 
             def play(folder, last):
@@ -91,6 +91,16 @@ class Qa(unittest.TestCase):
                         mock.patch.object(qa.leash, "output", lambda cmd, *a: play(Path(cmd[cmd.index("--out") + 1]), "0")), \
                         mock.patch.object(qa.leash, "run", lambda cmd, **k: play(Path(cmd[1]), last)):
                     self.assertIn(f"{said_same} of 2 pictures are the same", qa.pictures(self.at, Path("play.exe"), {"rom": "x" + ending, "frames": 2})[1])
+
+    def test_a_console_can_get_its_bios(self):
+        (self.at / "x.chd").write_text("")
+        for more, want in (({}, 0), ({"bios": "b.bin"}, 1)):
+            with mock.patch.dict(qa.common.EMULATORS, {".chd": self.at / "play.py"}), mock.patch.object(qa.leash, "output", side_effect=RuntimeError) as output, self.assertRaises(RuntimeError):
+                qa.pictures(self.at, Path("play.exe"), {"rom": "x.chd", **more})
+            cmd = output.call_args[0][0]
+            self.assertEqual(cmd.count("--bios"), want)
+            if want:
+                self.assertEqual(cmd[cmd.index("--bios") + 1], str(self.at / "b.bin"))
 
     @staticmethod
     def frames(folder, pictures):
