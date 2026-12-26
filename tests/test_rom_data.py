@@ -127,6 +127,44 @@ class Sorting(unittest.TestCase):
         self.assertEqual(set(packed), {*at[:59], at[59] + 12, at[60], at[60] + len(pictures[0]) + 4})
         self.assertEqual({how[x["how"]]["skip"] for x in packed.values()}, {4})
 
+    def test_one_place_in_a_record_is_for_one_kind(self):
+        # 24 rooms: a map, a list of numbers with an odd length, and pictures of which most are known. All rooms name the same function table.
+        rand, packed, words, out = random.Random(3), {}, [], {}
+        shared, first = 0x08000110, 0x08002000
+        for i in range(24):
+            place = [first + (i * 3 + k) * 16 for k in range(3)]
+            grid = struct.pack("<512H", *(rand.randrange(200) for _ in range(512)))
+            odd = struct.pack("<51H", *(rand.randrange(200) for _ in range(51)))
+            for p, data, guess in zip(place, (grid, odd, rand.randbytes(1024)), ("tiles", "sound", "sprites" if i % 4 else "unknown")):
+                packed[p], out[p] = {"data": data, "end": p + 16, "how": 0}, (guess, "")
+            words += [*place, shared, i]
+        r = self.rom(bytes(16) + struct.pack(f"<{len(words)}I", *words) + bytes(0x3000), "P\tLOAD\tr:20:4\tc:80000f0:4\n")
+        pieces = sorted([shared, *packed])
+        with mock.patch.object(rom_data, "_behind", lambda r: shared):
+            g = rom_data._Guess(r, pieces, packed, dict(zip(pieces, [*pieces[1:], r.end])), out | {shared: ("table", "")})
+        g.slots()
+        self.assertEqual([{g.kind(first + (i * 3 + k) * 16) for i in range(24)} for k in range(3)], [{"maps"}, {"maps"}, {"sprites"}])
+
+    def test_packed_words_and_pictures(self):
+        story = ("Do you really think you can win? " * 8).encode("utf-16-le")
+        ring = bytes(6 if 9 < (x - 16) ** 2 + (y - 16) ** 2 < 200 and (x + y) % 9 else 0 for t in range(16) for y0 in [t // 4 * 8] for x0 in [t % 4 * 8] for y in range(y0, y0 + 8) for x in range(x0, x0 + 8))
+        noise = random.Random(4).randbytes(1024)
+        self.assertEqual([rom_data._story(b) for b in (story, ring, noise, b"@@AABBBA" * 40)], [True, False, False, False])
+        self.assertEqual([rom_data._drawn(b) for b in (story, ring, noise)], [False, True, False])
+
+    def test_what_follows_a_packed_block_leads_on(self):
+        # A packed block, and behind it a list with the addresses of its own parts.
+        a = 0x08000110
+        r = self.rom(bytes(16) + bytes(range(1, 33)) + struct.pack("<8I", 1, 2, 3, 4, 5, 6, 7, 8) + struct.pack("<4I", a + 32, a + 40, a + 48, a + 56), f"P\tLOAD\tr:20:4\tc:{a:07x}:4\n")
+        self.assertLessEqual({a + 32, a + 40, a + 48, a + 56}, set(rom_data.follow(r, {a: a + 32})))
+
+    def test_a_block_of_a_library_is_cut(self):
+        numbers = struct.pack("<10d", *(1 / i for i in range(1, 11)))
+        words = b"Illegal address\0\0Out of heap memory\0\0Stack overflow\0Termination request\0\0"
+        r = self.rom(bytes(range(200, 216)) + numbers + words, "P\tLOAD\tr:20:4\tc:80000f0:4\n")
+        a = 0x08000100
+        self.assertEqual(rom_data.inside(r, a, r.end), {a + 16, a + 96})
+
     def test_tables_show_by_themselves(self):
         waves = struct.pack("<256h", *(round(math.sin(i / 128 * math.pi) * 4096) for i in range(256)))
         swap = bytes([*range(100), 7, 7, 9, *range(103, 256)])

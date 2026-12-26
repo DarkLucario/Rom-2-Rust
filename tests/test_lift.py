@@ -56,6 +56,12 @@ class Writing(unittest.TestCase):
         text = self.write(["F\t08000100\tf", "I\t08000100\t-\tbl 0x08000200", "P\tBRANCH\t-\tm:8000200:4", "I\t08000104\t08000106\tmov r0,#7", f"P\tCOPY\t{R0}\tc:7:4", "I\t08000106\t-\tbx lr", *BACK])
         self.assertIn("m.gives(7u32", text)
 
+    def test_start_up_code_says_where_the_next_function_returns_to(self):
+        rows = ["F\t08000100\tf", "I\t08000100\t08000104\tldr lr,[0x8000200]", f"P\tLOAD\t{LR}\tc:1a1:8\tc:8000200:4", "I\t08000104\t-\tb 0x08000300", "P\tBRANCH\t-\tm:8000300:4", "F\t08000300\tg", "I\t08000300\t-\tbx lr", *BACK]
+        text = self.write(rows)
+        self.assertLess(text.index("m.reach(sp, 0x08000300,"), text.index("m.reach(sp, next,"))
+        self.assertNotIn("next", self.write(rows, 0x08000300))
+
     def test_arguments_that_ghidra_overlooked(self):
         # g only hands r0 on, to a function of the console that takes it. f hands r1 on to g. `push {r3, lr}` is no argument.
         push = [f"P\tCOPY\tr:80:4\tr:54:4", "P\tINT_SUB\tr:80:4\tr:80:4\tc:4:4", "P\tSTORE\t-\tc:1a1:8\tr:80:4\t" + R3, "P\tCOPY\tr:54:4\tr:80:4"]

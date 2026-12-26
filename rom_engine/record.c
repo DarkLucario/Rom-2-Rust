@@ -28,6 +28,13 @@ typedef uint16_t u16;
 typedef uint32_t u32;
 typedef uint64_t u64;
 
+/* Seconds that this program has worked. On Windows clock() goes on while other programs have the processor, and a function would get fewer tries on a busy PC. */
+#ifdef _WIN32
+static double worked(void) { u64 t[4] = { 0 }; GetProcessTimes(GetCurrentProcess(), (FILETIME*) t, (FILETIME*) t + 1, (FILETIME*) t + 2, (FILETIME*) t + 3); return (double) (t[2] + t[3]) / 1e7; }
+#else
+static double worked(void) { return (double) clock() / CLOCKS_PER_SEC; }
+#endif
+
 #define EWRAM 0x40000
 #define IWRAM 0x8000
 #define IO_AT (EWRAM + IWRAM)
@@ -362,6 +369,7 @@ static void step(void) {
 	popping = !depth && cpu.executionMode == MODE_ARM && (opcodeAt(at(), 0) & 0x0FFF0000) == 0x049D0000;  /* ldr lr,[sp],#4 */
 	ARMRun(&cpu);
 	popping = 0;
+	if (cpu.privilegeMode != MODE_SYSTEM && cpu.privilegeMode != MODE_USER) return;  /* start-up code gives the interrupts a stack of their own */
 	if ((u32) cpu.gprs[ARM_SP] < calleeLow) calleeLow = cpu.gprs[ARM_SP];
 	if (!depth && (u32) cpu.gprs[ARM_SP] < lowest) lowest = cpu.gprs[ARM_SP];
 	if (lowest < SP0 - room) tooMuch("the stack");
@@ -701,6 +709,12 @@ static void play(const struct Case* c, u32 bits) {
 			hops = 0;
 			if (bridge && !find(pc)) { cpu.regs = atBridge; go(bridge, bridgeThumb); }  /* its other end has no name: the bridge is the function */
 			bridge = 0;
+			if ((lr & ~1u) != RET && !inBody(lr & ~1u) && (lr & ~1u) != before && find(pc) && find(lr & ~1u) && (lr & ~1u) != pc) {
+				call(lr);  /* start-up code: one function, and at its end the program itself, which never comes back */
+				if (state == FINE) call(RET);
+				ended = 1;
+				break;
+			}
 			if ((lr & ~1u) != RET && !inBody(lr & ~1u)) {
 				if (!before || (lr & ~1u) != before || !find(pc)) { state = LOST; break; }
 				call(lr);  /* the compiler knew that this function never comes back: there is no code after the call */
@@ -965,7 +979,7 @@ static void varyValues(const struct Way* way) {
 
 static int tryOut(int runs) {
 	int twice = 0, done = 0;
-	clock_t began = clock();
+	double began = worked();
 	memset(edgeGood, 0, sizeof(edgeGood)); memset(edgeAny, 0, sizeof(edgeAny)); memset(known, 0, sizeof(known)); memset(trails, 0, sizeof(trails));
 	memset(covered, 0, 1 << 20); memset(ends, 0, sizeof(ends));
 	seedCount = recordCount = wayCount = wayRecords = plain = unstable = 0;
@@ -973,7 +987,7 @@ static int tryOut(int runs) {
 	bytes = 0;
 	seed = 0x9E3779B97F4A7C15ull ^ (u64) now->address * 0x2545F4914F6CDD1Dull;
 	nextId = 0;
-	for (; done < runs && twice < 400 && clock() - began < 4 * CLOCKS_PER_SEC; ++done) {
+	for (; done < runs && twice < 400 && worked() - began < 4; ++done) {
 		struct Case one = !seedCount || rnd() % 4 == 0 ? fresh() : mutant(&seeds[rnd() % 3 ? rnd() % seedCount : seedCount - 1 - rnd() % (seedCount < 8 ? seedCount : 8)]);
 		playWell(&one);
 		++ends[state];
@@ -985,9 +999,9 @@ static int tryOut(int runs) {
 		if (state == FINE) twice = keep(&one, 0) ? 0 : twice + 1;
 	}
 	wayRecords = 0;
-	began = clock();
+	began = worked();
 	for (int round = 0; round < (wayCount < 8 ? 16 : 8); ++round)
-		for (int w = 0; w < wayCount && clock() - began < 3 * CLOCKS_PER_SEC; ++w) varyValues(&ways[w]);
+		for (int w = 0; w < wayCount && worked() - began < 3; ++w) varyValues(&ways[w]);
 	return done;
 }
 
@@ -999,6 +1013,7 @@ static void forget(void) {
 static void learn(const char* folder, int runs) {
 	int done, firstEnds[5], firstUnstable = 0;
 	u32 total = 0, firstCulprits = 0, firstStuck = 0, firstFault = 0;
+	for (int i = 0; i < fnCount; ++i) fns[i].slow = 0;  /* what was slow for the function before this one can be quick here: the result must not depend on the order */
 	for (loose = 0; loose < 2; ++loose) {  /* first with strict rules */
 		room = STACK; cutAfter = 0; full = "";
 		while ((done = tryOut(runs)) < 0) { forget(); room = room == STACK ? 0x1400 : room == 0x1400 ? 0x2800 : DEEPEST; full = ""; }

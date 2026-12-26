@@ -210,6 +210,30 @@ class RomCalls(unittest.TestCase):
             got = rom_calls.record(rom, 0x08000000, {f["address"]: f for f in known}, [known[0]["address"]], Path(t))[known[0]["address"]]
             return got | {"mark": Path(t, f"{known[0]['address']:08x}.rec").read_bytes()[:4]}
 
+    def test_the_function_before_does_not_count(self):
+        # Both call a loop. The first one lets it run for ages, so the recorder skips it there. For the second one it is quick.
+        code = struct.pack("<14I", 0xE2500001, 0x1AFFFFFD, 0xE12FFF1E, 0xE52DE004, 0xE3E00102, 0xEBFFFFF9, 0xE49DE004, 0xE12FFF1E, 0xE52DE004, 0xE2000003, 0xE2800001, 0xEBFFFFF3, 0xE49DE004, 0xE12FFF1E)
+        rom = self.top / "order.gba"
+        rom.write_bytes(self.rom.read_bytes().ljust(0x4000, b"\0") + code)
+        known = {f["address"]: f for f in (self.one(0x08004000, 0x0800400B, "A"), self.one(0x0800400C, 0x0800401F, "A", ()), self.one(0x08004020, 0x08004037, "A"))}
+        made = []
+        for wanted in ([0x08004020], [0x0800400C, 0x08004020]):
+            with tempfile.TemporaryDirectory() as t:  # one process for both
+                Path(t, "functions.tsv").write_text("".join(rom_calls._line(f, x in wanted) for x, f in known.items()), "utf-8")
+                subprocess.run([rom_calls.engine(), rom, "08000000", Path(t, "functions.tsv"), t, "4000"], check=True, capture_output=True)
+                made.append(Path(t, "08004020.rec").read_bytes())
+        self.assertGreater(len(made[0]), 100)
+        self.assertEqual(*made)
+
+    def test_start_up_code(self):
+        # It gives the interrupts a stack, then the program one, and leaves for a function whose end is the beginning of the program.
+        code = struct.pack("<20I", 0xE3A00092, 0xE121F000, 0xE59FD020, 0xE3A0001F, 0xE121F000, 0xE59FD018, 0xE3A00000, 0xE92D0001, 0xE28DD004, 0xE59FE00C, 0xE59FF00C, 0, 0x03007FA0, 0x03007E00, 0x08004048, 0x08004044,
+                           0, 0xE12FFF1E, 0xEAFFFFFE, 0)
+        start = self.one(0x08004000, 0x0800402B, "A", (), 0)
+        got = self.small(code, [start, self.one(0x08004044, 0x08004047, "A", (), 0), self.one(0x08004048, 0x0800404B, "A", (), 0)])
+        self.assertGreater(got["cases"], 0, got)
+        self.assertEqual(got["reached"], got["all"])
+
     def test_code_written_by_hand_takes_values_in_other_registers(self):
         f = self.one(0x08004000, 0x08004007, "A")  # add r0,r0,r4; bx lr
         code = struct.pack("<2I", 0xE0800004, 0xE12FFF1E)

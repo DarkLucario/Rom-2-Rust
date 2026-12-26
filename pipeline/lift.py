@@ -252,6 +252,7 @@ class _Writer:
         self.pushes = set()
         self.asks = None  # `overlooked` sets this: the arguments that each function was seen to read
         self.mine = program.leaves.get(f["address"], set())
+        self.sends = any(op.name == "LOAD" and op.out[0] == "r" and op.into[1][0] == "c" and self.variable(op.out)[0] == self.cpu["link"] for op in self.ops)  # it chooses itself where the next function returns to
 
     # Variables. A register that is used in parts is one variable.
     def variable(self, v) -> tuple[str, int, int]:
@@ -511,7 +512,11 @@ class _Writer:
 
     def leave(self, target: str, known) -> list[str]:
         """Go on in another function, whose end is also the end of this one."""
-        return [f"let r = m.reach(sp, {target}, {self.list_of(self.cpu['all'], known)}, crate::rom_calls::takes);", self.give(dict(zip(self.cpu["result"], (E("r as u32"), E("(r >> 32) as u32")))), False)]
+        lines = [f"let r = m.reach(sp, {target}, {self.list_of(self.cpu['all'], known)}, crate::rom_calls::takes);"]
+        if self.sends:  # start-up code: it says where that function goes on, which is another one
+            link = known[self.cpu["link"]].number() if self.cpu["link"] in known else self.cpu["link"]
+            lines.append(f"if {link} & !{self.cpu['code']} != in_lr & !{self.cpu['code']} {{ let next = m.real({link}); m.reach(sp, next, [r as u32, (r >> 32) as u32{', 0' * (len(self.cpu['all']) - 2)}], crate::rom_calls::takes); }}")
+        return lines + [self.give(dict(zip(self.cpu["result"], (E("r as u32"), E("(r >> 32) as u32")))), False)]
 
     def go(self, goal, known) -> list[str]:
         if goal[0] == "op":
