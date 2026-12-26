@@ -400,6 +400,7 @@ For a GBA ROM the same commands work without any source code: `split` the ROM, t
   and compares it with the ROM. What nobody saw in use gets its kind from what is known: which
   function reads it, what stands beside it in the same table, what begins or looks the same, and which bytes usually follow each other (the scripts of a game). Packed blocks that do not say how big they are count when they end exactly
   where the next piece begins. In records of one sort, the same place holds one kind of data, and the bytes have to allow it: pictures are whole tiles. What a piece is for is a good guess; its bytes are proven. A card whose use nobody could see stays amber as "Unknown data".
+- Some formats need no function of the game: blocks that the BIOS unpacks (also packed twice) and FLIC animations (`.flc`) prove themselves by their exact end. In a long row of equal pieces, what the game did with some counts for all.
 - Only for the GBA so far. ROMs of other consoles are recovered and cut into cards, but their cards need a test written by hand.
 
 ## When is a card done?

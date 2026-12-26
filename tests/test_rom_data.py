@@ -337,5 +337,98 @@ class Watching(unittest.TestCase):
             self.assertEqual(kinds[pieces[-1] if pieces[-1] not in starts else next(p for p in pieces if p not in starts and p != 0x08000000)][0], "colours")
 
 
+def _lz(b: bytes) -> bytes:
+    """Packed for the BIOS, without looking for anything that comes twice but the byte before."""
+    out, at = bytearray(struct.pack("<I", len(b) << 8 | 0x10)), 0
+    while at < len(b):
+        flags, body = 0, b""
+        for i in range(7, -1, -1):
+            n = 0
+            while at and n < 18 and at + n < len(b) and b[at + n] == b[at - 1]:
+                n += 1
+            if n >= 3:
+                flags, body, at = flags | 1 << i, body + bytes([n - 3 << 4, 0]), at + n
+            elif at < len(b):
+                body, at = body + b[at:at + 1], at + 1
+        out += bytes([flags]) + body
+    return bytes(out) + bytes(-len(out) % 4)
+
+
+def _huffman(b: bytes) -> bytes:
+    """Four bits at a time and a tree in which every number has four bits."""
+    tree = bytearray([15])  # 32 bytes with this one: 15 knots and 16 leaves
+    tree += bytes([0]) + bytes([0, 1]) + bytes([1, 2, 2, 3]) + bytes([0xC3, 0xC4, 0xC4, 0xC5, 0xC5, 0xC6, 0xC6, 0xC7]) + bytes(range(16))
+    bits = "".join(f"{n:04b}" for c in b for n in (c & 15, c >> 4))
+    bits += "0" * (-len(bits) % 32)
+    return struct.pack("<I", len(b) << 8 | 0x24) + bytes(tree) + b"".join(struct.pack("<I", int(bits[i:i + 32], 2)) for i in range(0, len(bits), 32))
+
+
+def _flic(frames: int) -> bytes:
+    body = b"".join(struct.pack("<IH", 16 + i, 0xF1FA) + bytes(10 + i) for i in range(frames + 1))
+    return struct.pack("<I4H", 128 + len(body), 0xAF11, frames, 120, 80).ljust(128, b"\0") + body
+
+
+class Formats(unittest.TestCase):
+    """What proves itself without a function of the game."""
+    rom = Sorting.rom
+
+    def test_the_bios_unpacks(self):
+        b = random.Random(3).randbytes(200) + bytes(90) + b"abc" * 30
+        for packed in (_lz(b), _huffman(b), _huffman(_lz(b))):
+            data, end = rom_data._bios(packed + b"more")
+            self.assertEqual(data[:len(b)], b)
+            self.assertLessEqual(len(packed) - end, 3)
+        self.assertEqual(rom_data._bios_once(struct.pack("<I", 32 << 8 | 0x30) + bytes([0x80 | 17, 7, 11]) + bytes(range(12)))[0], bytes([7] * 20) + bytes(range(12)))
+        self.assertEqual(rom_data._bios_once(struct.pack("<I", 32 << 8 | 0x81) + bytes([1] * 32))[0], bytes(range(1, 33)))
+        for cut in (5, 40, len(_lz(b)) - 40):
+            self.assertIsNone(rom_data._bios(_lz(b)[:cut]))
+        self.assertIsNone(rom_data._bios(struct.pack("<I", 32 << 8 | 0x81) + bytes(64)), "a difference alone proves nothing")
+
+    def test_packed_blocks_and_animations_are_found_by_their_ends(self):
+        rand, blocks = random.Random(4), []
+        for i in range(9):
+            blocks.append(_huffman(_lz(rand.randbytes(300 + 4 * i))))
+        film = _flic(6)
+        blocks.append(film + bytes(-len(film) % 4))
+        at = [0x08000100 + 4 * 11]
+        for b in blocks:
+            at.append(at[-1] + len(b))
+        r = self.rom(struct.pack("<11I", *at) + b"".join(blocks) + b"\1" * 40, "P\tLOAD\tr:20:4\tc:80000f0:4\n")
+        how = rom_data.formats(r)
+        self.assertEqual({u["format"]: u["worked"] for u in how}, {"animation": 1, "bios": 9})
+        packed = rom_data.unpack(r, Path("no.gba"), rom_data.follow(r, {}), how)
+        self.assertEqual([(p, x["end"]) for p, x in sorted(packed.items())], list(zip(at, at[1:])))
+        self.assertEqual(packed[at[9]]["data"], film)
+        self.assertEqual(rom_data.name(r, rom_data._with(r, packed), packed, [])[at[9]][0], "animation")
+        self.assertEqual(rom_data.export("animation", film), (".flc", film))
+        self.assertEqual(rom_data._animation(film[:-1]), 0, "a frame is missing")
+
+    def test_equal_pieces_end_to_end(self):
+        size, count = 0x100, 20
+        first = 0x08000100 + 4 * count
+        wild = first + 5 * size + 34  # a number in the last piece that looks like an address
+        cells = [struct.pack("<128H", *(random.Random(i).choices(range(60), k=128))) for i in range(count)]
+        cells[-1] = cells[-1][:64] + struct.pack("<I", wild) + cells[-1][68:]
+        r = self.rom(struct.pack(f"<{count}I", *(first + i * size for i in range(count))) + b"".join(cells) + random.Random(9).randbytes(0x9000), "P\tLOAD\tr:20:4\tc:80000f0:4\n")
+        pieces = sorted({*rom_data.follow(r, {}), wild})
+        self.assertEqual(rom_data._strays(r, set(pieces)), {wild})
+        pieces.remove(wild)
+        seen = [(first + i * size, first + (i + 1) * size, rom_data.READ | rom_data.MAP, {0x08000010}) for i in (2, 7)]
+        kinds = rom_data.name(r, pieces, {}, seen)
+        self.assertEqual({kinds[first + i * size][0] for i in range(count - 1)}, {"maps"})
+
+    def test_a_picture_in_rows_and_one_of_tiles(self):
+        dots = bytes((x // 9 + y // 7) % 23 * 5 + 1 for y in range(160) for x in range(240))
+        tiles = b"".join(dots[(ty * 8 + y) * 240 + tx * 8:(ty * 8 + y) * 240 + tx * 8 + 8] for ty in range(20) for tx in range(30) for y in range(8))
+        self.assertTrue(rom_data._screen(dots))
+        self.assertFalse(rom_data._screen(tiles))
+        ending, made = rom_data.export("bitmap", dots)
+        self.assertEqual((ending, rom_data.back(ending, made), rom_data._pixels(made)[:2]), (".screen.png", dots, (240, 160)))
+        packed = {0x08000100: {"end": 0x08000200, "data": tiles, "how": 0, "format": "bios"}}
+        r = self.rom(random.Random(1).randbytes(0x200), "P\tLOAD\tr:20:4\tc:80000f0:4\n")
+        self.assertEqual(rom_data.name(r, [0x08000100, 0x08000200], packed, [])[0x08000100][0], "tiles")
+
+
+
 if __name__ == "__main__":
     unittest.main()
