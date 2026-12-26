@@ -3,7 +3,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use rom2rust::common::{self, Res};
-use rom2rust::{bench, controller, doctor, game, leash, platforms};
+use rom2rust::{bench, controller, doctor, game, history, leash, platforms};
 
 /// None: this command, or this number of arguments, is not for the Rust version. The Python version also shows the help.
 fn command(root: &Path, args: &[OsString]) -> Option<Res<u32>> {
@@ -13,6 +13,8 @@ fn command(root: &Path, args: &[OsString]) -> Option<Res<u32>> {
         ("bench", [base, rust]) => bench::compare(base, rust),
         ("controller", [project]) => controller::install(root, project).map(say),
         ("game", [folder]) => game::create(root, folder).map(say),
+        ("history", [folder]) => history::show(folder).map(say),
+        ("history", [folder, on]) if on == Path::new("on") => history::enable(folder).map(say),
         ("platforms", _) => platforms::list(root).map(|()| 0),
         ("doctor", _) => doctor::show(root),
         _ => return None,

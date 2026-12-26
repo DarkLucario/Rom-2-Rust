@@ -4,5 +4,6 @@ pub mod common;
 pub mod controller;
 pub mod doctor;
 pub mod game;
+pub mod history;
 pub mod leash;
 pub mod platforms;
