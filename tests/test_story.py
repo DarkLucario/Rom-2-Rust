@@ -24,7 +24,8 @@ class Story(unittest.TestCase):
         self.assertEqual(story.read_code(bytes([1, 6, 1, 7, 17]), story.SHORT)[0], [Op(1, (3,)), Op(1, (-3,)), Op(17)])
 
     def test_long_number(self):
-        self.assertEqual(story.read_code(bytes([1, 0x80, 0x01, 17]), story.SHORT)[0], [Op(1, (64,)), Op(17)])
+        self.assertEqual(story.read_code(bytes([1, 0x81, 0x70, 17]), story.SHORT)[0], [Op(1, (120,)), Op(17)])
+        self.assertEqual(story.write_code([Op(1, (-120,)), Op(17)], story.WIDE), bytes([1, 0x81, 0x71, 17]))
 
     def test_push_several(self):
         self.assertEqual(story.read_code(bytes([29, 2, 4, 6, 17]), story.WIDE)[0], [Op(29, (2, 3)), Op(17)])

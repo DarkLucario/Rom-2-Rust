@@ -1,7 +1,7 @@
 """The story scripts of Webfoot's Game Boy Advance games: a small stack language that two games of one maker share.
 
 Both games number the commands alike. They differ in how a jump is stored, and the later one has one command more.
-Command: a number, and for some an operand. 0 pushes a byte. 1 pushes a number of any size: 7 bits a byte, the lowest first,
+Command: a number, and for some an operand. 0 pushes a byte. 1 pushes a number of any size: 7 bits a byte, the highest first,
 the highest bit says that more follows, and the lowest bit of the result is the sign. 2 calls the game's function with that
 number, 3 and 21 to 26 change a variable, 17 ends, 18 jumps, 19 jumps when the top is zero, 28 loops back, 29 pushes several.
 """
@@ -37,12 +37,11 @@ class Block(NamedTuple):
 
 
 def _number(data: bytes, at: int) -> tuple[int, int]:
-    value = shift = 0
+    value = 0
     while True:
         if at >= len(data):
             raise StoryError("the script is cut off inside a number")
-        value |= (data[at] & 127) << shift
-        shift += 7
+        value = value << 7 | data[at] & 127
         at += 1
         if not data[at - 1] & 128:
             return (-(value >> 1) if value & 1 else value >> 1), at
@@ -50,12 +49,10 @@ def _number(data: bytes, at: int) -> tuple[int, int]:
 
 def _packed(value: int) -> bytes:
     value = abs(value) << 1 | (value < 0)
-    out = bytearray()
-    while True:
-        out.append(value & 127 | (128 if value > 127 else 0))
-        value >>= 7
-        if not value:
-            return bytes(out)
+    out = [value & 127]
+    while value := value >> 7:
+        out.insert(0, value & 127 | 128)
+    return bytes(out)
 
 
 def _one(data: bytes, at: int, dialect: Dialect) -> tuple[int, tuple, int]:
