@@ -18,6 +18,7 @@ use windows_sys::Win32::System::JobObjects::*;
 use windows_sys::Win32::System::Threading::{CREATE_SUSPENDED, OpenThread, THREAD_TERMINATE, TerminateThread, WaitForSingleObject};
 
 use crate::common::{Res, which};
+use crate::record;
 
 #[link(name = "ntdll")]
 unsafe extern "system" {
@@ -44,13 +45,14 @@ impl Job {
     }
 
     /// The program waits until it is inside the job, so nothing that it starts can slip out.
-    fn start(&self, command: &mut Command) -> io::Result<Child> {
+    fn start(&self, command: &mut Command, ready: impl FnOnce(HANDLE)) -> io::Result<Child> {
         let mut child = command.creation_flags(CREATE_SUSPENDED).spawn()?;
         if unsafe { AssignProcessToJobObject(self.0, child.as_raw_handle()) } == 0 {
             let error = io::Error::last_os_error();
             let _ = child.kill();
             return Err(error);
         }
+        ready(self.0);
         unsafe { NtResumeProcess(child.as_raw_handle()) };
         Ok(child)
     }
@@ -96,7 +98,7 @@ pub fn pass_on(root: &Path, args: &[OsString]) -> Res<u32> {
     let failed = |e: io::Error| format!("Python did not start: {e}");
     let job = Job::new(JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK).map_err(failed)?;
     unsafe { SetConsoleCtrlHandler(Some(let_python_decide), 1) };
-    let mut child = job.start(Command::new(python).args(["-I", "-X", "utf8"]).arg(root.join("rom2rust.py")).args(args).env_remove("ROM2RUST_ROOT")).map_err(failed)?;
+    let mut child = job.start(Command::new(python).args(["-I", "-X", "utf8"]).arg(root.join("rom2rust.py")).args(args).env_remove("ROM2RUST_ROOT"), |_| ()).map_err(failed)?;
     Ok(child.wait().map_err(failed)?.code().unwrap_or(1) as u32)
 }
 
@@ -175,8 +177,14 @@ impl Program {
                 together = Some(reader);
             }
         }
+        let watch = record::recorder();
+        let note = watch.as_ref().map(|w| {
+            let (told, note) = w.starts();
+            command.env(record::VAR, told);
+            note
+        });
         let job = Job::new(0).map_err(Problem::Other)?;
-        let mut child = job.start(&mut command).map_err(|e| match e.kind() {
+        let mut child = job.start(&mut command, |job| if let (Some(w), Some(n)) = (&watch, note) { w.began(job, n) }).map_err(|e| match e.kind() {
             io::ErrorKind::NotFound => Problem::NotFound(exe.to_string_lossy().into_owned()),
             _ => Problem::Other(e),
         })?;
@@ -190,6 +198,9 @@ impl Program {
 
         let code = wait(&mut child, at_most, wanted.as_deref());
         let most_gb = job.most_gb();
+        if let Some(w) = &watch {
+            w.ended(job.0);
+        }
         job.end(&mut child); // before the texts are complete: what it left running still holds the pipes
         let text = |t: Option<thread::JoinHandle<Vec<u8>>>| t.and_then(|t| t.join().ok()).unwrap_or_default();
         let (out, err) = (text(out), text(err));

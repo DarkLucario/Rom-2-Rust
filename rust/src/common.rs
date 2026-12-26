@@ -1,6 +1,10 @@
 //! Where things are on this PC, and small helpers. The same as pipeline/common.py.
+use std::ffi::OsStr;
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
+
+use crate::leash::{Out, Problem, Program};
 
 /// The error is the text after "Check failed: ".
 pub type Res<T> = Result<T, String>;
@@ -105,6 +109,82 @@ pub fn resolve_new(p: &Path) -> io::Result<PathBuf> {
 pub fn read_text(p: &Path) -> Res<String> {
     let text = std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?;
     Ok(text.strip_prefix('\u{feff}').map(str::to_owned).unwrap_or(text))
+}
+
+/// A text as Python's write_text does it on Windows: each line ends with "\r\n".
+pub fn write_text(p: &Path, text: &str) -> Res<()> {
+    std::fs::write(p, text.replace('\n', "\r\n")).map_err(|e| format!("{}: {e}", p.display()))
+}
+
+/// A text of somebody else: what is no UTF-8 becomes a question mark, and each line ends with "\n".
+pub fn any_text(p: &Path) -> Res<String> {
+    let data = std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
+    let text = String::from_utf8_lossy(&data);
+    Ok(if text.contains('\r') { text.replace("\r\n", "\n").replace('\r', "\n") } else { text.into_owned() })
+}
+
+/// ".gba", in small letters. Empty when the name has none.
+pub fn ending(p: &Path) -> String {
+    p.extension().filter(|e| !e.is_empty()).map(|e| format!(".{}", e.to_string_lossy().to_lowercase())).unwrap_or_default()
+}
+
+/// The name without its ending.
+pub fn stem(p: &Path) -> String {
+    p.file_stem().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+pub fn file_name(p: &Path) -> String {
+    p.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+/// Everything below a folder, sorted as Python sorts paths: part by part, without a difference between large and small letters.
+pub fn all_below(folder: &Path) -> Vec<PathBuf> {
+    let (mut found, mut left) = (vec![], vec![folder.to_path_buf()]);
+    while let Some(next) = left.pop() {
+        for e in std::fs::read_dir(next).into_iter().flatten().flatten() {
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                left.push(e.path());
+            }
+            found.push(e.path());
+        }
+    }
+    found.sort_by_cached_key(|p| p.to_string_lossy().to_lowercase().split('\\').map(str::to_owned).collect::<Vec<_>>());
+    found
+}
+
+/// 1234567 as "1,234,567".
+pub fn commas(n: usize) -> String {
+    let digits = n.to_string();
+    let first = digits.len() % 3;
+    let mut out = digits[..first].to_owned();
+    for i in (first..digits.len()).step_by(3) {
+        out += if out.is_empty() { "" } else { "," };
+        out += &digits[i..i + 3];
+    }
+    out
+}
+
+/// The last so many letters.
+pub fn tail(text: &str, count: usize) -> &str {
+    let skip = text.chars().count().saturating_sub(count);
+    text.char_indices().nth(skip).map_or("", |(i, _)| &text[i..])
+}
+
+/// Runs a command for 65 seconds at most and returns what it says. Any other code than 0 is an error.
+pub fn run<S: AsRef<OsStr>>(cmd: impl IntoIterator<Item = S>, folder: &Path) -> Res<String> {
+    let mut cmd = cmd.into_iter();
+    let exe = cmd.next().map(|x| x.as_ref().to_owned()).unwrap_or_default();
+    let done = Program::new(&exe).args(cmd).folder(folder).out(Out::Together).at_most(Duration::from_secs(65)).run().map_err(|e| match e {
+        Problem::TooSlow => format!("{} took more than 65 seconds.", exe.display()),
+        Problem::NotFound(name) => format!("{name} was not found."),
+        Problem::Other(e) => format!("{}: {e}", exe.display()),
+    })?;
+    let text = String::from_utf8_lossy(&done.out).replace("\r\n", "\n");
+    match (done.code, tail(&text, 1100)) {
+        (0, _) => Ok(text.trim().to_owned()),
+        (code, "") => Err(format!("Command failed {code}")),
+        (_, said) => Err(said.to_owned()),
+    }
 }
 
 /// The folder, when it is a Rust project.
