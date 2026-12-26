@@ -3,7 +3,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use rom2rust::common::{self, Res};
-use rom2rust::{bench, doctor, leash, platforms};
+use rom2rust::{bench, controller, doctor, game, leash, platforms};
 
 /// None: this command, or this number of arguments, is not for the Rust version. The Python version also shows the help.
 fn command(root: &Path, args: &[OsString]) -> Option<Res<u32>> {
@@ -11,10 +11,17 @@ fn command(root: &Path, args: &[OsString]) -> Option<Res<u32>> {
     let rest: Vec<PathBuf> = rest.iter().map(PathBuf::from).collect();
     Some(match (name.to_str()?, rest.as_slice()) {
         ("bench", [base, rust]) => bench::compare(base, rust),
+        ("controller", [project]) => controller::install(root, project).map(say),
+        ("game", [folder]) => game::create(root, folder).map(say),
         ("platforms", _) => platforms::list(root).map(|()| 0),
         ("doctor", _) => doctor::show(root),
         _ => return None,
     })
+}
+
+fn say(text: String) -> u32 {
+    println!("{text}");
+    0
 }
 
 fn main() {
