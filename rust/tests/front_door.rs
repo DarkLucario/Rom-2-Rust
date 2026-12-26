@@ -107,3 +107,22 @@ fn a_missing_pipeline_is_a_clear_error() {
     assert!(String::from_utf8(done.stdout).unwrap().starts_with("Check failed: The files of the pipeline are not in a folder above "));
     assert!(Path::new(&copy).is_file());
 }
+
+/// ROM2RUST_ROOT tells Python that it is already the copy that a long run works with.
+#[test]
+fn python_finds_its_folder_by_itself() {
+    let t = stand_in("print(os.environ.get('ROM2RUST_ROOT'))");
+    assert_eq!(rust(&["x".as_ref()], &at(&t)).out, "None\n");
+}
+
+#[test]
+fn through_a_link_to_the_folder() {
+    let t = tempfile::tempdir().unwrap();
+    let link = t.path().join("link");
+    assert!(Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(repo()).output().unwrap().status.success());
+    let exe = Path::new(env!("CARGO_BIN_EXE_rom2rust")).strip_prefix(repo()).unwrap();
+    let new = Command::new(link.join(exe)).arg("doctor").env_remove("ROM2RUST_ROOT").output().unwrap();
+    let old = Command::new("python").args(["-I", "-X", "utf8"]).arg(link.join("rom2rust.py")).arg("doctor").env_remove("ROM2RUST_ROOT").output().unwrap();
+    std::fs::remove_dir(&link).unwrap(); // only the link
+    assert_eq!((new.status.code(), String::from_utf8(new.stdout).unwrap()), (old.status.code(), String::from_utf8(old.stdout).unwrap().replace("\r\n", "\n")));
+}

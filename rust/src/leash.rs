@@ -85,6 +85,7 @@ unsafe extern "system" fn let_python_decide(event: u32) -> i32 {
 
 /// Runs the Python version with the same arguments, in the same window, and gives its exit code.
 ///
+/// It does not get ROM2RUST_ROOT: for Python that means that it is the copy a long run works with already. It finds its folder by itself.
 /// Python ends when this program does. What Python starts is not in this job (that is the breakaway): pipeline/leash.py has jobs of its own for
 /// those, and the local model server, which it starts without one, has to stay on.
 pub fn pass_on(root: &Path, args: &[OsString]) -> Res<u32> {
@@ -95,7 +96,7 @@ pub fn pass_on(root: &Path, args: &[OsString]) -> Res<u32> {
     let failed = |e: io::Error| format!("Python did not start: {e}");
     let job = Job::new(JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK).map_err(failed)?;
     unsafe { SetConsoleCtrlHandler(Some(let_python_decide), 1) };
-    let mut child = job.start(Command::new(python).args(["-I", "-X", "utf8"]).arg(root.join("rom2rust.py")).args(args)).map_err(failed)?;
+    let mut child = job.start(Command::new(python).args(["-I", "-X", "utf8"]).arg(root.join("rom2rust.py")).args(args).env_remove("ROM2RUST_ROOT")).map_err(failed)?;
     Ok(child.wait().map_err(failed)?.code().unwrap_or(1) as u32)
 }
 

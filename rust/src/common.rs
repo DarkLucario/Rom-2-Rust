@@ -10,7 +10,7 @@ pub fn root() -> Res<PathBuf> {
     if let Some(given) = setting("ROM2RUST_ROOT") {
         return Ok(plain(&given));
     }
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = std::env::current_exe().and_then(|exe| resolve(&exe)).map_err(|e| e.to_string())?; // it may have been started through a link
     exe.ancestors()
         .find(|p| p.join("platforms.json").is_file() && p.join("rom2rust.py").is_file())
         .map(Path::to_path_buf)
@@ -74,6 +74,8 @@ pub fn which(name: &str) -> Option<PathBuf> {
 
 /// As Python writes a path: only "\\", no last one, and no ".".
 pub fn plain(p: &Path) -> PathBuf {
+    let text = p.to_str().map(|t| t.replace('/', "\\"));
+    let p = text.as_deref().map_or(p, Path::new); // the start of "//server/share" would stay as it is
     let whole: PathBuf = p.components().filter(|c| *c != Component::CurDir).collect();
     if whole.as_os_str().is_empty() { ".".into() } else { whole }
 }
@@ -121,7 +123,7 @@ mod tests {
 
     #[test]
     fn paths_print_as_in_python() {
-        for (given, printed) in [("a/b/./c/", r"a\b\c"), ("./a", "a"), ("", "."), (".", "."), ("C:/", r"C:\"), ("C:/x//y/", r"C:\x\y"), ("../a", r"..\a")] {
+        for (given, printed) in [("a/b/./c/", r"a\b\c"), ("./a", "a"), ("", "."), (".", "."), ("C:/", r"C:\"), ("C:/x//y/", r"C:\x\y"), ("../a", r"..\a"), ("//server/share/x/", r"\\server\share\x")] {
             assert_eq!(plain(Path::new(given)).to_str().unwrap(), printed, "{given}");
         }
     }

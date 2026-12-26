@@ -17,8 +17,8 @@ fn project(t: &tempfile::TempDir, name: &str) -> PathBuf {
     let folder = rom2rust::common::resolve(t.path()).unwrap().join(name).join("game");
     fs::create_dir_all(folder.join("src")).unwrap();
     fs::write(folder.join("src/lib.rs"), "// é\r\n").unwrap();
-    fs::write(folder.join(".gitignore"), "mine\r\n").unwrap();
-    fs::write(folder.join("mine"), "x").unwrap();
+    fs::write(folder.join(".gitignore"), "\u{feff}mine\r\n").unwrap();
+    fs::write(folder.join("theirs"), "x").unwrap();
     folder
 }
 

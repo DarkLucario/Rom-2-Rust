@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::common::{Res, plain, read_text, resolve};
+use crate::common::{Res, plain, resolve};
 use crate::leash::{Done, Out, Problem, Program};
 
 const MARK: &str = "rom2rust.snapshots";
@@ -58,11 +58,7 @@ fn git(folder: &Path, args: &[&str]) -> Res<String> {
 }
 
 fn git_with(folder: &Path, args: &[&str], text: Option<&str>) -> Res<String> {
-    let done = run(folder, args, text).map_err(|e| match e {
-        Problem::TooSlow => format!("Git: no answer after {PATIENCE} seconds."),
-        Problem::NotFound(_) => "Git is missing from PATH.".to_owned(),
-        Problem::Other(e) => format!("Git: {e}"),
-    })?;
+    let done = run(folder, args, text).map_err(told)?;
     if done.code != 0 {
         let said = words(if done.err.is_empty() { &done.out } else { &done.err });
         let long = said.chars().count().saturating_sub(600);
@@ -71,28 +67,37 @@ fn git_with(folder: &Path, args: &[&str], text: Option<&str>) -> Res<String> {
     Ok(words(&done.out))
 }
 
-/// What Git says, or nothing when it does not know.
-fn ask(folder: &Path, args: &[&str]) -> String {
-    run(folder, args, None).ok().filter(|d| d.code == 0).map(|d| words(&d.out)).unwrap_or_default()
+/// What Git says, or nothing when it does not know. No answer at all is an error: it must not look like "nobody's repository".
+fn ask(folder: &Path, args: &[&str]) -> Res<String> {
+    let done = run(folder, args, None).map_err(told)?;
+    Ok(if done.code == 0 { words(&done.out) } else { String::new() })
+}
+
+fn told(e: Problem) -> String {
+    match e {
+        Problem::TooSlow => format!("Git: no answer after {PATIENCE} seconds."),
+        Problem::NotFound(_) => "Git is missing from PATH.".into(),
+        Problem::Other(e) => format!("Git: {e}"),
+    }
 }
 
 /// The project folder with a history that this path belongs to. None when there is none, or when it is somebody's own repository.
-pub fn home(path: &Path) -> Option<PathBuf> {
-    if ask(path, &["config", "--local", "--get", MARK]) != "true" {
-        return None;
+pub fn home(path: &Path) -> Res<Option<PathBuf>> {
+    if ask(path, &["config", "--local", "--get", MARK])? != "true" {
+        return Ok(None);
     }
-    Some(ask(path, &["rev-parse", "--show-toplevel"])).filter(|top| !top.is_empty()).map(|top| plain(Path::new(&top)))
+    Ok(Some(ask(path, &["rev-parse", "--show-toplevel"])?).filter(|top| !top.is_empty()).map(|top| plain(Path::new(&top))))
 }
 
 pub fn enable(folder: &Path) -> Res<String> {
     let folder = resolve(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    match home(&folder) {
-        Some(_) if !ask(&folder, &["rev-parse", "-q", "--verify", "HEAD"]).is_empty() => {
+    match home(&folder)? {
+        Some(_) if !ask(&folder, &["rev-parse", "-q", "--verify", "HEAD"])?.is_empty() => {
             return Ok(format!("{} has a history already.\n{}", folder.display(), show(&folder)?));
         }
         Some(_) => {}
         None => {
-            let owner = ask(&folder, &["rev-parse", "--show-toplevel"]);
+            let owner = ask(&folder, &["rev-parse", "--show-toplevel"])?;
             if !owner.is_empty() {
                 return Err(format!("{owner} is a Git repository of your own. The pipeline does not make commits in it."));
             }
@@ -101,7 +106,7 @@ pub fn enable(folder: &Path) -> Res<String> {
     git(&folder, &["init", "-q", "-b", "main"])?;
     let write = |file: &Path, text: String| fs::write(file, text).map_err(|e| format!("{}: {e}", file.display()));
     let ignore = folder.join(".gitignore");
-    let old = if ignore.is_file() { read_text(&ignore)?.replace("\r\n", "\n") } else { String::new() };
+    let old = if ignore.is_file() { fs::read_to_string(&ignore).map_err(|e| format!("{}: {e}", ignore.display()))?.replace("\r\n", "\n") } else { String::new() };
     if !old.contains(IGNORE) {
         let gap = if old.is_empty() { "" } else { "\n" };
         write(&ignore, format!("{old}{gap}{IGNORE}"))?;
@@ -127,7 +132,7 @@ fn unlock(top: &Path) {
 
 /// Keeps everything as it is now, and gives its number. None when there is no history here, or nothing changed.
 pub fn snapshot(path: &Path, message: &str) -> Res<Option<String>> {
-    let Some(top) = home(path) else { return Ok(None) };
+    let Some(top) = home(path)? else { return Ok(None) };
     unlock(&top);
     git(&top, &["add", "-A"])?;
     if git(&top, &["status", "--porcelain"])?.is_empty() {
@@ -139,7 +144,7 @@ pub fn snapshot(path: &Path, message: &str) -> Res<Option<String>> {
 
 pub fn show(path: &Path) -> Res<String> {
     let path = resolve(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let Some(top) = home(&path) else {
+    let Some(top) = home(&path)? else {
         return Ok(format!("{0} has no history. Start one with: rom2rust history \"{0}\" on", path.display()));
     };
     let mut out = vec![
@@ -153,4 +158,17 @@ pub fn show(path: &Path) -> Res<String> {
     out.push(format!("See a change:      git -C \"{}\" show NUMBER", top.display()));
     out.push(format!("Get one file back: git -C \"{}\" restore --source NUMBER -- FILE", top.display()));
     Ok(out.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// "No answer" must never be taken for "nobody's repository".
+    #[test]
+    fn git_that_cannot_answer_is_an_error() {
+        let t = tempfile::tempdir().unwrap();
+        assert_eq!(ask(t.path(), &["config", "--local", "--get", MARK]), Ok(String::new()));
+        assert!(ask(&t.path().join("gone"), &["rev-parse", "--show-toplevel"]).is_err());
+    }
 }

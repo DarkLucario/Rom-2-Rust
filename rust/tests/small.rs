@@ -78,3 +78,10 @@ fn doctor_newest() {
 fn a_wrong_number_of_arguments_shows_the_help() {
     assert!(rust(&["bench".as_ref(), "one".as_ref()], &[]).err.contains("rom2rust COMMAND"));
 }
+
+/// Python's own json writes NaN and Infinity.
+#[test]
+fn bench_odd_numbers() {
+    let (_t, said) = bench(r#"{"a": NaN, "b": Infinity, "c": -Infinity, "d": true, "e NaN": 2}"#, r#"{"a": 1, "b": 2, "c": 3, "d": 1, "e NaN": 1}"#);
+    assert_eq!(said.code, 1);
+}
