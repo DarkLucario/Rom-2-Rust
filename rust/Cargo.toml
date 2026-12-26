@@ -6,8 +6,11 @@ description = "Turns a program into Rust in small pieces, and checks each piece 
 publish = false
 
 [dependencies]
+flate2 = "1.1.11"
+indexmap = "2.15.0"
+regex = "1.13.2"
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
-windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_Security"] }
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_Security", "Win32_System_SystemInformation", "Win32_System_Time", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"
