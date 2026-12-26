@@ -1,8 +1,10 @@
 """rom2rust console: put the GBA around a ported game, so that the whole program runs: screen, sound, interrupts, copying, its ROM's functions, clock, save chip and controller.
 
 console_base/gba/ is copied each time. The links that belong to the game (`src/gba_links.rs`), Nintendo's music player (`src/music.rs`, for games that have it) and the app (`src/game.rs`) are written once and then left alone.
-Run it again after the pipeline has written any port: the changes in the ports are only added where they are missing."""
+Run it again after the pipeline has written any port: the changes in the ports are only added where they are missing.
+The port of a ROM without source gets console_base/rom/ instead."""
 import re
+import tomllib
 from pathlib import Path
 
 from pipeline import common, compare, game
@@ -130,10 +132,34 @@ def rest(text: str) -> str:
     return RESTS.sub(lambda f: REST.sub(r"\1crate::gba::states::resting(true);\n\1\2\n\1crate::gba::states::resting(false);\n\3", f[0]) if "loop {" in f[0] or "while true" in f[0] else f[0], text)
 
 
+def _rom(project: Path) -> str:
+    """The console around the port of a ROM. There is nothing to lead: such a port keeps all memory where the original has it, and asks `gba.rs` for everything."""
+    src = project / "src"
+    cargo = tomllib.loads((project / "Cargo.toml").read_text("utf-8"))
+    crate = cargo.get("lib", {}).get("name") or cargo["package"]["name"].replace("-", "_")
+    program = (BASE / "rom/headless.rs").read_text("utf-8").replace("use port::", f"use {crate}::")
+    files = {src / "gba.rs": BASE.parent / "rom_files/gba.rs", src / "console/mod.rs": BASE / "rom/mod.rs", src / "console/picture.rs": BASE / "gba/picture.rs", src / "console/sound.rs": BASE / "gba/sound.rs"}
+    for to, text in [*((to, f.read_text("utf-8")) for to, f in files.items()), (src / "bin/headless.rs", program)]:
+        to.parent.mkdir(exist_ok=True)
+        _write(to, to.read_text("utf-8") if to.is_file() else "", text)
+    lib = src / "lib.rs"
+    text = lib.read_text("utf-8")
+    if not re.search(r"^\s*pub mod console;", text, re.M):
+        lib.write_text(text.rstrip("\n") + "\npub mod console;\n", "utf-8", newline="\n")
+    said = ["Written: src/console/, the GBA around the port, and src/bin/headless.rs, which plays it without a window.",
+            f'Play: cargo run --release --bin headless -- game.gba --out port --frames 3000 --input keys.txt   (in "{project}")',
+            "The original, with the same files: rom2rust emulate game.gba --out original --frames 3000 --input keys.txt"]
+    if missing := (src / "rom_calls.rs").read_text("utf-8").count("is not ported yet"):
+        said.append(f"To do: {missing} functions are not ported yet. The game stops where it needs one: rom2rust run")
+    return "\n".join(said)
+
+
 def install(project: Path) -> str:
     project = common.rust_project(project)
     src = project / "src"
     calls = src / "c_calls.rs"
+    if (src / "rom_calls.rs").is_file() and not calls.is_file():
+        return _rom(project)
     if not calls.is_file():
         raise ValueError("This needs a project whose C the pipeline has ported (src/c_calls.rs is missing). Do its cards first: rom2rust run")
     if not (src / "c_data.rs").is_file():

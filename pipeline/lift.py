@@ -104,13 +104,17 @@ def load(folder: Path) -> Program:
                 c.after[op.at] = after
     program = Program(cpu, big, sorted(registers), functions, same, {a: names[o] for a, o in via.items()})
     for a, c in functions.items():
-        written, saved, used = set(), set(), set()
+        written, maybe, saved, used = set(), set(), set(), set()
+        perhaps = None  # an instruction that only works under a condition (`ldreq r6,[r1]`): what it writes may still be the caller's
         for op in c.ops:
+            if op.name == "CBRANCH":
+                perhaps = op.at
             for i, v in enumerate(op.into):
                 if v[0] == "r" and (x := names.get(v[1])) in cpu["kept"] and x not in written:
                     (saved if op.name == "COPY" or op.name == "STORE" and i == 2 else used).add(x)
             if op.out and op.out[0] == "r" and names.get(op.out[1]) in cpu["kept"]:
-                written.add(names[op.out[1]])
+                (maybe if op.at == perhaps else written).add(names[op.out[1]])
+        written |= maybe
         if used:
             program.wants[a] = used
         if written - (saved - used):  # `mov r11,r8` alone does not mean that it keeps r8 for later
@@ -652,7 +656,15 @@ def answers(program: Program, known: dict) -> dict[int, list[str]]:
     """Find the functions whose callers look at the processor's flags after the call, or at registers that no compiler gives anything back in.
     They must say what is in them: helpers that compare or divide large numbers do."""
     cpu = program.processor
-    changed = set(known)
+    changed, names = set(known), {o: n for o, _, n in program.registers}
+
+    def changes(a) -> set:
+        """The registers and flags that a function may change. One that calls or goes on elsewhere may change all of them."""
+        c = program.functions.get(a)
+        if c is None or not c.ops or any(op.name in ("CALL", "CALLIND", "BRANCHIND") or op.name in ("BRANCH", "CBRANCH") and op.into[0][0] != "c" and op.into[0][1] not in c.first for op in c.ops):
+            return {*cpu["flags"], *cpu["free"]}
+        return {names.get(op.out[1]) for op in c.ops if op.out and op.out[0] == "r"}
+
     while changed:
         todo, changed = changed, set()
         for a in todo:
@@ -676,7 +688,7 @@ def answers(program: Program, known: dict) -> dict[int, list[str]]:
                     if w.ops[n].name == "CALL" and (target := w.called(w.ops[n]))[0] == "at" and target[1] in known:
                         usual = set(cpu["result"][:(known[target[1]]["result"] + 3) // 4])
                         told = program.tells.setdefault(target[1], set())
-                        if new := now & {*cpu["flags"], *cpu["free"]} - usual - told:
+                        if new := now & {*cpu["flags"], *cpu["free"]} & changes(target[1]) - usual - told:
                             told |= new
                             changed |= {target[1], a}
                     now = (now - sets) | reads

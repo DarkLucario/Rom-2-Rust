@@ -1,0 +1,88 @@
+//! Plays the ported program without a window, and writes the same files as `gba-headless` does for the original: frames.tsv, pictures, memory, save, sound.
+//! cargo run --release --bin headless -- ROM --out FOLDER --frames N [--input FILE] [--every N] [--at 60,120] [--ram] [--save FILE] [--like frames.tsv]
+//! --like: the buttons of another run, not by time but by how often the program has looked at them. So both do the same even when one is quicker.
+use port::{console, gba::Gba, rom_calls};
+use std::io::Write;
+
+const BUTTONS: [&str; 10] = ["A", "B", "SELECT", "START", "RIGHT", "LEFT", "UP", "DOWN", "R", "L"];
+
+fn png(path: &str, picture: &[u16]) {
+    let mut raw = Vec::new();
+    for line in picture.chunks(240) { raw.push(0); for p in line { for s in [0, 5, 10] { let v = (p >> s & 31) as u8; raw.push(v << 3 | v >> 2); } } }
+    let (mut a, mut b) = (1u32, 0u32);
+    for x in &raw { a = (a + *x as u32) % 65521; b = (b + a) % 65521; }
+    let mut z = vec![0x78, 1];
+    let n = raw.chunks(0xFFFF).count();
+    for (i, c) in raw.chunks(0xFFFF).enumerate() { z.push((i + 1 == n) as u8); z.extend((c.len() as u16).to_le_bytes()); z.extend((!(c.len() as u16)).to_le_bytes()); z.extend(c); }
+    z.extend((b << 16 | a).to_be_bytes());
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    let head = [240u32.to_be_bytes().as_slice(), &160u32.to_be_bytes(), &[8, 2, 0, 0, 0]].concat();
+    for (kind, data) in [(b"IHDR", &head), (b"IDAT", &z), (b"IEND", &Vec::new())] {
+        let body = [kind.as_slice(), data].concat();
+        let crc = !body.iter().fold(!0u32, |c, x| (0..8).fold(c ^ *x as u32, |c, _| if c & 1 != 0 { c >> 1 ^ 0xEDB8_8320 } else { c >> 1 }));
+        out.extend((data.len() as u32).to_be_bytes()); out.extend(body); out.extend(crc.to_be_bytes());
+    }
+    std::fs::write(path, out).unwrap();
+}
+
+fn main() {
+    let mut words = std::env::args().skip(1);
+    let rom = words.next().expect("ROM --out FOLDER --frames N");
+    let (mut out, mut frames, mut every, mut at, mut ram) = (String::from("out"), 600u32, 0u32, Vec::new(), false);
+    let (mut script, mut save, mut like): (Vec<(u32, u16)>, Vec<u8>, Vec<u16>) = Default::default();
+    while let Some(w) = words.next() {
+        let mut next = || words.next().unwrap_or_else(|| panic!("{w} needs a value"));
+        match w.as_str() {
+            "--out" => out = next(),
+            "--frames" => frames = next().parse().unwrap(),
+            "--every" => every = next().parse().unwrap(),
+            "--at" => at = next().split(',').map(|x| x.parse::<u32>().unwrap()).collect(),
+            "--ram" => ram = true,
+            "--like" => like = std::fs::read_to_string(next()).unwrap().lines().skip(1).filter_map(|l| { let x: Vec<&str> = l.split('\t').collect(); (*x.get(3).expect("--like needs the column `asked` in frames.tsv: a newer gba-headless writes it") == "1").then(|| x[1].parse().unwrap()) }).collect(),
+            "--save" => save = std::fs::read(next()).unwrap(),
+            "--input" => script = std::fs::read_to_string(next()).unwrap().lines().filter_map(|l| {
+                let (f, b) = l.split('#').next().unwrap().trim().split_once(char::is_whitespace)?;
+                Some((f.parse().unwrap(), b.trim().split('+').filter_map(|b| BUTTONS.iter().position(|x| *x == b)).fold(0, |k, i| k | 1 << i)))
+            }).collect(),
+            _ => panic!("what is {w}?"),
+        }
+    }
+    std::fs::create_dir_all(&out).unwrap();
+    let rom = std::fs::read(rom).unwrap();
+    let mut list = std::io::BufWriter::new(std::fs::File::create(format!("{out}/frames.tsv")).unwrap());
+    writeln!(list, "frame\tkeys\tpicture\tasked").unwrap();
+    unsafe { console::picture::LIKE_MGBA = true; }
+    let start = console::start(&rom);
+    let mut looks = 0;
+    let mut press = move |f: u32, asked: bool| if !like.is_empty() { looks += asked as usize; like.get(looks).copied().unwrap_or(0) } else { script.iter().take_while(|s| s.0 <= f).last().map_or(0, |s| s.1) };
+    let mut held = 0;
+    let mut wave: Vec<i16> = Vec::new();
+    let begin = std::time::Instant::now();
+    // Programs call deeper here than on the console, where a call takes a few bytes.
+    std::thread::Builder::new().stack_size(256 << 20).spawn(move || {
+        let mut m = Gba::new(rom, 0x0800_0000, rom_calls::ported);
+        let each = move |m: &mut Gba, s: &mut console::Seen| {
+            let f = s.frame;
+            let hash = s.picture().iter().flat_map(|p| p.to_le_bytes()).fold(0xCBF2_9CE4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01B3));
+            writeln!(list, "{f}\t{}\t{hash:016x}\t{}", held, s.asked.get() as u8).unwrap();
+            list.flush().unwrap();
+            let n = (f as u64 * 280_896 / 512 - (f as u64 - 1) * 280_896 / 512) as usize;
+            s.sound(n, &mut wave);
+            if at.contains(&f) || every > 0 && f % every == 0 {
+                png(&format!("{out}/{f:06}.png"), s.picture());
+                std::fs::write(format!("{out}/{f:06}.sav"), &s.save).unwrap();
+                for (name, a, n) in [("ewram", 0x0200_0000, 0x40000), ("iwram", 0x0300_0000, 0x8000), ("io", 0x0400_0000, 0x400), ("palette", 0x0500_0000, 0x400), ("vram", 0x0600_0000, 0x18000), ("oam", 0x0700_0000, 0x400)] {
+                    if ram { std::fs::write(format!("{out}/{f:06}.{name}.bin"), unsafe { std::slice::from_raw_parts(m.from(a), n) }).unwrap(); }
+                }
+            }
+            if f < frames { held = press(f + 1, s.asked.get()); return Some(held); }
+            println!("{f} frames in {:.1} s", begin.elapsed().as_secs_f32());
+            let size = wave.len() as u32 * 2;
+            let mut w = [b"RIFF".as_slice(), &(size + 36).to_le_bytes(), b"WAVEfmt ", &[16, 0, 0, 0, 1, 0, 2, 0], &32768u32.to_le_bytes(), &131072u32.to_le_bytes(), &[4, 0, 16, 0], b"data", &size.to_le_bytes()].concat();
+            w.extend(wave.iter().flat_map(|x| x.to_le_bytes()));
+            std::fs::write(format!("{out}/sound.wav"), w).unwrap();
+            None
+        };
+        console::run(&mut m, start, &save, Box::new(each));
+    }).unwrap().join().unwrap_or_else(|_| std::process::exit(3));
+}

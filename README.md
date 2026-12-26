@@ -115,6 +115,8 @@ rom2rust work WORK_FOLDER data RUST_PROJECT
 rom2rust console RUST_PROJECT
 ```
 
+For a port from a ROM without source the second line alone is enough, see below.
+
 It copies `console_base/gba/` (screen, sound, interrupts, copying, the functions of the GBA's own ROM, clock, save chip, null pointers), leads the game's calls there, does each
 copy when the game starts it, lets time pass in loops that wait, and writes the app with controller, touch, picture and save file. `src/gba_links.rs` is written once and holds what belongs
 to this game: where it starts and how it finds the function for an interrupt. Check it. Run the command again after new ports. Not there yet: timers
@@ -127,6 +129,16 @@ The app has save states in five slots, and holding L2 goes back in time (`consol
 that line, and a game without the mark has no states. States also load after a restart, but only in the same build of the app; the game's own save file stays across builds. What a game
 keeps outside its variables goes into `more()` in `src/gba_links.rs`
 (or gets its room from `c_globals::room(size, align, 0)`; room 1 is for tables that never change, and a state does not have it), and what holds only a part of an address is put right in `again()`.
+
+A port from a ROM gets `console_base/rom/` instead: `src/console/` with screen, sound, interrupts, timers, all kinds of copies and the EEPROM, and a program that plays without a window. It takes
+the same options and writes the same files as `rom2rust emulate`, so the two runs can be compared picture by picture:
+
+```powershell
+cargo run --release --bin headless -- game.gba --out port --frames 3000 --every 100 --input keys.txt
+```
+
+Time is an estimate there (`LOOK` and `CALL` in `rom_files/gba.rs`): the program may finish its work a few pictures earlier or later than the original, mostly while it loads. A game that types text by the
+clock then shows other letters in the same picture. `--like original/frames.tsv` gives the port its buttons by how often the game asked for them, not by the picture's number. Not there yet: a link cable, other save chips, and the app.
 
 Most GBA games use Nintendo's own music player (m4a). Its mixer is assembly, so no card has it: the command writes it as `src/music.rs` when the game's C has the rest. In a full game it
 gave the same bytes as the original. To compare the finished sound, let both play and listen to one channel at a time: `gba-headless --hear 1` and `gba::sound::HEAR`. A game with a
