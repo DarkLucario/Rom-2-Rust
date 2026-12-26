@@ -1,3 +1,6 @@
 //! rom2rust: turns any program into Rust, one checked piece at a time. What is not here yet is in pipeline/, in Python.
+pub mod bench;
 pub mod common;
+pub mod doctor;
 pub mod leash;
+pub mod platforms;

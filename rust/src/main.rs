@@ -1,13 +1,20 @@
 //! rom2rust COMMAND: does what it can by itself, and passes the rest on to the Python version. ROM2RUST_PYTHON=1 passes on everything.
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rom2rust::common::{self, Res};
-use rom2rust::leash;
+use rom2rust::{bench, doctor, leash, platforms};
 
 /// None: this command, or this number of arguments, is not for the Rust version. The Python version also shows the help.
-fn command(_root: &Path, _args: &[OsString]) -> Option<Res<u32>> {
-    None
+fn command(root: &Path, args: &[OsString]) -> Option<Res<u32>> {
+    let (name, rest) = args.split_first()?;
+    let rest: Vec<PathBuf> = rest.iter().map(PathBuf::from).collect();
+    Some(match (name.to_str()?, rest.as_slice()) {
+        ("bench", [base, rust]) => bench::compare(base, rust),
+        ("platforms", _) => platforms::list(root).map(|()| 0),
+        ("doctor", _) => doctor::show(root),
+        _ => return None,
+    })
 }
 
 fn main() {
