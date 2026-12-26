@@ -221,3 +221,36 @@ def unpack(data: bytes) -> tuple[bytes, int]:
                 return bytes(out), used
             else:
                 base = number(count + 1)
+
+
+def pack(data: bytes) -> bytes:
+    """A piece that `unpack` and the games read. Simple: letters as they are, and what stood up to 127 bytes earlier."""
+    bits = ["001" "0000" "0" "1"]  # letters are 8 bits from here on
+    at = 0
+    while at < len(data):
+        best = back = 0
+        for b in range(1, min(127, at) + 1):
+            n = 0
+            while at + n < len(data) and data[at + n] == data[at + n - b]:
+                n += 1
+            if n > best:
+                best, back = n, b
+        if best >= 6:  # the general form, whose count is stored 4 smaller for near places
+            bits.append("01" + _integer(3) + f"{back:08b}" + _integer(best - 4))
+            at += best
+        elif best >= 2:
+            best = min(best, 5)
+            bits.append(f"000{back:07b}{best - 2:02b}")
+            at += best
+        else:
+            bits.append(f"1{data[at]:08b}")
+            at += 1
+    text = "".join(bits) + "000" "0000000" "00"
+    text += "0" * (-len(text) % 32)
+    return b"".join(int(text[i:i + 32], 2).to_bytes(4, "little") for i in range(0, len(text), 32))
+
+
+def _integer(value: int) -> str:
+    """At least 2: its bits behind the first, each followed by whether more come."""
+    digits = f"{value:b}"[1:]
+    return "".join(d + ("1" if i < len(digits) - 1 else "0") for i, d in enumerate(digits))

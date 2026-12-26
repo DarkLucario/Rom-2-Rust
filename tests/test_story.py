@@ -57,6 +57,12 @@ class Story(unittest.TestCase):
         packed = bits(SEVEN + "1 0001000 1 0101001 000 0000010 00 " + END)
         self.assertEqual(story.unpack(packed + b"next"), (b"HiHi", len(packed)))
 
+    def test_pack_and_unpack(self):
+        for data in (b"", b"a", bytes(range(256)) * 2, b"ab" * 300 + bytes(500), bytes(7 * i * i % 251 for i in range(3000))):
+            packed = story.pack(data)
+            self.assertEqual(story.unpack(packed + b"next"), (data, len(packed)))
+        self.assertLess(len(story.pack(bytes(5000))), 200)
+
     def test_unpack_refuses_cut_off_data(self):
         with self.assertRaises(story.StoryError):
             story.unpack(bits(SEVEN + "1 0001000"))
