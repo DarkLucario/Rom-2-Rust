@@ -334,11 +334,14 @@ For a GBA ROM the same commands work without any source code: `split` the ROM, t
 - Hand-written functions that share their endings (division, floating point) each get all the code that they run.
 - Not covered: the start code that sets up the console, functions that wait for an interrupt in a loop of their own, and copies that wait for the screen or the sound. They are set aside with
   the reason. A function that nothing in the ROM seems to call is not found at all.
+- `split` also keeps the memory of the game after two minutes in `snapshot/` of the work folder, and the recorder starts every function from there. To use a better moment (a save, a fight), put the files
+  that the emulator writes with `--ram` there before `run`.
 - Functions are written without a model: `pipeline/lift.py` turns the exact machine instructions into Rust. `run --models none` uses it.
 - The data gets cards too (`pipeline/rom_data.py`). `split` lets the emulator play the game by itself and notes what the game does with each part of the ROM, finds the game's own
   unpacking function and lets it unpack every block. `work FOLDER data RUST_PROJECT` writes a file for each piece into `assets/` (pictures, maps, sound, colours, text, tables), reads it back
   and compares it with the ROM. What nobody saw in use gets its kind from what is known: which
-  function reads it, what stands beside it in the same table, what begins or looks the same. What a piece is for is a good guess; its bytes are proven. A card whose use nobody could see stays amber as "Unknown data".
+  function reads it, what stands beside it in the same table, what begins or looks the same, and which bytes usually follow each other (the scripts of a game). Packed blocks that do not say how big they are count when they end exactly
+  where the next piece begins. What a piece is for is a good guess; its bytes are proven. A card whose use nobody could see stays amber as "Unknown data".
 - Only for the GBA so far. ROMs of other consoles are recovered and cut into cards, but their cards need a test written by hand.
 
 ## When is a card done?

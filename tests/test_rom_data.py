@@ -1,10 +1,12 @@
 """The data of a ROM: files for people and back, and a small game whose own unpacker has to be found. The last part needs the NDK and the GBA emulator."""
+import math
 import random
 import struct
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -62,6 +64,80 @@ class Sorting(unittest.TestCase):
         seen = [(at[0], at[0] + 0x400, rom_data.READ | rom_data.SOUND, {0x08000010}), (at[1], at[1] + 0x200, rom_data.READ, {0x08000020}), (at[4], at[4] + 0x200, rom_data.READ, {0x08000040})]
         kinds = rom_data.name(r, [0x08000100, *at], {}, seen, known)
         self.assertEqual([kinds[a][0] for a in at], ["sound", "sound", "sound", "sound", "table", "unknown"])
+
+    def test_text_with_two_bytes_a_letter(self):
+        text = "Bring the seven stones to the old master.".encode("utf-16-le") + bytes(2)
+        self.assertTrue(rom_data._text(text))
+        self.assertFalse(rom_data._text(struct.pack("<20H", *range(1, 21))))
+
+    def test_scripts_are_known_by_their_habits(self):
+        # One function was seen reading some short scripts, another one its records. The scripts that nobody ran use the same commands in another order. Noise stays unknown.
+        rand = random.Random(8)
+        script = lambda n: b"".join(rand.choice([b"\x1d\x02" + bytes([rand.randrange(4, 9)]) + b"\x02S", b"\x00\x1e\x02x", b"\x02\x1b\x13\x00\x06"]) for _ in range(n)) + b"\x11"
+        record = lambda n: b"".join(struct.pack("<HBBf", rand.randrange(900), 77, 9, rand.random() * 1e9) for _ in range(n))
+        parts = [script(8) for _ in range(12)] + [record(6) for _ in range(12)] + [script(40), rand.randbytes(200), record(30)]
+        parts = [b.ljust(-(-len(b) // 4) * 4, b"\0") for b in parts]
+        at, head = [], 0x08000100 + 4 * len(parts) + 4
+        for b in parts:
+            at.append(head)
+            head += len(b)
+        r = self.rom(struct.pack(f"<{len(at) + 1}I", *at, 0) + b"".join(parts), "P\tLOAD\tr:20:4\tc:80000f0:4\n")
+        known = {a: {"name": f"FUN_{a:08x}", "ranges": f"{a:08x}-{a + 15:08x}", "c": ""} for a in (0x08000010, 0x08000040)}
+        seen = [(a, a + len(b), rom_data.READ, {0x08000010 if i < 12 else 0x08000040}) for i, (a, b) in enumerate(zip(at[:24], parts))]
+        with mock.patch.object(rom_data, "_behind", lambda r: at[0]):
+            kinds = rom_data._Guess(r, at, {}, dict(zip(at, [*at[1:], r.end])), {a: ("values", "") if i < 24 else ("unknown", "") for i, a in enumerate(at)})
+        kinds.out[at[23]] = "sprites", ""  # there has to be another kind to compare with
+        for i in range(12, 24):
+            kinds.out[at[i]] = "sprites", ""
+        kinds.sure = at[:24]
+        kinds.reads(rom_data._readers(seen, at, kinds.ends, {}, known))
+        self.assertEqual([kinds.kind(a) for a in at[24:]], ["values", "unknown", "sprites"])
+
+    def test_the_end_proves_a_packed_block_without_a_size(self):
+        # Run lengths up to a zero, behind a count and a mark. One record hides a block, one piece has two blocks of which the second has no address, and one only looks packed.
+        rand = random.Random(6)
+        def block(mark, size):
+            runs = []
+            while size:
+                runs.append((n := min(size, rand.randint(1, 60)), rand.randint(1, 255)))
+                size -= n
+            b = b"".join(map(bytes, runs)) + b"\0"
+            return struct.pack("<HH", rand.randint(1, 90), mark) + b.ljust(-(-len(b) // 4) * 4, b"\0")
+        def play(rom, calls):
+            out = []
+            for _, to, p, *_ in calls:
+                i, data = p - 0x08000000, b""
+                while i < len(r.rom) and r.rom[i] and len(data) < 0x4000:
+                    data, i = data + r.rom[i + 1:i + 2] * r.rom[i], i + 2
+                out.append({"ok": True, "read": (p, 0x08000000 + i + 1), "at": 0, "whole": True, "data": data})
+            return out
+        scripts, pictures = [block(4, rand.randint(300, 900)) for _ in range(30)], [block(0, 64 * rand.randint(10, 20)) for _ in range(30)]
+        record, pair = struct.pack("<3I", 0x91827364, 0xE0F0D0C0, 0xA1B2C3D4) + block(4, 500), pictures[0] + bytes(4) + block(0, 640)
+        looks = block(4, 500) + rand.randbytes(40)
+        parts, at, where = [*scripts, *pictures[1:], record, pair, looks], [], 0x08000100 + 4 * 62
+        for b in parts:
+            at.append(where)
+            where += len(b)
+        r = self.rom(struct.pack("<62I", *at) + b"".join(parts), "P\tLOAD\tr:20:4\tc:80000f0:4\n")
+        how, packed = [{"function": 0x08000011, "order": 0, "skip": 8, "size": 1, "shift": 0, "same": {0: 1}}], {}
+        with mock.patch.object(rom_data, "call", play), mock.patch.object(rom_data, "_behind", lambda r: 0x08000100):
+            rom_data.unsized(r, Path("none"), packed, how)
+            sizes = {p: len(x["data"]) for p, x in packed.items()}
+            self.assertEqual(rom_data.unpack(r, Path("none"), sorted(sizes), how, sizes), packed, "they are found again later")
+        self.assertEqual(set(packed), {*at[:59], at[59] + 12, at[60], at[60] + len(pictures[0]) + 4})
+        self.assertEqual({how[x["how"]]["skip"] for x in packed.values()}, {4})
+
+    def test_tables_show_by_themselves(self):
+        waves = struct.pack("<256h", *(round(math.sin(i / 128 * math.pi) * 4096) for i in range(256)))
+        swap = bytes([*range(100), 7, 7, 9, *range(103, 256)])
+        noise = random.Random(2).randbytes(256)
+        at = [0x08000110, 0x08000310, 0x08000410, 0x08000510]
+        rows = b"".join(struct.pack("<3I", 0xE0F0D0C0 + i, 0x91827364 - i, 0x08000110) for i in range(8))
+        r = self.rom(struct.pack("<4I", *at) + waves + swap + noise + rows, "P\tLOAD\tr:20:4\tc:80000f0:4\n")
+        with mock.patch.object(rom_data, "_behind", lambda r: at[0]):
+            g = rom_data._Guess(r, at, {}, dict(zip(at, [*at[1:], r.end])), {a: ("unknown", "") for a in at})
+        g.numbers()
+        self.assertEqual([g.kind(a) for a in at], ["table", "table", "unknown", "table"])
 
     def test_one_stray_mark_decides_nothing(self):
         r = self.rom(random.Random(3).randbytes(0x1000), "P\tLOAD\tr:20:4\tc:80000f0:4\n")
