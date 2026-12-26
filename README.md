@@ -11,8 +11,12 @@ The Rust target for Android: `rustup target add aarch64-linux-android`. For the 
 ```powershell
 git clone https://github.com/DarkLucario/Rom-2-Rust
 cd Rom-2-Rust
+cargo build --release --manifest-path rust/Cargo.toml
 .\rom2rust doctor
 ```
+
+The pipeline is moving from Python to one Rust program, `rust/`. So far that does `bench`, `platforms`, `doctor`, `controller`, `game` and `history` itself, and passes every other command on to the Python version.
+Python is still needed. Without the `cargo build` line `rom2rust` uses the Python version for everything, and `ROM2RUST_PYTHON=1` forces that for any command. Build again after an update.
 
 Add the folder to PATH to write `rom2rust` anywhere. The emulators in `headless/` are ready to use.
 
