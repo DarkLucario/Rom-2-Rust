@@ -1,0 +1,179 @@
+//! Where things are on this PC, and small helpers. The same as pipeline/common.py.
+use std::io;
+use std::path::{Component, Path, PathBuf};
+
+/// The error is the text after "Check failed: ".
+pub type Res<T> = Result<T, String>;
+
+/// The pipeline's folder. A run works with a copy of it.
+pub fn root() -> Res<PathBuf> {
+    if let Some(given) = setting("ROM2RUST_ROOT") {
+        return Ok(plain(&given));
+    }
+    let exe = std::env::current_exe().and_then(|exe| resolve(&exe)).map_err(|e| e.to_string())?; // it may have been started through a link
+    exe.ancestors()
+        .find(|p| p.join("platforms.json").is_file() && p.join("rom2rust.py").is_file())
+        .map(Path::to_path_buf)
+        .ok_or_else(|| format!("The files of the pipeline are not in a folder above {}. ROM2RUST_ROOT can say where they are.", exe.display()))
+}
+
+/// An environment variable that is there and not empty.
+fn setting(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+/// The folder with Ghidra, JADX and apktool.
+pub fn tools(root: &Path) -> PathBuf {
+    match setting("ROM2RUST_TOOLS") {
+        Some(given) => plain(&given),
+        None => root.ancestors().find(|p| p.join("tools").join("ghidra").is_dir()).unwrap_or(root).join("tools"),
+    }
+}
+
+pub fn android_sdk() -> Res<PathBuf> {
+    if let Some(given) = setting("ANDROID_HOME") {
+        return Ok(plain(&given));
+    }
+    let local = std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is not set.")?;
+    Ok(plain(Path::new(&local)).join("Android").join("Sdk"))
+}
+
+/// Only `intake` of a source folder needs it.
+pub fn rust_anything(root: &Path) -> PathBuf {
+    if let Some(found) = setting("RUST_ANYTHING").or_else(|| which("rust-anything")) {
+        return plain(&found);
+    }
+    let tools = tools(root);
+    let own = tools.join("rust-anything").join("rust-anything.exe");
+    let beside = tools.parent().unwrap_or(&tools).join("MCPs").join("rust-anything").join("rust-anything.exe");
+    if !own.is_file() && beside.is_file() { beside } else { own }
+}
+
+/// The program that plays a game with this ending without a window.
+pub fn emulator(root: &Path, ending: &str) -> Option<PathBuf> {
+    let console = match ending.to_lowercase().as_str() {
+        ".gba" => "gba",
+        ".nds" => "nds",
+        ".iso" | ".cso" | ".pbp" => "psp",
+        ".3ds" | ".cci" | ".cxi" | ".3dsx" => "3ds",
+        ".chd" | ".zso" => "ps2",
+        _ => return None,
+    };
+    Some(root.join("headless").join(console).join(format!("{console}-headless.exe")))
+}
+
+/// A program on PATH, with its ending as PATHEXT writes it. Unlike Python this never looks in the current folder: a file that somebody put there must not run.
+pub fn which(name: &str) -> Option<PathBuf> {
+    let endings = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .filter(|folder| folder.is_absolute())
+        .flat_map(|folder| endings.split(';').filter(|e| !e.is_empty()).map(|e| folder.join(format!("{name}{e}"))).collect::<Vec<_>>())
+        .find(|p| p.is_file())
+}
+
+/// As Python writes a path: only "\\", no last one, and no ".".
+pub fn plain(p: &Path) -> PathBuf {
+    let text = p.to_str().map(|t| t.replace('/', "\\"));
+    let p = text.as_deref().map_or(p, Path::new); // the start of "//server/share" would stay as it is
+    let whole: PathBuf = p.components().filter(|c| *c != Component::CurDir).collect();
+    if whole.as_os_str().is_empty() { ".".into() } else { whole }
+}
+
+/// The full path of something that exists, without the "\\\\?\\" that Windows puts before it.
+pub fn resolve(p: &Path) -> io::Result<PathBuf> {
+    let full = p.canonicalize()?;
+    Ok(match full.to_str() {
+        Some(text) if text.starts_with(r"\\?\UNC\") => PathBuf::from(format!(r"\\{}", &text[8..])),
+        Some(text) if text.starts_with(r"\\?\") => PathBuf::from(&text[4..]),
+        _ => full,
+    })
+}
+
+/// The full path of something that may not exist yet.
+pub fn resolve_new(p: &Path) -> io::Result<PathBuf> {
+    let full = std::path::absolute(p)?;
+    for above in full.ancestors() {
+        if let (Ok(known), Ok(rest)) = (resolve(above), full.strip_prefix(above)) {
+            return Ok(if rest.as_os_str().is_empty() { known } else { known.join(rest) });
+        }
+    }
+    Ok(full)
+}
+
+/// A text in UTF-8. A mark at its start is dropped.
+pub fn read_text(p: &Path) -> Res<String> {
+    let text = std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?;
+    Ok(text.strip_prefix('\u{feff}').map(str::to_owned).unwrap_or(text))
+}
+
+/// The folder, when it is a Rust project.
+pub fn rust_project(p: &Path) -> Res<PathBuf> {
+    let p = resolve(p).map_err(|e| format!("{}: {e}", p.display()))?;
+    if !p.join("Cargo.toml").is_file() || !p.join("src").is_dir() {
+        return Err(format!("{} is not a Rust project (no Cargo.toml and src).", p.display()));
+    }
+    Ok(p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn paths_print_as_in_python() {
+        for (given, printed) in [("a/b/./c/", r"a\b\c"), ("./a", "a"), ("", "."), (".", "."), ("C:/", r"C:\"), ("C:/x//y/", r"C:\x\y"), ("../a", r"..\a"), ("//server/share/x/", r"\\server\share\x")] {
+            assert_eq!(plain(Path::new(given)).to_str().unwrap(), printed, "{given}");
+        }
+    }
+
+    #[test]
+    fn a_full_path_has_no_long_start() {
+        let t = tempfile::tempdir().unwrap();
+        let full = resolve(t.path()).unwrap();
+        assert!(!full.to_str().unwrap().starts_with(r"\\?\"));
+        assert_eq!(resolve_new(&t.path().join("new/x")).unwrap(), full.join("new").join("x"));
+        assert_eq!(resolve_new(t.path()).unwrap(), full);
+        assert!(resolve(&t.path().join("new")).is_err());
+    }
+
+    #[test]
+    fn a_mark_at_the_start_of_a_text_is_dropped() {
+        let t = tempfile::tempdir().unwrap();
+        fs::write(t.path().join("a"), b"\xef\xbb\xbftext").unwrap();
+        assert_eq!(read_text(&t.path().join("a")).unwrap(), "text");
+    }
+
+    #[test]
+    fn a_rust_project_has_a_manifest_and_sources() {
+        let t = tempfile::tempdir().unwrap();
+        let full = resolve(t.path()).unwrap();
+        assert_eq!(rust_project(t.path()).unwrap_err(), format!("{} is not a Rust project (no Cargo.toml and src).", full.display()));
+        fs::write(t.path().join("Cargo.toml"), "").unwrap();
+        fs::create_dir(t.path().join("src")).unwrap();
+        assert_eq!(rust_project(t.path()).unwrap(), full);
+    }
+
+    #[test]
+    fn programs_and_folders_are_found() {
+        assert_eq!(which("cargo").unwrap().file_stem().unwrap(), "cargo");
+        assert_eq!(which("no-such-program-here"), None);
+        let root = root().unwrap();
+        assert!(root.join("rom2rust.py").is_file());
+        assert_eq!(emulator(&root, ".gba"), Some(root.join("headless").join("gba").join("gba-headless.exe")));
+        assert_eq!(emulator(&root, ".CHD"), emulator(&root, ".zso"));
+        assert_eq!(emulator(&root, ".sfc"), None);
+    }
+
+    #[test]
+    fn tools_are_in_the_nearest_folder_that_has_ghidra() {
+        let t = tempfile::tempdir().unwrap();
+        let inside = t.path().join("a").join("b");
+        fs::create_dir_all(&inside).unwrap();
+        fs::create_dir_all(t.path().join("tools").join("ghidra")).unwrap();
+        if std::env::var_os("ROM2RUST_TOOLS").is_none() {
+            assert_eq!(tools(&inside), t.path().join("tools"));
+        }
+    }
+}

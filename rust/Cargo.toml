@@ -1,0 +1,13 @@
+[package]
+name = "rom2rust"
+version = "0.1.0"
+edition = "2024"
+description = "Turns a program into Rust in small pieces, and checks each piece against the original"
+publish = false
+
+[dependencies]
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_Security"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"

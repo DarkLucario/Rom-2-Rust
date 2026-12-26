@@ -1,0 +1,248 @@
+//! Starts other programs so that none of them can stay behind. Nothing else in this program may start one.
+//!
+//! Each program starts inside a Windows job of its own. Windows itself ends everything in that job when the job's last handle closes,
+//! and it closes them all when the pipeline ends in ANY way: finished, crashed, or killed.
+use std::ffi::{OsStr, OsString, c_void};
+use std::io::{self, Read, Write};
+use std::os::windows::io::AsRawHandle;
+use std::os::windows::process::CommandExt;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
+use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next};
+use windows_sys::Win32::System::JobObjects::*;
+use windows_sys::Win32::System::Threading::{CREATE_SUSPENDED, OpenThread, THREAD_TERMINATE, TerminateThread, WaitForSingleObject};
+
+use crate::common::{Res, which};
+
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn NtResumeProcess(process: HANDLE) -> i32;
+}
+
+struct Job(HANDLE);
+
+impl Job {
+    /// JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE is always on. `more` adds other limits.
+    fn new(more: u32) -> io::Result<Job> {
+        let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let job = Job(handle);
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | more;
+        let size = size_of_val(&limits) as u32;
+        if unsafe { SetInformationJobObject(job.0, JobObjectExtendedLimitInformation, (&raw const limits).cast::<c_void>(), size) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(job)
+    }
+
+    /// The program waits until it is inside the job, so nothing that it starts can slip out.
+    fn start(&self, command: &mut Command) -> io::Result<Child> {
+        let mut child = command.creation_flags(CREATE_SUSPENDED).spawn()?;
+        if unsafe { AssignProcessToJobObject(self.0, child.as_raw_handle()) } == 0 {
+            let error = io::Error::last_os_error();
+            let _ = child.kill();
+            return Err(error);
+        }
+        unsafe { NtResumeProcess(child.as_raw_handle()) };
+        Ok(child)
+    }
+
+    fn most_gb(&self) -> f64 {
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        let size = size_of_val(&limits) as u32;
+        let known = unsafe { QueryInformationJobObject(self.0, JobObjectExtendedLimitInformation, (&raw mut limits).cast(), size, std::ptr::null_mut()) };
+        if known == 0 { 0.0 } else { limits.PeakJobMemoryUsed as f64 / (1u64 << 30) as f64 }
+    }
+
+    /// Ends the program and everything it started.
+    fn end(self, child: &mut Child) {
+        unsafe { TerminateJobObject(self.0, 1) };
+        if !ended(child, Duration::from_secs(2)) {
+            end_threads(child.id());
+        }
+    }
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// Ctrl+C goes to every program in the window. Python ends by itself after its own clean-up, and this program waits for that.
+/// A handler and not SetConsoleCtrlHandler(NULL, TRUE): other programs inherit that one, and then nothing could be stopped any more.
+unsafe extern "system" fn let_python_decide(event: u32) -> i32 {
+    (event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT) as i32
+}
+
+/// Runs the Python version with the same arguments, in the same window, and gives its exit code.
+///
+/// It does not get ROM2RUST_ROOT: for Python that means that it is the copy a long run works with already. It finds its folder by itself.
+/// Python ends when this program does. What Python starts is not in this job (that is the breakaway): pipeline/leash.py has jobs of its own for
+/// those, and the local model server, which it starts without one, has to stay on.
+pub fn pass_on(root: &Path, args: &[OsString]) -> Res<u32> {
+    let python = which("python").ok_or("Python is missing from PATH. This command still needs it.")?;
+    if std::env::var_os("ROM2RUST_TRACE").is_some() {
+        eprintln!("passed on");
+    }
+    let failed = |e: io::Error| format!("Python did not start: {e}");
+    let job = Job::new(JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK).map_err(failed)?;
+    unsafe { SetConsoleCtrlHandler(Some(let_python_decide), 1) };
+    let mut child = job.start(Command::new(python).args(["-I", "-X", "utf8"]).arg(root.join("rom2rust.py")).args(args).env_remove("ROM2RUST_ROOT")).map_err(failed)?;
+    Ok(child.wait().map_err(failed)?.code().unwrap_or(1) as u32)
+}
+
+/// Where the program's text goes.
+pub enum Out { Shown, Nothing, Kept, /** Errors go into the normal output. */ Together }
+
+pub struct Done {
+    pub code: u32,
+    pub out: Vec<u8>,
+    pub err: Vec<u8>,
+    /// GB that it and all it started held at the same time, at most.
+    pub most_gb: f64,
+}
+
+#[derive(Debug)]
+pub enum Problem { TooSlow, NotFound(String), Other(io::Error) }
+
+pub struct Program {
+    exe: OsString,
+    command: Command,
+    input: Option<Vec<u8>>,
+    out: Out,
+    at_most: Option<Duration>,
+    wanted: Option<Box<dyn Fn() -> bool + Send>>,
+}
+
+impl Program {
+    /// It gets no input and its text is shown, unless something else is asked for.
+    pub fn new(exe: impl AsRef<OsStr>) -> Self {
+        Program { exe: exe.as_ref().into(), command: Command::new(exe), input: None, out: Out::Shown, at_most: None, wanted: None }
+    }
+
+    pub fn args<S: AsRef<OsStr>>(mut self, a: impl IntoIterator<Item = S>) -> Self {
+        self.command.args(a);
+        self
+    }
+
+    pub fn folder(mut self, p: &Path) -> Self {
+        self.command.current_dir(p);
+        self
+    }
+
+    pub fn env(mut self, name: &str, value: impl AsRef<OsStr>) -> Self {
+        self.command.env(name, value);
+        self
+    }
+
+    pub fn input(self, bytes: Vec<u8>) -> Self {
+        Program { input: Some(bytes), ..self }
+    }
+
+    pub fn out(self, out: Out) -> Self {
+        Program { out, ..self }
+    }
+
+    pub fn at_most(self, t: Duration) -> Self {
+        Program { at_most: Some(t), ..self }
+    }
+
+    /// Asked every second. When the answer is not wanted any more, the program ends as if it had been too slow.
+    pub fn while_wanted(self, f: impl Fn() -> bool + Send + 'static) -> Self {
+        Program { wanted: Some(Box::new(f)), ..self }
+    }
+
+    pub fn run(self) -> Result<Done, Problem> {
+        let Program { exe, mut command, input, out, at_most, wanted } = self;
+        command.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
+        let mut together = None;
+        match out {
+            Out::Shown => {}
+            Out::Nothing => { command.stdout(Stdio::null()).stderr(Stdio::null()); }
+            Out::Kept => { command.stdout(Stdio::piped()).stderr(Stdio::piped()); }
+            Out::Together => {
+                let (reader, writer) = io::pipe().map_err(Problem::Other)?;
+                command.stdout(writer.try_clone().map_err(Problem::Other)?).stderr(writer);
+                together = Some(reader);
+            }
+        }
+        let job = Job::new(0).map_err(Problem::Other)?;
+        let mut child = job.start(&mut command).map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => Problem::NotFound(exe.to_string_lossy().into_owned()),
+            _ => Problem::Other(e),
+        })?;
+        drop(command); // it holds the other end of the pipe: reading would never come to an end
+
+        if let (Some(bytes), Some(mut pipe)) = (input, child.stdin.take()) {
+            thread::spawn(move || pipe.write_all(&bytes)); // a program does not have to read all of it
+        }
+        let out = together.map(collect).or_else(|| child.stdout.take().map(collect));
+        let err = child.stderr.take().map(collect);
+
+        let code = wait(&mut child, at_most, wanted.as_deref());
+        let most_gb = job.most_gb();
+        job.end(&mut child); // before the texts are complete: what it left running still holds the pipes
+        let text = |t: Option<thread::JoinHandle<Vec<u8>>>| t.and_then(|t| t.join().ok()).unwrap_or_default();
+        let (out, err) = (text(out), text(err));
+        Ok(Done { code: code?, out, err, most_gb })
+    }
+}
+
+fn collect(mut pipe: impl Read + Send + 'static) -> thread::JoinHandle<Vec<u8>> {
+    thread::spawn(move || {
+        let mut all = vec![];
+        let _ = pipe.read_to_end(&mut all);
+        all
+    })
+}
+
+fn wait(child: &mut Child, at_most: Option<Duration>, wanted: Option<&(dyn Fn() -> bool + Send)>) -> Result<u32, Problem> {
+    let began = Instant::now();
+    loop {
+        let left = at_most.map(|t| t.saturating_sub(began.elapsed()));
+        let step = left.unwrap_or(Duration::MAX).min(Duration::from_secs(1));
+        if ended(child, step) {
+            return child.wait().map(|s| s.code().unwrap_or(1) as u32).map_err(Problem::Other);
+        }
+        if left.is_some_and(|t| t <= step) || wanted.is_some_and(|f| !f()) {
+            return Err(Problem::TooSlow);
+        }
+    }
+}
+
+/// Whether it ends within this time.
+fn ended(child: &Child, within: Duration) -> bool {
+    unsafe { WaitForSingleObject(child.as_raw_handle(), within.as_millis() as u32) == WAIT_OBJECT_0 }
+}
+
+/// A program that hangs while it shuts down counts as ended already. Windows then refuses to end it, but its threads can still be ended.
+fn end_threads(pid: u32) {
+    unsafe {
+        let all = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        if all == INVALID_HANDLE_VALUE {
+            return;
+        }
+        let mut t = THREADENTRY32 { dwSize: size_of::<THREADENTRY32>() as u32, ..Default::default() };
+        let mut more = Thread32First(all, &mut t);
+        while more != 0 {
+            if t.th32OwnerProcessID == pid {
+                let thread = OpenThread(THREAD_TERMINATE, 0, t.th32ThreadID);
+                if !thread.is_null() {
+                    TerminateThread(thread, 1);
+                    CloseHandle(thread);
+                }
+            }
+            more = Thread32Next(all, &mut t);
+        }
+        CloseHandle(all);
+    }
+}
