@@ -193,6 +193,36 @@ class Console(unittest.TestCase):
             if at < 50000 or at == 180000:
                 self.assertAlmostEqual(high(ours, at), high(theirs, at + 549), delta=2, msg=f"pitch at {at}")
 
+    def test_a_rom_without_source_plays_like_the_original(self):
+        top = Path(self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True))).resolve()
+        port, work = top / "port", top / "work"
+        rom, _ = test_roms.link(top / "rom", 0x08000000, {"crt.s": START, "divide.c": DIVIDE, "game.c": GAME.replace('#include "gba/io_reg.h"\n', HEAD)})
+        (top / "game.gba").write_bytes(rom.ljust(0x8000, b"\0"))
+        (port / "src").mkdir(parents=True)
+        (port / "src/lib.rs").touch()
+        (port / "Cargo.toml").write_text('[package]\nname = "small-game"\nversion = "0.1.0"\nedition = "2024"\n', "utf-8")
+        cards.split(top / "game.gba", work)
+        said = runner.run([str(work), str(port), "--models", "none"])
+        console.install(port)
+        again = {f: f.read_bytes() for f in (port / "src").rglob("*.rs")}
+        self.assertIn("src/console/", console.install(port))
+        self.assertEqual({f.name for f in again if f.read_bytes() != again[f]}, set(), "a second time changes nothing")
+        names = {1: "A", 2: "B", 16: "RIGHT", 32: "LEFT", 64: "UP", 128: "DOWN"}
+        (top / "keys.txt").write_text("".join(f"{f + 1} {'+'.join(v for k, v in names.items() if held & k) or '-'}\n" for f, held in KEYS))
+        ran = leash.output([common.EMULATORS[".gba"], top / "game.gba", "--frames", "400", "--input", top / "keys.txt", "--out", top / "theirs"], top, 100)
+        self.assertEqual(ran.returncode, 0, ran.stdout)
+        theirs = [r.split("\t")[2] for r in (top / "theirs/frames.tsv").read_text().splitlines()[1:]]
+        # The port may be one picture ahead or behind, because the time that its start takes is an estimate. With the buttons moved as much, all must be the same.
+        differ = {}
+        for s in (-1, 0, 1):
+            (top / "moved.txt").write_text("".join(f"{int(f) - s} {b}\n" for f, b in (r.split() for r in (top / "keys.txt").read_text().splitlines())))
+            ran = leash.output(["cargo", "run", "--offline", "--release", "--bin", "headless", "--", top / "game.gba", "--frames", "400", "--input", top / "moved.txt", "--out", top / "ours"], port, 300)
+            self.assertEqual(ran.returncode, 0, said + ran.stdout[-2500:] + (ran.stderr or "")[-2500:])
+            ours = [r.split("\t")[2] for r in (top / "ours/frames.tsv").read_text().splitlines()[1:]]
+            self.assertGreater(len(set(ours)), 150, "the picture hardly moves")
+            differ[s] = [i for i in range(5, 390) if ours[i] != theirs[i + s] and abs(i - 260) > 2]  # 260: the restart itself
+        self.assertEqual(min(differ.values(), key=len), [])
+
     def test_a_song_number_that_does_not_exist_does_nothing(self):
         port = "pub fn start(n: u16) {\n    let mut song: *const Song = songTable.wrapping_add(n as usize);\n    MPlayStart((*song).header);\n}\n"
         once = console.songs(port)

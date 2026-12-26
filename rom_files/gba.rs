@@ -3,7 +3,7 @@
 //! The port keeps every value at the address where the original has it, so each function can be compared with the ROM.
 //! `Check` does that: it replays what `rom_engine/record.c` wrote down.
 #![allow(clippy::all)]
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 
 const EWRAM: usize = 0x40000;
@@ -13,6 +13,9 @@ const VRAM: usize = PALETTE + 0x400;
 const OAM: usize = VRAM + 0x18000;
 const SAVE: usize = OAM + 0x400;
 const ALL: usize = SAVE + 0x10000;
+/// What one look at the memory takes on average, with the instructions around it, and one call.
+const LOOK: u64 = 9;
+const CALL: u64 = 20;
 const STACK: u32 = 0x0300_7E00;
 /// The pseudo-C calls the return address so. Games only put it into error messages.
 #[allow(non_upper_case_globals)]
@@ -37,7 +40,36 @@ pub fn concat11(high: impl Word, low: impl Word) -> u16 { ((high.word() & 0xFF) 
 /// A ported function: its arguments are the registers and then the stack.
 pub type Ported = fn(&mut Gba, &[u32]) -> u64;
 
+/// What goes on beside the program: screen, timers, sound, save chip, interrupts. `rom2rust console` writes one, src/console/. A test has none.
+pub trait Beside: Send {
+    /// A register that changes with time: its 16 bits now. None: it is as in the memory.
+    fn read(&self, m: &Gba, a: u32) -> Option<u32>;
+    /// The program has written to a register.
+    fn written(&mut self, m: &mut Gba, a: u32, size: u32, v: u32);
+    /// Everything until `m.clock` happens, and `m.next` becomes the time of what comes next. `halt`: time goes on until there is an interrupt.
+    fn turn(&mut self, m: &mut Gba, halt: bool);
+    /// The program starts, or starts again: the registers are as the BIOS leaves them.
+    fn begin(&mut self, m: &mut Gba);
+    /// The interrupts to serve now, or 0. The console asks again after each one.
+    fn interrupt(&mut self, m: &mut Gba) -> u16;
+    fn served(&mut self, m: &mut Gba, which: u16);
+    /// A save chip of the kind EEPROM: bits go in all at once, and come out one by one.
+    fn save_in(&mut self, bits: &[u8]);
+    fn save_out(&mut self) -> u32;
+}
+
+/// What the program panics with when it starts again (SoftReset).
+pub struct Reset;
+
 pub struct Gba {
+    pub beside: Option<Box<dyn Beside>>,
+    /// The time, in cycles of the console's clock. It is an estimate from what the program does with the memory.
+    pub clock: Cell<u64>,
+    /// When something happens beside the program.
+    pub next: u64,
+    /// Where the function for interrupts is, while it runs.
+    serving: u32,
+    pointed: Cell<bool>,
     rom: Vec<u8>,
     memory: Vec<u8>,
     /// The end of the free stack. `local` takes space from it.
@@ -91,11 +123,21 @@ impl Gba {
             let n = rom.len().min(EWRAM);
             memory[..n].copy_from_slice(&rom[..n]);
         }
-        Gba { rom: if in_ram { Vec::new() } else { rom }, memory, sp: STACK, back: None, flags: 0, kept: [0; 13], ported, hardware: None, test: None }
+        Gba { beside: None, clock: Cell::new(0), next: u64::MAX, serving: 0, pointed: Cell::new(false), rom: if in_ram { Vec::new() } else { rom }, memory, sp: STACK, back: None, flags: 0, kept: [0; 13], ported, hardware: None, test: None }
     }
 
     fn load(&self, a: u32, size: u32) -> u32 {
         let a = a & !(size - 1);
+        self.clock.set(self.clock.get() + LOOK);
+        if let Some(b) = &self.beside {
+            if a >> 24 == 13 {
+                return 1; // the save chip is ready
+            }
+            if a >> 24 == 4 {
+                let part = |a: u32| b.read(self, a).unwrap_or_else(|| self.peek(a, 2));
+                return if size == 4 { part(a) | part(a + 2) << 16 } else { part(a & !1) >> ((a & 1) * 8) & ((1 << (size * 8)) - 1) };
+            }
+        }
         if (0x0800_0000..0x0E00_0000).contains(&a) {
             let at = (a & 0x1FF_FFFF) as usize;
             return self.rom.get(at..at + size as usize).map_or(0, |b| b.iter().rev().fold(0, |v, b| v << 8 | *b as u32));
@@ -159,6 +201,7 @@ impl Gba {
 
     fn store(&mut self, a: u32, v: u32, mut size: u32) {
         let a = a & !(size - 1);
+        self.clock.set(self.clock.get() + LOOK);
         let Some(mut p) = place(a) else {
             if self.test.is_some() {
                 self.wrong(format!("The port writes 0x{v:x} to 0x{a:08x}. Nothing can be written there."));
@@ -185,10 +228,18 @@ impl Gba {
             if let Some(told) = &mut self.hardware {
                 told(a, size, v);
             }
+            if let Some(mut b) = self.beside.take() {
+                b.turn(self, false);
+                b.written(self, a, size, v);
+                self.beside = Some(b);
+            }
             for c in 0..4 {
                 if p < PALETTE && (p..p + size as usize).contains(&(IO + 0xB0 + c * 12 + 11)) {
                     self.dma(c);
                 }
+            }
+            if self.beside.is_some() && a & 0xFFF_FFF0 == 0x400_0200 {
+                self.serve();
             }
             return;
         }
@@ -214,17 +265,105 @@ impl Gba {
         if control & 0x8000 == 0 || control & 0x3000 != 0 {
             return;
         }
-        let size = if control & 0x400 != 0 { 4 } else { 2 };
         let n = match (channel, count) { (3, 0) => 0x10000, (3, n) => n, (_, n) if n & 0x3FFF != 0 => n & 0x3FFF, _ => 0x4000 };
-        let step = |how: u32| match how & 3 { 1 => 0u32.wrapping_sub(size), 2 => 0, _ => size };
-        for _ in 0..n {
-            let v = self.load(from, size);
-            self.store(to, v, size);
-            from = from.wrapping_add(step(control >> 7));
-            to = to.wrapping_add(step(control >> 5));
-        }
+        self.copy(&mut from, &mut to, n, control);
         self.memory[r + 11] &= 0x7F;
+        if let Some(mut b) = self.beside.take() {
+            b.written(self, 0x0400_00BA + channel as u32 * 12, 2, control & 0x7FFF | 0x1_0000);
+            self.beside = Some(b);
+        }
     }
+
+    /// The copying hardware at work. Both addresses move on.
+    pub fn copy(&mut self, from: &mut u32, to: &mut u32, n: u32, control: u32) {
+        let size = if control & 0x400 != 0 { 4 } else { 2 };
+        let step = |how: u32| match how & 3 { 1 => 0u32.wrapping_sub(size), 2 => 0, _ => size };
+        let start = self.clock.get();
+        let chip = self.beside.is_some();
+        let mut bits = Vec::new();
+        for _ in 0..n {
+            let v = if chip && *from >> 24 == 13 { self.beside.as_mut().unwrap().save_out() } else { self.load(*from, size) };
+            if chip && *to >> 24 == 13 { bits.push(v as u8 & 1) } else { self.store(*to, v, size) }
+            *from = from.wrapping_add(step(control >> 7));
+            *to = to.wrapping_add(step(control >> 5));
+        }
+        if !bits.is_empty() {
+            self.beside.as_mut().unwrap().save_in(&bits);
+        }
+        self.clock.set(start + n as u64 * size as u64);
+    }
+
+    // ---- Time, when there is a console around the program
+
+    /// Something beside the program may be due.
+    #[inline]
+    fn pass(&mut self) {
+        self.clock.set(self.clock.get() + CALL);
+        if self.clock.get() >= self.next {
+            self.turn(false);
+        }
+    }
+
+    fn turn(&mut self, halt: bool) {
+        if let Some(mut b) = self.beside.take() {
+            b.turn(self, halt);
+            self.beside = Some(b);
+            self.serve();
+        }
+    }
+
+    /// Run the program's function for interrupts, as the BIOS does: its address is in the last word of the memory.
+    fn serve(&mut self) {
+        while let Some(mut b) = self.beside.take() {
+            let which = b.interrupt(self);
+            self.beside = Some(b);
+            if which == 0 {
+                return;
+            }
+            let (sp, kept, flags, back) = (self.sp, self.kept, self.flags, self.back.take());
+            // Such a function puts these back at its end. Some do it in code that only an address in a register leads to, which nobody finds.
+            let (allowed, all) = (self.peek(0x0400_0200, 2), self.peek(0x0400_0208, 2));
+            let function = self.real(self.peek(0x0300_7FFC, 4));
+            self.pointed.set(false);
+            let Some(f) = (self.ported)(function & !1) else { panic!("The function for interrupts at 0x{function:08x} is not ported yet.") };
+            self.sp = (sp - 64) & !7;
+            let outer = std::mem::replace(&mut self.serving, function & !1);
+            f(self, &[]);
+            self.serving = outer;
+            (self.sp, self.kept, self.flags, self.back) = (sp, kept, flags, back);
+            self.set_raw(0x0400_0200, allowed);
+            self.set_raw(0x0400_0208, all);
+            let mut b = self.beside.take().unwrap();
+            b.served(self, which);
+            self.beside = Some(b);
+        }
+    }
+
+    /// Run the program from its start-up code with this console around it, until the console stops it by a panic of its own. That one is the result.
+    pub fn play(&mut self, start: u32, beside: Box<dyn Beside>) -> Box<dyn std::any::Any + Send> {
+        self.beside = Some(beside);
+        self.memory.fill(0);
+        loop {
+            (self.sp, self.next, self.back, self.serving) = (STACK, 0, None, 0);
+            let mut b = self.beside.take().unwrap();
+            b.begin(self);
+            self.beside = Some(b);
+            match catch_unwind(AssertUnwindSafe(|| { self.call(start, &[]); })) {
+                Ok(()) => return Box::new("the program is over"),
+                Err(e) if !e.is::<Reset>() => return e,
+                _ => self.memory[IO - 0x200..PALETTE].fill(0), // a restart leaves the rest to the program
+            }
+        }
+    }
+
+    /// 16 bits as they are in the memory, and without anyone hearing of it.
+    pub fn raw(&self, a: u32) -> u32 { self.peek(a, 2) }
+    pub fn set_raw(&mut self, a: u32, v: u32) {
+        let p = place(a).unwrap();
+        self.memory[p..p + 2].copy_from_slice(&(v as u16).to_le_bytes());
+    }
+    /// The memory from this address on. It stays where it is as long as this `Gba` lives.
+    pub fn from(&mut self, a: u32) -> *mut u8 { let p = place(a).unwrap(); &mut self.memory[p] }
 
     /// Programs read a number at an address that does not fit its size byte by byte. The decompiler shows that as one read.
     fn read(&self, a: u32, size: u32) -> u32 { if a % size == 0 { self.load(a, size) } else { (0..size).map(|i| self.load(a + i, 1) << (i * 8)).sum() } }
@@ -258,6 +397,7 @@ impl Gba {
         if self.test.is_some() {
             return self.check_call(a, arguments);
         }
+        self.pass();
         let Some(f) = (self.ported)(a) else { panic!("The function at 0x{a:08x} is not ported yet.") };
         let sp = self.sp;
         let r = f(self, arguments);
@@ -268,7 +408,7 @@ impl Gba {
     // ---- For ports that the pipeline writes by itself (lift.py). They use the stack as the original does.
 
     /// What a register holds that nobody gave anything in. Some functions save it, and a few use it by mistake. A test has the original's garbage.
-    pub fn left_over(&self, register: u32) -> u32 { self.test.as_ref().map_or(0, |t| mix(t.number, register + 5000) | 0x4000_0000) }
+    pub fn left_over(&self, register: u32) -> u32 { self.test.as_ref().map_or(self.kept[register as usize & 15], |t| mix(t.number, register + 5000) | 0x4000_0000) }
 
     /// The stack is used down to here.
     pub fn lowest(&mut self, sp: u32) { self.sp = self.sp.min(sp); }
@@ -288,6 +428,7 @@ impl Gba {
 
     /// Where a function pointer leads: some point to code that only jumps on.
     pub fn real(&self, mut function: u32) -> u32 {
+        self.pointed.set(true);
         for _ in 0..4 {
             let a = function & !3;
             if !(0x0800_0000..0x0E00_0000).contains(&a) {
@@ -309,6 +450,7 @@ impl Gba {
     /// Call a function with all registers. `takes` (from rom_calls) tells which of them, and what on the stack, are its arguments.
     pub fn reach<const N: usize>(&mut self, sp: u32, function: u32, registers: [u32; N], takes: fn(u32) -> &'static [(bool, u8, u8)]) -> u64 {
         let a = function & !1;
+        let pointed = self.pointed.take(); // before an interrupt can come
         let mut arguments = [0; 20];
         let list = takes(a);
         for (to, &(stack, at, size)) in arguments.iter_mut().zip(list) {
@@ -320,7 +462,16 @@ impl Gba {
         if self.test.is_some() {
             return self.check_call(a, arguments);
         }
+        self.pass();
+        // The end of the function for interrupts, which `serve` does itself. What it calls comes back there through a register.
+        if self.serving != 0 && a.wrapping_sub(self.serving) < 0x400 && (self.ported)(a).is_none() {
+            return (registers[1] as u64) << 32 | registers[0] as u64;
+        }
         let Some(f) = (self.ported)(a) else { panic!("The function at 0x{a:08x} is not ported yet.") };
+        // Through a pointer all registers are given. Any other call names only those that the function is known to take, and `kept` has the rest.
+        if pointed {
+            self.kept.iter_mut().zip(registers).for_each(|(to, v)| *to = v);
+        }
         let before = std::mem::replace(&mut self.sp, sp);
         self.back = None;
         let r = f(self, arguments);
@@ -337,7 +488,31 @@ impl Gba {
         }
         let a = |i: usize| arguments.get(i).copied().unwrap_or(0);
         let mut out = [0; 3];
+        self.pass();
         match n {
+            0 if self.beside.is_some() => resume_unwind(Box::new(Reset)),
+            // Clear memory: one bit for each part. The stack's end stays.
+            1 if self.beside.is_some() => {
+                for (bit, from, to) in [(0, 0, EWRAM), (1, EWRAM, IO - 0x200), (2, PALETTE, VRAM), (3, VRAM, OAM), (4, OAM, SAVE)] {
+                    if a(0) >> bit & 1 != 0 { self.memory[from..to].fill(0); }
+                }
+                self.store(0x0400_0000, 0x80, 2); // the picture is off
+            }
+            2 | 3 if self.beside.is_some() => self.turn(true),
+            4 | 5 if self.beside.is_some() => {
+                // Waits until one of these has come. The program's function for interrupts notes them at this address.
+                let (which, old) = if n == 5 { (1, true) } else { (a(1), a(0) != 0) };
+                const NOTED: u32 = 0x0300_7FF8;
+                if old {
+                    self.set_raw(NOTED, self.raw(NOTED) & !which);
+                }
+                self.set_raw(0x0400_0208, 1);
+                while self.raw(NOTED) & which == 0 {
+                    self.turn(true);
+                }
+                self.set_raw(NOTED, self.raw(NOTED) & !which);
+            }
+            171 => {} // a message for the developers' machine
             6 | 7 => {
                 out = [a(0), a(1), 0];
                 let (x, y) = if n == 6 { (a(0) as i32, a(1) as i32) } else { (a(1) as i32, a(0) as i32) };

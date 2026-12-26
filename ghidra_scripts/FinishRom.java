@@ -15,19 +15,28 @@ import ghidra.program.model.mem.MemoryBlock;
 import ghidra.program.model.symbol.*;
 
 public class FinishRom extends GhidraScript {
-    /** Code that is in no function yet, or untouched bytes, directly after a function or after one of its constants. */
-    private boolean mayStart(Address at) {
+    /** Code that is in no function yet, or untouched bytes, directly after a function or after one of its constants.
+     *  `loaded`: an instruction loads this address as a constant. Then it counts wherever it is: the code before it may be unused, and nobody knows of that. */
+    private boolean mayStart(Address at, boolean loaded) {
         Listing listing = currentProgram.getListing();
         if (getFunctionContaining(at) != null || listing.getDefinedDataContaining(at) != null) return false;
         if (listing.getInstructionContaining(at) != null && listing.getInstructionAt(at) == null) return false; // inside an instruction
+        if (loaded) return true;
         CodeUnit before = listing.getDefinedCodeUnitBefore(at);
         if (before == null || !before.getAddress().hasSameAddressSpace(at) || at.subtract(before.getMaxAddress()) > 4) return false;
         if (before instanceof Instruction) return !((Instruction) before).hasFallthrough();
         return currentProgram.getReferenceManager().hasReferencesTo(before.getAddress());
     }
 
+    /** Does an instruction read this constant? */
+    private boolean isLoaded(Address at) {
+        for (Reference r : getReferencesTo(at)) if (r.getReferenceType().isRead() && getInstructionAt(r.getFromAddress()) != null) return true;
+        return false;
+    }
+
     private int pointedFunctions() throws Exception {
         java.util.TreeMap<Address, Boolean> targets = new java.util.TreeMap<>(); // address, and whether it is Thumb code
+        java.util.HashSet<Address> loaded = new java.util.HashSet<>();
         for (MemoryBlock from : currentProgram.getMemory().getBlocks()) {
             if (!from.isInitialized()) continue;
             byte[] b = new byte[(int) from.getSize()];
@@ -39,7 +48,9 @@ public class FinishRom extends GhidraScript {
                 for (MemoryBlock block : new MemoryBlock[] { from, currentProgram.getMemory().getBlocks()[0], currentProgram.getMemory().getBlock("PROGRAM") }) {
                     if (block == null || !block.isInitialized() || !block.isExecute()) continue;
                     long start = block.getStart().getOffset();
-                    if (to >= start && to < start + block.getSize()) targets.put(block.getStart().getNewAddress(to), thumb);
+                    if (to < start || to >= start + block.getSize()) continue;
+                    targets.put(block.getStart().getNewAddress(to), thumb);
+                    if (thumb && isLoaded(from.getStart().add(i))) loaded.add(block.getStart().getNewAddress(to));
                 }
             }
         }
@@ -50,7 +61,7 @@ public class FinishRom extends GhidraScript {
                 var next = it.next();
                 Address at = next.getKey();
                 boolean thumb = next.getValue(); // read before remove(), which may reuse the entry
-                if (!mayStart(at)) continue;
+                if (!mayStart(at, loaded.contains(at))) continue;
                 // An even pointer may as well point to data. ARM functions practically always begin with an unconditional instruction.
                 if (!thumb && (getByte(at.add(3)) & 0xf0) != 0xe0) continue;
                 it.remove();
@@ -70,6 +81,7 @@ public class FinishRom extends GhidraScript {
         int made = pointedFunctions();
         if (made > 0) analyzeChanges(currentProgram);
         println("POINTED " + made + " more functions, CONSTANTS " + markConstants() + ", ENDLESS " + withoutEnd() + " removed");
+        println("PADDING " + withoutPadding() + " starts moved");
         println("JOINED " + joinLongJumps() + " functions, SEPARATED " + separateEntries() + ", SHOWN " + showRegisterCalls() + " calls through a register, " + describeBios() + " of the BIOS");
     }
 
@@ -87,6 +99,26 @@ public class FinishRom extends GhidraScript {
             var body = f.getBody();
             removeFunction(f);
             currentProgram.getListing().clearCodeUnits(body.getMinAddress(), body.getMaxAddress(), false);
+        }
+        return wrong.size();
+    }
+
+    /** Two empty bytes before a function are there to fill up to a multiple of 4. Ghidra can take them for its first instruction. */
+    private int withoutPadding() throws Exception {
+        java.util.List<Address> wrong = new java.util.ArrayList<>();
+        for (Function f : currentProgram.getFunctionManager().getFunctions(true)) {
+            Address at = f.getEntryPoint();
+            Instruction i = getInstructionAt(at);
+            if (i == null || i.getLength() != 2 || at.getOffset() % 4 != 2 || i.getShort(0) != 0 && i.getShort(0) != 0x46c0) continue;
+            boolean used = false;
+            for (Reference r : getReferencesTo(at)) used |= r.getReferenceType().isFlow();
+            if (!used && getInstructionAt(at.add(2)) != null) wrong.add(at);
+        }
+        for (Address at : wrong) {
+            removeFunctionAt(at);
+            currentProgram.getListing().clearCodeUnits(at, at.add(1), false);
+            if (getFunctionAt(at.add(2)) == null) createFunction(at.add(2), null);
+            else CreateFunctionCmd.fixupFunctionBody(currentProgram, getFunctionAt(at.add(2)), monitor);
         }
         return wrong.size();
     }
@@ -128,6 +160,9 @@ public class FinishRom extends GhidraScript {
             Function from = getFunctionContaining(r.getFromAddress());
             if (from == null || from.equals(f)) continue;
             if (isBridge(from) || from.isThunk()) return null;
+            // From ARM to Thumb code: a function that only moves `this` and goes on in the real one.
+            Instruction jump = getInstructionAt(r.getFromAddress()), first = getInstructionAt(f.getEntryPoint());
+            if (jump != null && first != null && jump.getMnemonicString().equalsIgnoreCase("bx") && jump.getLength() == 4 && first.getLength() == 2) return null;
             if (r.getReferenceType().isJump()) jumps = true;
             else if (!r.getReferenceType().isCall() || getInstructionAt(r.getFromAddress()) == null) return null;
             if (owner == null || from.getEntryPoint().compareTo(owner.getEntryPoint()) < 0) owner = from;

@@ -699,6 +699,7 @@ static void play(const struct Case* c, u32 bits) {
 			break;
 		}
 		if (bridge && inBody(pc) && !find(pc)) { state = LOST; break; }  /* a random pointer into the middle of this function */
+		if (before && pc == now->address && (cpu.executionMode == MODE_THUMB) != now->thumb) { state = LOST; break; }  /* a random pointer to itself, in the wrong mode: no program does that */
 		if (!inBody(pc) || (before && (lr & ~1u) == before && find(pc))) {  /* a helper can stand inside the function that calls it */
 			if (isBridge(pc)) {
 				if (!bridge && find(pc)) { bridge = pc; bridgeThumb = cpu.executionMode == MODE_THUMB; atBridge = cpu.regs; }

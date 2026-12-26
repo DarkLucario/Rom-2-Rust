@@ -143,6 +143,19 @@ def _starts_in_ram(data: bytes, parts, called: set) -> set:
     return found
 
 
+def _adapters(data: bytes, base: int) -> set:
+    """C++ with several parents: a few ARM instructions that move `this` and go on in the real function, whose distance follows them. Only class tables name them."""
+    words, found = array("I", data[:len(data) & ~3]), set()
+    for i in range(len(words) - 4):
+        # ldr r12,[pc,#8]; sub or add r0,r0,#n; add r12,pc,r12; bx r12
+        if words[i] == 0xE59FC008 and words[i + 1] & 0xFFFFF000 in (0xE2400000, 0xE2800000) and words[i + 2] == 0xE08FC00C and words[i + 3] == 0xE12FFF1C:
+            found.add(("-", base + i * 4, "A"))
+            at = (base + i * 4 + 16 + words[i + 4]) & 0xFFFFFFFF
+            if at & 1 and base <= at < base + len(data) - 2:
+                found.add(("-", at - 1, "T"))
+    return found
+
+
 def _offset_tables(data: bytes, base: int, called: set) -> set:
     """Functions in tables that hold distances instead of addresses. Some C++ compilers write virtual functions so: the program adds the start of the table to the number.
     Lists of start-up functions may count from the number's own place. Neither Ghidra nor `arm_functions` sees an address there."""
@@ -152,12 +165,12 @@ def _offset_tables(data: bytes, base: int, called: set) -> set:
     def ends(h):
         return h & 0xFF87 == 0x4700 or h & 0xFF00 == 0xBD00
 
-    def begins(at):
+    def begins(at, sure=False):
         """Is this the first instruction of a function? The end of another one is before it, or a constant that the code before it loads."""
         i = at >> 1
-        if _loaded(half, at):
+        if not sure and _loaded(half, at):  # numbers can look like the instruction that loads a constant, so the other functions of a table count more
             return False
-        if half[i] & 0xFF00 == 0xB500 or half[i - 1] & 0xF800 == 0xE000 or ends(half[i - 1]) or half[i - 1] in (0, 0x46C0) and ends(half[i - 2]):
+        if half[i] & 0xFF00 == 0xB500 or half[i - 1] & 0xF800 == 0xE000 or ends(half[i - 1]) or half[i - 1] in (0, 0x46C0) and (ends(half[i - 2]) or half[i - 2] & 0xF800 == 0xE000):
             return True
         return _loaded(half, at - 4)
 
@@ -170,7 +183,9 @@ def _offset_tables(data: bytes, base: int, called: set) -> set:
     def take(row, sure=False):
         """sure: the code points to this table. Then some of its functions may begin in a way that `begins` does not know."""
         good = [at for at in row if begins(at)]
-        return {("-", base + at, "T") for at in good} if len(good) >= 2 and len(good) >= (.5 if sure and len(row) > 3 else .8) * len(row) else set()
+        if len(good) < 2 or len(good) < (.5 if sure and len(row) > 3 else .8) * len(row):
+            return set()
+        return {("-", base + at, "T") for at in row if begins(at, True)}
 
     found, row = set(), []
     tables = sorted({w - base >> 2 for i, w in enumerate(words) if w % 4 == 0 and base <= w < base + len(words) * 4 and (base + i * 4) >> 12 in pages})
@@ -233,6 +248,7 @@ def gba(data: bytes) -> Rom:
     if rom.parts:
         starts |= _starts_in_ram(data, rom.parts, starts)
     starts |= _offset_tables(data, base, {x for x in starts if x[0] == "-"})
+    starts |= _adapters(data, base)
     for part, address, mode in sorted(starts):
         rom.code(address, mode, part=part)
     return rom

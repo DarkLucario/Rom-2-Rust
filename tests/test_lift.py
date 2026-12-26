@@ -79,6 +79,15 @@ class Writing(unittest.TestCase):
         self.assertRegex(helper, r"m\.flags = \(.*5u32 <= r0.*\) << 1;")
         self.assertIn("m.kept[3] = ", helper)
 
+    def test_what_a_helper_never_changes_stays_with_the_caller(self):
+        rows = [r for r in self.ANSWER if not r.startswith(f"P\tCOPY\t{R3}")]
+        self.assertNotIn("m.kept[3]", self.write(rows, tell=True))
+
+    def test_a_register_that_is_only_written_under_a_condition(self):
+        # ldreq r6,[r1]; add r0,r6,#1: without the condition, r6 is still the caller's.
+        rows = ["F\t08000100\tf", "I\t08000100\t08000104\tldreq r6,[r1]", "P\tCBRANCH\t-\tm:8000104:4\tr:61:1", f"P\tLOAD\t{R6}\tc:1a1:8\t{R1}", "I\t08000104\t08000108\tadd r0,r6,#1", f"P\tINT_ADD\t{R0}\t{R6}\tc:1:4", "I\t08000108\t-\tbx lr", *BACK]
+        self.assertIn("r6", program(rows).wants.get(0x08000100, ()))
+
     def test_the_mode_of_the_processor(self):
         self.assertIn("0x1fu32", self.write(["F\t08000100\tf", "I\t08000100\t08000104\tmrs r0,cpsr", f"P\tINT_LEFT\t{R0}\t{R1}\tc:1b:4", "I\t08000104\t-\tbx lr", *BACK]))
 

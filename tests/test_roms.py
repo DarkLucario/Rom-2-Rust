@@ -215,6 +215,21 @@ class Reading(unittest.TestCase):
         called = roms.arm_functions([("-", 0x08000000, bytes(data))], {"-": ["-"]})
         self.assertEqual({x[1] for x in roms._offset_tables(bytes(data), 0x08000000, called)}, {0x08000000 + t for t in at})
 
+    def test_a_function_of_a_table_after_a_loop_and_a_filler(self):
+        # Three known functions, and one that starts after `b` to its own start and two empty bytes. What stands far before it looks like the load of a constant there.
+        code = b"".join(struct.pack("<HHHH", 0xB500, 0xF7FF, 0xFFFD, 0xBD00) for _ in range(3)) + struct.pack("<HHHH", 0x4801, 0x46C0, 0xE7FC, 0) + struct.pack("<HHHH", 0x6881, 0x3101, 0x4770, 0)
+        data = bytearray(0x1000)
+        data[0x200:0x200 + len(code)] = code
+        at = [0x200, 0x208, 0x210, 0x220]
+        data[0x300:0x304] = struct.pack("<I", 0x08000800)
+        data[0x800:0x810] = b"".join(struct.pack("<I", (t + 1 - 0x800) & 0xFFFFFFFF) for t in at)
+        self.assertIn(0x08000220, {x[1] for x in roms._offset_tables(bytes(data), 0x08000000, {("-", 0x08000000 + t, "T") for t in at[:3]})})
+
+    def test_adapters_of_classes_with_several_parents(self):
+        data = bytearray(0x400)
+        data[0x100:0x114] = struct.pack("<5I", 0xE59FC008, 0xE2400008, 0xE08FC00C, 0xE12FFF1C, 0x200 + 1 - 0x110)
+        self.assertEqual(roms._adapters(bytes(data), 0x08000000), {("-", 0x08000100, "A"), ("-", 0x08000200, "T")})
+
     def test_a_constant_is_no_function(self):
         # ldr r0,[pc]; bx lr; then the constant, and behind it the next function. A stray number in the data has the address of the constant.
         call = struct.pack("<HHHH", 0xB500, 0xF7FF, 0xFFFD, 0xBD00)
