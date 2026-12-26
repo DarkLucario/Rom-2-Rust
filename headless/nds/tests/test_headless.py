@@ -76,7 +76,7 @@ class Cartridge(checks.Case):
     def test_the_picture_hash_is_what_the_readme_says(self):
         out = self.play(self.rom, 20, "3 R+TOUCH:9,99\n", "--at", "20")
         rgb = png(out / "000020.png")[2]
-        self.assertEqual(self.trace(out)[19][3:], [fnv(rgb[:256 * 192 * 3]), fnv(rgb[256 * 192 * 3:])])
+        self.assertEqual(self.trace(out)[19][3:5], [fnv(rgb[:256 * 192 * 3]), fnv(rgb[256 * 192 * 3:])])
 
     def test_two_runs_are_the_same(self):
         script = "10 A\n12 -\n20 START\n40 LEFT\n50 TOUCH:3,4\n"
@@ -127,6 +127,17 @@ class Cartridge(checks.Case):
         rows = self.trace(out)
         self.assertLess(len(rows), 25)
         self.assertTrue((out / f"{len(rows):06}.png").is_file())
+
+    def test_memory_can_be_followed_and_set(self):
+        """What the touch screen's processor writes, and a byte that nobody else uses."""
+        out = self.play(self.rom, 20, "", "--follow", f"touch={0x02000000 + SHARED + 4:x}:8", "--follow", "own=02100000:2", "--always", "02100001:F0=50")
+        rows = [x.split("\t") for x in (out / "memory.tsv").read_text().splitlines()]
+        self.assertEqual(rows[0], ["frame", "name", "offset", "bytes"])
+        self.assertEqual([r[3] for r in rows if r[1] == "own"][-1][-2:], "50")
+        self.assertTrue([r for r in rows if r[1] == "touch"])
+        for wrong in ("a", "a=1", "=1:1", "a=1:0", "a=x:1", "a b=1:1"):
+            with self.subTest(wrong):
+                self.play(self.rom, 1, "", "--follow", wrong, code=1)
 
     def test_wrong_input_is_refused(self):
         for script in ("5 Z\n", "5 TOUCH:256,0\n", "5 TOUCH:0,192\n", "5 TOUCH:1\n", "5 TOUCH:1,2,3\n"):

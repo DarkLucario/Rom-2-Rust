@@ -7,6 +7,7 @@
 #include <mgba/internal/gba/gba.h>
 #include <mgba-util/vfs.h>
 
+#define MEMORY
 #include "../common/common.h"
 
 #define WIDTH 240
@@ -24,8 +25,7 @@ static const char USAGE[] =
 	"  --bios FILE       use this BIOS instead of mGBA's own replacement\n"
 	"  --no-sound        do not write sound.wav\n"
 	"  --hear 1234AB     only these sound channels: 1 and 2 tones, 3 wave, 4 noise, A and B samples\n"
-	"  --always AT:MASK=VALUE   before every frame, set these bits of a byte, all in hexadecimal: 0200A014:7=3. With 03005044+14:7=3\n"
-	"                    the byte is 14 after the place that the pointer at 03005044 holds. For settings such as the text speed. Up to 8 times\n"
+	MEMORY_USAGE
 	"  --watch           write watch.tsv: what the game did with each part of the ROM\n"
 	"  --try FILE        after the last frame, call functions of the game: lines of FUNCTION R0 R1 R2 R3 STEPS in hexadecimal\n"
 	"Exit code: 0 done, 1 wrong arguments or files, 3 the game crashed\n";
@@ -33,7 +33,7 @@ static const char USAGE[] =
 /* The console's own button bits. The pipeline's game base uses the same ones. */
 static const char* const BUTTONS[] = { "A", "B", "SELECT", "START", "RIGHT", "LEFT", "UP", "DOWN", "R", "L" };
 
-static bool crashed;
+static bool crashed, asked; /* asked: the game has looked at the buttons in this frame */
 #include "watch.h"
 
 static FILE* logFile;
@@ -89,6 +89,11 @@ static void onCrash(void* context) {
 	crashed = true;
 }
 
+static void onKeysRead(void* context) {
+	(void) context;
+	asked = true;
+}
+
 /* ---- Checkpoints ---- */
 
 static void checkpoint(struct mCore* core, const uint16_t* pixels, bool ram) {
@@ -124,46 +129,27 @@ static void checkpoint(struct mCore* core, const uint16_t* pixels, bool ram) {
 	}
 }
 
-/* ---- Values that stay ---- */
+/* ---- Memory ---- */
 
-static struct Always { uint32_t at, offset; bool pointer; uint8_t mask, value; } always[8];
-static size_t alwaysCount;
+static struct mCore* console;
 
-static void readAlways(const wchar_t* text) {
-	struct Always a = { 0 };
-	wchar_t* end;
-	unsigned long mask, value = 0;
-	a.at = wcstoul(text, &end, 16);
-	bool good = end != text;
-	if (*end == L'+') {
-		a.pointer = true;
-		a.offset = wcstoul(end + 1, &end, 16);
-	}
-	good = good && *end == L':';
-	mask = good ? wcstoul(end + 1, &end, 16) : 0;
-	good = good && *end == L'=';
-	if (good) {
-		const wchar_t* start = end + 1;
-		value = wcstoul(start, &end, 16);
-		good = end != start && !*end;
-	}
-	if (!good || !mask || mask > 0xFF || (value & ~mask) || alwaysCount == 8) {
-		fail("--always needs AT:MASK=VALUE or POINTER+OFFSET:MASK=VALUE, up to 8 times", text);
-	}
-	a.mask = (uint8_t) mask;
-	a.value = (uint8_t) value;
-	always[alwaysCount++] = a;
+/* Work memory only, and from its first address: the game itself always uses that one. */
+static bool isMemory(uint32_t at, uint32_t size) {
+	return (at >= 0x02000000 && at < 0x02040000 && size <= 0x02040000 - at) || (at >= 0x03000000 && at < 0x03008000 && size <= 0x03008000 - at);
 }
 
-static void setAlways(struct mCore* core) {
-	for (size_t i = 0; i < alwaysCount; ++i) {
-		const struct Always* a = &always[i];
-		uint32_t at = a->pointer ? core->rawRead32(core, a->at, -1) + a->offset : a->at;
-		if (at >> 24 != 2 && at >> 24 != 3) {
-			continue; /* the game has not set its pointer yet */
-		}
-		core->rawWrite8(core, at, -1, (uint8_t) ((core->rawRead8(core, at, -1) & ~a->mask) | a->value));
+static bool readMemory(uint32_t at, void* to, uint32_t size) {
+	for (uint32_t i = 0; isMemory(at, size) && i < size; ++i) {
+		((uint8_t*) to)[i] = (uint8_t) console->rawRead8(console, at + i, -1);
 	}
+	return isMemory(at, size);
+}
+
+static bool writeMemory(uint32_t at, const void* from, uint32_t size) {
+	for (uint32_t i = 0; isMemory(at, size) && i < size; ++i) {
+		console->rawWrite8(console, at + i, -1, ((const uint8_t*) from)[i]);
+	}
+	return isMemory(at, size);
 }
 
 int wmain(int argc, wchar_t** argv) {
@@ -180,8 +166,6 @@ int wmain(int argc, wchar_t** argv) {
 			tries = argv[++i];
 		} else if (!wcscmp(argv[i], L"--hear") && i + 1 < argc) {
 			hear = argv[++i];
-		} else if (!wcscmp(argv[i], L"--always") && i + 1 < argc) {
-			readAlways(argv[++i]);
 		} else {
 			argv[kept++] = argv[i];
 		}
@@ -217,7 +201,7 @@ int wmain(int argc, wchar_t** argv) {
 	core->setAudioBufferSize(core, 1024);
 	core->rtc.override = RTC_FAKE_EPOCH; /* the clock runs with the frames */
 	core->rtc.value = o.clock * 1000;
-	struct mCoreCallbacks callbacks = { .coreCrashed = onCrash };
+	struct mCoreCallbacks callbacks = { .coreCrashed = onCrash, .keysRead = onKeysRead };
 	core->addCoreCallbacks(core, &callbacks);
 
 	if (!core->isROM(romFile) || !core->loadROM(core, romFile)) {
@@ -230,6 +214,7 @@ int wmain(int argc, wchar_t** argv) {
 		fail("this is not a GBA BIOS", o.bios);
 	}
 	core->reset(core);
+	console = core;
 	for (size_t i = 0; hear && i < 6; ++i) {
 		core->enableAudioChannel(core, i, wcschr(hear, L"1234AB"[i]) != NULL);
 	}
@@ -243,14 +228,16 @@ int wmain(int argc, wchar_t** argv) {
 	FILE* trace = create(L"frames.tsv");
 	FILE* wav = o.sound ? startWav() : NULL;
 	uint32_t soundBytes = 0;
-	fputs("frame\tkeys\tpicture\n", trace);
+	fputs("frame\tkeys\tpicture\tasked\n", trace);
 	clock_t started = clock();
 	static uint16_t picture[WIDTH * HEIGHT];
 	for (frame = 1; frame <= o.frames && !crashed; ++frame) {
 		uint32_t keys = pressAt(&script, frame).keys;
 		core->setKeys(core, keys);
-		setAlways(core);
+		setAlways();
+		asked = false;
 		core->runFrame(core);
+		followMemory(frame);
 		soundBytes += drainSound(core, wav);
 		if (watch) {
 			watchFrame();
@@ -258,7 +245,7 @@ int wmain(int argc, wchar_t** argv) {
 		for (int i = 0; i < WIDTH * HEIGHT; ++i) {
 			picture[i] = pixels[i] & 0x7FFF;
 		}
-		fprintf(trace, "%u\t%u\t%016llx\n", frame, keys, (unsigned long long) fnv1a(picture, sizeof(picture)));
+		fprintf(trace, "%u\t%u\t%016llx\t%d\n", frame, keys, (unsigned long long) fnv1a(picture, sizeof(picture)), asked);
 		if (isCheckpoint(&o, frame) || crashed) {
 			checkpoint(core, picture, o.ram);
 		}
@@ -284,6 +271,7 @@ int wmain(int argc, wchar_t** argv) {
 		finishWav(wav, soundBytes);
 	}
 	finish(trace);
+	finishFollow();
 	finish(logFile);
 	logFile = NULL;
 	printf("%u frames in %.1f s%s\n", frame, seconds, crashed ? ". THE GAME CRASHED, see log.txt" : "");

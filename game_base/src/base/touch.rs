@@ -17,7 +17,7 @@ pub fn gba() -> Vec<Control> {
     vec![Control { kind: Kind::Dpad { up: 0x40, down: 0x80, left: 0x20, right: 0x10 }, corner: BottomLeft, x: 0.27, y: 0.32, r: 0.2 },
         button(0x1, "A", BottomRight, 0.16, 0.40, 0.1), button(0x2, "B", BottomRight, 0.38, 0.26, 0.1),
         button(0x200, "L", TopLeft, 0.16, 0.13, 0.08), button(0x100, "R", TopRight, 0.16, 0.13, 0.08),
-        button(0x4, "SEL", Bottom, -0.13, 0.08, 0.055), button(0x8, "STA", Bottom, 0.13, 0.08, 0.055)]
+        button(0x4, "SEL", Bottom, -0.13, 0.08, 0.055), button(MENU, "MENU", Bottom, 0.0, 0.08, 0.055), button(0x8, "STA", Bottom, 0.13, 0.08, 0.055)]
 }
 pub fn psp() -> Vec<Control> {
     use Corner::*;
@@ -26,9 +26,11 @@ pub fn psp() -> Vec<Control> {
         button(0x1000, "T", BottomRight, 0.28, 0.66, 0.08), button(0x2000, "O", BottomRight, 0.12, 0.50, 0.08),
         button(0x4000, "X", BottomRight, 0.28, 0.34, 0.08), button(0x8000, "S", BottomRight, 0.44, 0.50, 0.08),
         button(0x100, "L", TopLeft, 0.16, 0.11, 0.07), button(0x200, "R", TopRight, 0.16, 0.11, 0.07),
-        button(0x1, "SEL", Bottom, -0.13, 0.08, 0.055), button(0x8, "STA", Bottom, 0.13, 0.08, 0.055)]
+        button(0x1, "SEL", Bottom, -0.13, 0.08, 0.055), button(MENU, "MENU", Bottom, 0.0, 0.08, 0.055), button(0x8, "STA", Bottom, 0.13, 0.08, 0.055)]
 }
 
+/// The bit of the on-screen button that opens the quick menu. No console has it.
+pub const MENU: u32 = 1 << 31;
 struct Finger { at: [f32; 2], held: Option<usize>, game: bool }
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct State { pub bits: u32, pub stick: [f32; 2], pub game: Option<[f32; 2]> }

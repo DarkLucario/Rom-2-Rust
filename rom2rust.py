@@ -20,6 +20,7 @@ Any program
   translate FILE [--yes | --no-run] [--lang NAME] [--cases FILE.jsonl] [--out FOLDER] [--model ID]
                                              one file in, a checked Rust project out (local models)
   intake FILE_OR_FOLDER                      identify it and write a plan
+  identify ROM [ROMS_OR_FOLDERS ...]         GBA, DS or Game Boy: is it an unchanged game, which known ROM is it made from, and which names its functions get from that one
   platforms                                  list what can be recognised
   split SOURCE_OR_BINARY [WORK_FOLDER]       cut it into small cards (also GBA, DS, NES and Genesis ROMs)
   work FOLDER [show ID | done ID | block ID REASON | data RUST_PROJECT | report | aside | changed | map]
@@ -55,6 +56,9 @@ def main(action: str, args: list[str]) -> int:
     if action == "intake" and count == 1:
         from pipeline.intake import intake
         intake(args[0])
+    elif action == "identify" and count:
+        from pipeline import relatives
+        print(relatives.identify(Path(args[0]), [Path(a) for a in args[1:]]))
     elif action == "translate":
         from pipeline import translate
         return translate.translate(args)

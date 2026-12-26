@@ -6,6 +6,8 @@
 pub mod nowhere;
 pub mod picture;
 pub mod sound;
+pub mod cable;
+pub mod states;
 use crate::{c_calls::from_32, gba_links as links};
 use core::ffi::c_void;
 use std::panic::{catch_unwind, resume_unwind};
@@ -65,6 +67,7 @@ impl Console {
         assert!(!RUNNING.swap(true, Relaxed), "the game runs already");
         unsafe { settle(); }
         unsafe { links::prepare(); }
+        states::FIRST.store(crate::c_globals::made().len(), Relaxed);
         let (go, wait) = sync_channel(0);
         let (tell, done) = sync_channel(0);
         // Safety: the thread that uses these starts below.
@@ -96,12 +99,16 @@ impl Console {
     pub fn between(&self) -> &[u16] { unsafe { &picture::BETWEEN[..picture::width() * 160 * 4] } }
     /// Add this many samples for the left and the right to `out`: what the last frame sounds like, 32768 in a second. Call it once after each `frame`.
     pub fn sound(&mut self, samples: usize, out: &mut Vec<i16>) { unsafe { sound::samples(samples, out) } }
+    /// The same for a thread that makes the sound by itself: one picture's worth, however long ago the last `frame` was. See `sound::apart`.
+    pub fn apart(&mut self, out: &mut Vec<i16>) { unsafe { sound::apart(out) } }
     pub fn smooth(&mut self, on: bool) { unsafe { picture::SMOOTH = on; } }
 }
 
 // These are for the thread that calls `frame`. Between two frames the game's own thread waits, so nothing changes meanwhile.
 /// The time now, in seconds since 1970. Small differences stay, so that the clock never jumps back while playing.
 pub fn set_clock(now: u64) { unsafe { let t = CLOCK.0 + CLOCK.1 * 280_896 / 16_777_216; if t.abs_diff(now) > 3 { CLOCK.0 = (CLOCK.0 + now).saturating_sub(t); } } }
+/// How many pictures there have been since the console was turned on.
+pub fn frames() -> u64 { unsafe { CLOCK.1 } }
 /// Has the game written to its save chip since the last call?
 pub fn saved() -> bool {
     unsafe {
@@ -125,6 +132,7 @@ unsafe fn restart() {
     (*io(0x130), *io(0)) = (keys, 0x80);
     RegisterRamReset(28);
     sound::quiet();
+    states::resting(false);
     COPIES = [Copy { on: false, from: core::ptr::null_mut(), to: core::ptr::null_mut(), count: 0, done: 0 }; 4];
 }
 
@@ -155,23 +163,29 @@ pub fn line_passes() {
 pub unsafe fn frame() {
     if MEMORY[0] == 0 { return; }  // a function is tested by itself, without a console: no time passes
     ASKED = 0;
-    let late: u32 = (&*core::ptr::addr_of!(LATE)).iter().filter(|x| x.0 == CLOCK.1 as u32).map(|x| x.1).sum();
-    if late > 0 { LATE.retain(|x| x.0 != CLOCK.1 as u32); for _ in 0..late { one(); } }
     one();
 }
 
-/// Only for comparing: frames the console needed more for its work. The PC is always in time, but random numbers go on with every frame.
-pub static mut LATE: Vec<(u32, u32)> = Vec::new();
+/// Only for comparing: the frames in which the original looked at the buttons, in rising order. The console was often late with its work, the PC never is.
+/// So that both do the same work with the same buttons, the port's third look waits for the frame of the original's third look, and so on.
+pub static mut STEPS: std::collections::VecDeque<u32> = std::collections::VecDeque::new();
+
+/// The game is about to look at the buttons, for its next round of work. The function that reads them for the whole game calls this first.
+pub fn asked() {
+    if !RUNNING.load(Relaxed) { return; }
+    unsafe { if let Some(frame) = (*core::ptr::addr_of_mut!(STEPS)).pop_front() { while (CLOCK.1 as u32) + 1 < frame { one(); } } }
+}
 
 unsafe fn one() {
     for y in 0..160u16 {
         *io(6) = y;
         *io(4) &= !7;
-        if *io(4) >> 8 == y { *io(4) |= 4; if *io(4) & 0x20 != 0 { interrupt(4); } }
+        if *io(4) >> 8 == y { *io(4) |= 4; if *io(4) & 0x20 != 0 { interrupt(4); picture::interrupted(); } }
         picture::line(y as usize);
         *io(4) |= 2;
         timed(2);
-        if *io(4) & 0x10 != 0 { interrupt(2); }
+        if *io(4) & 0x10 != 0 { interrupt(2); if *io(0x200) & 2 != 0 { picture::loose(); } }
+        else if COPIES.iter().any(|c| c.on && !(io(0) as usize..io(0) as usize + 0x400).contains(&(c.to as usize))) { picture::loose(); }
     }
     *io(6) = 160;
     *io(4) = *io(4) & !7 | 1;
@@ -182,6 +196,7 @@ unsafe fn one() {
     picture::next();
     timed(1);
     if *io(4) & 8 != 0 { interrupt(1); }
+    cable::frame();
     links::after_picture();
     *io(6) = 200;  // the interrupt is over before the screen starts again, so what the game changes now is for this picture
 }

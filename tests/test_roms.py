@@ -215,6 +215,17 @@ class Reading(unittest.TestCase):
         called = roms.arm_functions([("-", 0x08000000, bytes(data))], {"-": ["-"]})
         self.assertEqual({x[1] for x in roms._offset_tables(bytes(data), 0x08000000, called)}, {0x08000000 + t for t in at})
 
+    def test_a_constant_is_no_function(self):
+        # ldr r0,[pc]; bx lr; then the constant, and behind it the next function. A stray number in the data has the address of the constant.
+        call = struct.pack("<HHHH", 0xB500, 0xF7FF, 0xFFFD, 0xBD00)
+        code = call * 5 + struct.pack("<HHI", 0x4800, 0x4770, 0x03001B90) + struct.pack("<HHHH", 0x2001, 0x4770, 0x2002, 0x4770)
+        data = bytearray(0x1000)
+        data[0x200:0x200 + len(code)] = code
+        data[0x800:0x808] = struct.pack("<II", 0x0800022D, 0x08000235)
+        found = {x[1] for x in roms.arm_functions([("-", 0x08000000, bytes(data))], {"-": ["-"]})}
+        self.assertNotIn(0x0800022C, found)
+        self.assertIn(0x08000234, found)
+
     def test_a_link_cable_program_runs_from_ram(self):
         words = struct.pack("<64I", *[0x02000080] * 64)
         self.assertEqual(roms.gba(words).base, 0x02000000)

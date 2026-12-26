@@ -22,6 +22,8 @@
 #define NO_TOUCH -1
 /* A console with a touch screen and a stick also defines STICK_EDGE: then STICK:x,y works too, from -STICK_EDGE to STICK_EDGE, with right and up positive.
  * A console with two sticks defines POINTER for the left one and POINTER2, such as "RSTICK:", for the right one. Both have the same places. */
+/* A console that defines MEMORY has --follow and --always. It must have the two functions declared here: they copy from and to the memory as the game's main
+ * processor sees it, without disturbing the game, and say false when there is no such memory. */
 #ifdef POINTER2
 #define STICK_REST NO_TOUCH
 #else
@@ -294,6 +296,151 @@ static struct Press pressAt(struct Script* s, uint32_t frame) {
 	return s->now;
 }
 
+/* ---- Memory that is followed, and values that stay ---- */
+
+#ifdef MEMORY
+#define MEMORY_USAGE \
+	"  --follow NAME=AT:SIZE  write to memory.tsv how this memory changes, frame by frame. All in hexadecimal. AT can be POINTER+OFFSET\n" \
+	"  --always AT:MASK=VALUE  before every frame, set these bits of a byte\n"
+
+static bool readMemory(uint32_t at, void* to, uint32_t size);
+static bool writeMemory(uint32_t at, const void* from, uint32_t size);
+
+struct Place { uint32_t at, offset; bool pointer; };
+static struct Always { struct Place place; uint8_t mask, value; } always[32];
+static struct Follow { char name[64]; struct Place place; uint32_t size; uint8_t *was, *now; bool there; } follow[64];
+static size_t alwaysCount, followCount;
+static FILE* followFile;
+
+/* AT or POINTER+OFFSET, up to the colon. */
+static bool readPlace(const wchar_t* text, struct Place* p, const wchar_t** rest) {
+	wchar_t* end;
+	p->at = wcstoul(text, &end, 16);
+	p->offset = 0;
+	p->pointer = end != text && *end == L'+';
+	if (p->pointer) {
+		text = end + 1;
+		p->offset = wcstoul(text, &end, 16);
+	}
+	*rest = end + 1;
+	return end != text && *end == L':';
+}
+
+static bool findPlace(const struct Place* p, uint32_t* at) {
+	uint8_t b[4];
+	*at = p->at;
+	if (!p->pointer) {
+		return true;
+	}
+	if (!readMemory(p->at, b, 4)) {
+		return false;
+	}
+	*at = b[0] | b[1] << 8 | b[2] << 16 | (uint32_t) b[3] << 24;
+	if (!*at) {
+		return false; /* the game has not set it yet */
+	}
+	*at += p->offset;
+	return true;
+}
+
+static void readAlways(const wchar_t* text) {
+	struct Always a;
+	const wchar_t* rest;
+	wchar_t* end;
+	bool good = readPlace(text, &a.place, &rest);
+	unsigned long mask = good ? wcstoul(rest, &end, 16) : 0, value = 0;
+	good = good && *end == L'=';
+	if (good) {
+		rest = end + 1;
+		value = wcstoul(rest, &end, 16);
+		good = end != rest && !*end;
+	}
+	if (!good || !mask || mask > 0xFF || (value & ~mask) || alwaysCount == sizeof(always) / sizeof(always[0])) {
+		fail("--always needs AT:MASK=VALUE or POINTER+OFFSET:MASK=VALUE, up to 32 times", text);
+	}
+	a.mask = (uint8_t) mask;
+	a.value = (uint8_t) value;
+	always[alwaysCount++] = a;
+}
+
+static void readFollow(const wchar_t* text) {
+	const wchar_t *equal = wcschr(text, L'='), *rest;
+	wchar_t* end;
+	struct Follow f;
+	memset(&f, 0, sizeof(f));
+	bool good = equal && equal > text && equal - text < 64 && followCount < sizeof(follow) / sizeof(follow[0]);
+	for (int i = 0; good && i < equal - text; ++i) {
+		good = text[i] > 32 && text[i] < 127;
+		f.name[i] = (char) text[i];
+	}
+	good = good && readPlace(equal + 1, &f.place, &rest);
+	f.size = good ? wcstoul(rest, &end, 16) : 0;
+	if (!good || *end || !f.size || f.size > 0x1000000) {
+		fail("--follow needs NAME=AT:SIZE or NAME=POINTER+OFFSET:SIZE, up to 64 times", text);
+	}
+	f.was = (uint8_t*) memory(NULL, f.size);
+	f.now = (uint8_t*) memory(NULL, f.size);
+	follow[followCount++] = f;
+}
+
+/* Call it before every frame. */
+static void setAlways(void) {
+	for (size_t i = 0; i < alwaysCount; ++i) {
+		uint32_t at;
+		uint8_t v;
+		if (findPlace(&always[i].place, &at) && readMemory(at, &v, 1)) {
+			v = (uint8_t) ((v & ~always[i].mask) | always[i].value);
+			writeMemory(at, &v, 1);
+		}
+	}
+}
+
+/* Call it after every frame. Only what has changed is written: frame, name, offset, bytes. An offset of "-" means that the memory is not there. */
+static void followMemory(uint32_t frame) {
+	if (followCount && !followFile) {
+		followFile = create(L"memory.tsv");
+		fputs("frame\tname\toffset\tbytes\n", followFile);
+	}
+	for (size_t i = 0; i < followCount; ++i) {
+		struct Follow* f = &follow[i];
+		uint32_t at;
+		bool there = findPlace(&f->place, &at) && readMemory(at, f->now, f->size);
+		if (!there && f->there) {
+			fprintf(followFile, "%u\t%s\t-\t\n", frame, f->name);
+		}
+		for (uint32_t a = 0; there && a < f->size;) {
+			uint32_t b = a;
+			if (!f->there) {
+				b = f->size; /* all of it */
+			} else {
+				while (b < f->size && f->now[b] != f->was[b]) {
+					++b;
+				}
+			}
+			if (b > a) {
+				fprintf(followFile, "%u\t%s\t%x\t", frame, f->name, a);
+				for (uint32_t k = a; k < b; ++k) {
+					fprintf(followFile, "%02x", f->now[k]);
+				}
+				fputc('\n', followFile);
+			}
+			a = b + 1;
+		}
+		f->there = there;
+		if (there) {
+			memcpy(f->was, f->now, f->size);
+		}
+	}
+}
+
+static void finishFollow(void) {
+	if (followFile) {
+		finish(followFile);
+		followFile = NULL;
+	}
+}
+#endif
+
 /* ---- The options that all have ---- */
 
 struct Options {
@@ -347,6 +494,10 @@ static struct Options readOptions(int argc, wchar_t** argv, const char* usage) {
 			else if (!wcscmp(a, L"--frames")) { o.frames = (uint32_t) number(value, "--frames is wrong", 1, 100000000); }
 			else if (!wcscmp(a, L"--every")) { o.every = (uint32_t) number(value, "--every is wrong", 1, 100000000); }
 			else if (!wcscmp(a, L"--clock")) { o.clock = number(value, "--clock is wrong", 946684800, 4102444799); } /* 2000 to 2099 */
+#ifdef MEMORY
+			else if (!wcscmp(a, L"--follow")) { readFollow(value); }
+			else if (!wcscmp(a, L"--always")) { readAlways(value); }
+#endif
 			else { fail("unknown option", a); }
 		}
 	}

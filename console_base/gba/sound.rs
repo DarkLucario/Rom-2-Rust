@@ -20,10 +20,26 @@ struct Channel { on: bool, wait: u32, place: usize, length: u32, loud: i32, step
 const OFF: Channel = Channel { on: false, wait: 0, place: 0, length: 0, loud: 0, step: 0, freq: 0, noise: 0x7FFF, sweep: 0 };
 const DUTY: [[i32; 8]; 4] = [[0, 0, 0, 0, 0, 0, 0, 1], [1, 0, 0, 0, 0, 0, 0, 1], [1, 0, 0, 0, 0, 1, 1, 1], [0, 1, 1, 1, 1, 1, 1, 0]];
 
-struct Sound { channels: [Channel; 4], tick: u32, beat: u32, blocks: VecDeque<(i8, i8)>, now: (i8, i8), wait: u32, each: u32, middle: [f32; 2] }
+struct Sound { owed: usize, channels: [Channel; 4], tick: u32, beat: u32, blocks: VecDeque<(i8, i8)>, now: (i8, i8), wait: u32, each: u32, middle: [f32; 2] }
+/// While the player has the game run faster: frames without sound. The music player does not go on in them, so music and sounds keep their pace.
+pub static mut SKIP: bool = false;
+/// The game's music player, once it has run: it makes the music for one picture. With it the sound can be made apart from the pictures, see `apart`.
+pub static mut PLAYER: Option<unsafe fn()> = None;
+/// The app sets this before each frame while the sound is made apart: so many pictures' worth of music was made since the last one.
+pub static mut PASSED: u32 = 0;
+/// `PASSED` since the last look at it by the app.
+pub static mut MADE: u32 = 0;
+/// For the game's own counters of how long a piece of music takes: how far to count in this frame. With the sound in step with the pictures 1, and 0 in a frame that nobody hears.
+pub fn passed() -> u16 { unsafe { if SKIP { PASSED.min(999) as u16 } else { 1 } } }
+/// Voices that are too loud together stop at the loudest value. Off: they come out at the other end as on the GBA, which crackles.
+pub static mut LIMIT: bool = false;
+/// So many samples were too loud.
+pub static mut LOUD: u64 = 0;
+/// For looking for faults: how often samples were missing, and how often there were too many.
+pub static mut FAULTS: [u32; 2] = [0; 2];
 /// For comparing with an emulator: only these channels are heard. 1 and 2 tones, 4 wave, 8 noise, 16 samples.
 pub static mut HEAR: u8 = 31;
-static mut SOUND: Sound = Sound { channels: [OFF; 4], tick: 0, beat: 0, blocks: VecDeque::new(), now: (0, 0), wait: 0, each: 1254, middle: [0.0; 2] };
+static mut SOUND: Sound = Sound { owed: 0, channels: [OFF; 4], tick: 0, beat: 0, blocks: VecDeque::new(), now: (0, 0), wait: 0, each: 1254, middle: [0.0; 2] };
 
 #[inline(always)] unsafe fn reg(at: usize) -> *mut u8 { (io(0) as *mut u8).add(at) }
 /// Where each channel has its length, its loudness, and the lower and upper half of its pitch.
@@ -32,13 +48,65 @@ const AT: [[usize; 4]; 4] = [[0x62, 0x63, 0x64, 0x65], [0x68, 0x69, 0x6C, 0x6D],
 /// When the game starts again.
 pub(super) unsafe fn quiet() { SOUND.channels = [OFF; 4]; SOUND.blocks.clear(); SOUND.now = (0, 0); }
 
+/// For a saved state: what the channels are doing. What is still to be heard is not kept.
+type Kept = ([Channel; 4], u32, u32, (i8, i8), u32, u32, [f32; 2]);
+pub unsafe fn keep() -> Vec<u8> {
+    let s = &*core::ptr::addr_of!(SOUND);
+    // All zeros first, so that the room between the parts is always the same.
+    let mut k = core::mem::MaybeUninit::<Kept>::zeroed();
+    let p = k.as_mut_ptr();
+    ((*p).0, (*p).1, (*p).2, (*p).3, (*p).4, (*p).5, (*p).6) = (s.channels, s.tick, s.beat, s.now, s.wait, s.each, s.middle);
+    std::slice::from_raw_parts(p.cast::<u8>(), size_of::<Kept>()).to_vec()
+}
+/// Only with what `keep` gave in the same build.
+pub unsafe fn back(kept: &[u8]) {
+    if kept.len() != size_of::<Kept>() { return; }
+    let k = (kept.as_ptr() as *const Kept).read_unaligned();
+    let s = &mut *core::ptr::addr_of_mut!(SOUND);
+    (s.channels, s.tick, s.beat, s.now, s.wait, s.each, s.middle) = k;
+    s.blocks.clear();
+}
+
 /// A block of samples for the time until the next picture, from the game's own mixer. On the GBA they lie in memory and the hardware fetches them.
 pub unsafe fn play(right: &[i8], left: &[i8]) {
     if MEMORY[0] == 0 || right.is_empty() { return; }
     let s = &mut *core::ptr::addr_of_mut!(SOUND);
-    if s.blocks.len() > right.len() * 3 { s.blocks.clear(); }  // nobody listens
+    if s.blocks.len() > right.len() * 3 { s.blocks.clear(); FAULTS[1] += 1; }  // nobody listens
     s.each = (PICTURE / right.len()).max(1) as u32;
     s.blocks.extend(right.iter().copied().zip(left.iter().copied()));
+}
+
+/// The next picture's worth of sound, without the game's frame: the music goes on by the clock of whoever calls this, however fast or slowly the pictures come.
+/// Only while the game's thread waits, and with `SKIP` on in its frames.
+pub(super) unsafe fn apart(out: &mut Vec<i16>) {
+    if let Some(play) = PLAYER { let was = SKIP; SKIP = false; play(); SKIP = was; }
+    MADE += 1;
+    let s = &mut *core::ptr::addr_of_mut!(SOUND);
+    s.owed += PICTURE;
+    let count = s.owed / EACH as usize;
+    s.owed %= EACH as usize;
+    samples(count, out);
+}
+
+/// Adds up the voices with room to spare. The game's block holds 8 bits.
+pub struct Sum { right: [i16; 0x630], left: [i16; 0x630] }
+impl Sum {
+    /// Takes over what the block holds, the echo, and leaves it empty for the first voice.
+    pub fn new(right: &mut [i8], left: &mut [i8]) -> Self {
+        let mut s = Self { right: [0; 0x630], left: [0; 0x630] };
+        s.add(right, left);
+        s
+    }
+    pub fn add(&mut self, right: &mut [i8], left: &mut [i8]) {
+        for (all, one) in [(&mut self.right, right), (&mut self.left, left)] { for (a, b) in all.iter_mut().zip(one) { *a += *b as i16; *b = 0; } }
+    }
+    pub fn finish(&self, right: &mut [i8], left: &mut [i8]) {
+        for (all, one) in [(&self.right, right), (&self.left, left)] { for (a, b) in all.iter().zip(one) {
+            let most = (*a).clamp(-128, 127);
+            // SAFETY: only the thread that makes the sound comes here.
+            unsafe { if most != *a { LOUD += 1; } *b = if LIMIT { most } else { *a } as i8; }
+        } }
+    }
 }
 
 impl Sound {
@@ -109,7 +177,7 @@ impl Sound {
         sides[1] = sides[1] * 8 * (1 + (small & 7) as i32) >> 4 - (how & 3);
         let (mut rest, mut a, mut b) = (EACH, 0, 0);
         while rest > 0 {
-            if self.wait == 0 { self.wait = self.each; if let Some(new) = self.blocks.pop_front() { self.now = new; } }
+            if self.wait == 0 { self.wait = self.each; if let Some(new) = self.blocks.pop_front() { self.now = new; } else { FAULTS[0] += 1; } }
             let n = rest.min(self.wait);
             (a, b) = (a + self.now.0 as i32 * n as i32, b + self.now.1 as i32 * n as i32);
             (rest, self.wait) = (rest - n, self.wait - n);

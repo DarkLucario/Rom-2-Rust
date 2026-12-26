@@ -11,6 +11,7 @@ It plays `.cci`, `.3ds`, `.cxi` and `.app` games, which must be decrypted, and h
 
 - `--save` takes a folder like the SD card, for example an earlier `end.sav`. It is copied, never changed.
 - `--ram` writes 262 MB at each checkpoint, so use it with `--at` and not with a small `--every`.
+- `--follow` and `--always` take the addresses that the game itself uses, such as 00100000 for the start of its program.
 - There is no `--bios`. Azahar has its own replacement for the console's system.
 
 Exit code: 0 done, 1 wrong arguments or files, 3 the game crashed. When the game ends itself, the run ends there with exit code 0.

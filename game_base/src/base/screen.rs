@@ -36,6 +36,15 @@ impl Screen {
         super::font::draw(text, |px, py| self.set(x + px, y + py, color));
     }
     /// Copy a whole frame in the original console's own colour format. `width` is how wide that frame is.
+    /// White on black in the upper right corner. `size` 2 for a picture that is twice as fine.
+    pub fn tag(&mut self, text: &str, size: usize) { let left = self.width.saturating_sub((super::font::width(text) as usize + 6) * size); self.label(text, size, left, 2 * size) }
+    /// The same at any place.
+    pub fn label(&mut self, text: &str, size: usize, left: usize, top: usize) {
+        let (w, h) = (super::font::width(text) as usize + 4, 11);
+        let mut small = Screen::new(w, h);
+        small.text(2, 2, text, rgb(255, 255, 255));
+        for y in 0..h * size { for x in 0..w * size { self.set((left + x) as i32, (top + y) as i32, small.pixels[y / size * w + x / size]); } }
+    }
     pub fn copy_555(&mut self, frame: &[u16], width: usize) { self.set_width(width); for (to, from) in self.pixels.iter_mut().zip(frame) { *to = from_555(*from) } }
     /// As `copy_555`, for a picture that is `height` lines high: one that is finer than the game's own.
     pub fn copy_fine_555(&mut self, frame: &[u16], width: usize, height: usize) {

@@ -101,7 +101,7 @@ impl Gba {
             return self.rom.get(at..at + size as usize).map_or(0, |b| b.iter().rev().fold(0, |v, b| v << 8 | *b as u32));
         }
         let Some(p) = place(a) else {
-            if self.test.is_some() {
+            if self.test.as_ref().is_some_and(|t| !t.loose) {
                 self.wrong(format!("The port reads at 0x{a:08x}. There is no memory."));
             }
             return 0;
@@ -464,6 +464,7 @@ struct Replay {
     look: RefCell<Look>,
     done: Vec<String>,           // for the message
     r3: u32,
+    loose: bool,                 // the original read where nothing is
     wrong: RefCell<String>,
 }
 
@@ -577,6 +578,15 @@ impl Gba {
         let t = self.test.as_mut().unwrap();
         let (n, counts) = (t.next(), t.next());
         let want: Vec<u32> = (0..n).map(|_| t.next()).collect();
+        // Values in r4 to r11, for functions that were written by hand, stand behind the arguments.
+        let mut want = want;
+        let more: Vec<usize> = (4..12).filter(|r| counts >> (16 + r) & 1 != 0).collect();
+        let usual = want.len() - more.len();
+        for (i, (w, r)) in want.split_off(usual).into_iter().zip(more).enumerate() {
+            if counts >> (usual + i) & 1 != 0 && !self.equal(w, self.kept[r]) {
+                self.wrong(format!("The port calls {} with 0x{:x} in register r{r}, the original with 0x{w:x}.", Gba::name(a), self.kept[r]));
+            }
+        }
         let known = (self.ported)(a).is_some() || a < 256;
         if known && arguments.len() < want.len() {
             self.wrong(format!("The port calls {} with {} arguments. It takes {}.", Gba::name(a), arguments.len(), want.len()));
@@ -660,14 +670,14 @@ impl Check {
         while word(at) != function {
             at += 8 + word(at + 4) as usize;
         }
-        let (mut from, cases) = (16, word(at + 12));
+        let (mut from, cases, loose) = (16, word(at + 12), &self.records[at + 8..at + 12] == b"ROM2");
         let data = std::sync::Arc::new(self.records[at..at + 8 + word(at + 4) as usize].to_vec());
         assert!(cases > 0, "there are no records of {name}");
         let mut m = Gba::new(self.rom, self.base, self.ported);
         let clean: Vec<u8> = if self.base == 0x0200_0000 { m.memory[..EWRAM].to_vec() } else { Vec::new() };
         let mut known = vec![false; ALL];
         for case in 0..cases {
-            let mut t = Replay { data: data.clone(), at: from, number: 0, lowest: 0, known, touched: Vec::new(), before: Default::default(), stack: Vec::new(), look: Default::default(), done: Vec::new(), r3: 0, wrong: Default::default() };
+            let mut t = Replay { data: data.clone(), at: from, number: 0, lowest: 0, known, touched: Vec::new(), before: Default::default(), stack: Vec::new(), look: Default::default(), done: Vec::new(), r3: 0, loose, wrong: Default::default() };
             from += 4 + t.next() as usize;
             t.number = t.next();
             t.lowest = t.next();

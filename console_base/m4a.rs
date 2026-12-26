@@ -28,14 +28,42 @@ pub static SONGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsiz
 pub fn no_song(n: u16) -> bool { n as usize >= SONGS.load(std::sync::atomic::Ordering::Relaxed) }
 
 pub unsafe extern "C-unwind" fn m4aSoundVSync() {
+    if gba::sound::SKIP { return; }
     if (*sound::<u32>(SoundInfo::ident)).wrapping_sub(ID) > 1 { return; }
     let left = sound::<u8>(SoundInfo::pcmDmaCounter);
     *left = (*left).wrapping_sub(1);
     if *left as i8 <= 0 { *left = *sound::<u8>(SoundInfo::pcmDmaPeriod); }
 }
 
+/// In a frame that nobody hears (speed-up), only what is new begins. Games ask right away whether a cry still sounds: one without a channel counts as over.
+unsafe fn begin() {
+    let mut info: Info = *sound(SoundInfo::musicPlayerHead);
+    while !info.is_null() {
+        if (*info).ident == ID && (*info).status >> 31 == 0 && (0..(*info).trackCount as usize).any(|i| (*(*info).tracks.add(i)).flags & 0xC0 == 0xC0) {
+            (*info).ident = ID + 1;
+            play(info);
+            (*info).ident = ID;
+        }
+        info = (*info).musicPlayerNext;
+    }
+}
+
+/// All of a picture's music without the game, for a thread of its own: see `gba::sound::apart`.
+unsafe fn alone() {
+    if (*gSoundInfoPtr.get()).is_null() { return; }
+    m4aSoundVSync();
+    SoundMain();
+}
+
 pub unsafe extern "C-unwind" fn SoundMain() {
+    gba::sound::PLAYER = Some(alone);
     if *sound::<u32>(SoundInfo::ident) != ID { return; }
+    if gba::sound::SKIP {
+        *sound::<u32>(SoundInfo::ident) = ID + 1;
+        begin();
+        *sound::<u32>(SoundInfo::ident) = ID;
+        return;
+    }
     *sound::<u32>(SoundInfo::ident) = ID + 1;
     let head = *sound::<usize>(SoundInfo::MPlayMainHead);
     if head != 0 { core::mem::transmute::<usize, unsafe extern "C-unwind" fn(Info)>(head)(*sound(SoundInfo::musicPlayerHead)); }
@@ -55,6 +83,7 @@ unsafe fn mix() {
     let (right, other) = core::slice::from_raw_parts_mut(sound::<i8>(SoundInfo::pcmBuffer), RING * 2).split_at_mut(RING);
     gba::sound::reverb(*sound::<u8>(SoundInfo::reverb), right, other, now, next, count);
     let (right, other) = (&mut right[now..now + count], &mut other[now..now + count]);
+    let mut all = gba::sound::Sum::new(right, other);
     for i in 0..*sound::<u8>(SoundInfo::maxChans) as usize {
         let c = &mut *sound::<SoundChannel>(SoundInfo::chans).add(i);
         if c.statusFlags & ON == 0 { continue; }
@@ -67,9 +96,11 @@ unsafe fn mix() {
             loud: c.envelopeVolume, echo: c.pseudoEchoVolume, echo_time: c.pseudoEchoLength, count: c.count as i32, place: c.currentPointer as usize as i32, fine: c.fw, speed: c.frequency,
         };
         (c.envelopeVolumeRight, c.envelopeVolumeLeft) = v.mix(wave, *sound::<u8>(SoundInfo::masterVolume), *sound::<i32>(SoundInfo::divFreq) as u32, right, other);
+        all.add(right, other);
         (c.statusFlags, c.envelopeVolume, c.pseudoEchoLength, c.count, c.fw) = (v.flags, v.loud, v.echo_time, v.count as u32, v.fine);
         c.currentPointer = v.place as u32 as usize as *mut i8;
     }
+    all.finish(right, other);
     gba::sound::play(right, other);
 }
 
@@ -140,7 +171,10 @@ unsafe fn tick(info: Info, t: Track) {
             (*info).cmd = what - 0xB1;
             core::mem::transmute::<usize, Command>(*(*sound::<*mut usize>(SoundInfo::MPlayJumpTable)).add(what as usize - 0xB1))(info, t);
             if (*t).flags == 0 { return; }
-        } else { (*t).wait = clocks(what.wrapping_sub(0x80) as usize); }
+        } else if what < 0x80 {
+            // No command and none before it: the song was cleared while it played. A GBA reads its wait from what lies before the table, so it waits too.
+            (*t).wait = 96;
+        } else { (*t).wait = clocks(what as usize - 0x80); }
     }
     (*t).wait -= 1;
     if (*t).lfoSpeed == 0 || (*t).r#mod == 0 { return; }

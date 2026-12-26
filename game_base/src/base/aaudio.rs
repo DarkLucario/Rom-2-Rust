@@ -36,7 +36,7 @@ extern "C" fn error(_: *mut c_void, user: *mut c_void, _: i32) {
     if let Some(q) = unsafe { &*(user as *const Shared) }.queue.get() { q.lost.store(true, Relaxed) }
 }
 
-pub struct Output { stream: *mut c_void, shared: *mut Shared, pub rate: u32 }
+pub struct Output { stream: *mut c_void, shared: *mut Shared, pub rate: u32, /** So many samples it takes at once. */ pub burst: u32 }
 impl Output {
     /// Opens the output. Nothing is heard until [`Output::start`].
     pub fn open() -> Result<Self, i32> {
@@ -48,7 +48,8 @@ impl Output {
             if result == 0 {
                 AAudioStreamBuilder_setFormat(b, 1); // 16-bit
                 AAudioStreamBuilder_setChannelCount(b, 2);
-                AAudioStreamBuilder_setPerformanceMode(b, 12); // low latency
+                // The low-latency mode wakes the processor several hundred times a second. The normal one takes large pieces: less power, and nothing is ever late.
+                AAudioStreamBuilder_setPerformanceMode(b, 10);
                 AAudioStreamBuilder_setUsage(b, 14); // game
                 AAudioStreamBuilder_setDataCallback(b, data, shared.cast());
                 AAudioStreamBuilder_setErrorCallback(b, error, shared.cast());
@@ -56,8 +57,9 @@ impl Output {
                 AAudioStreamBuilder_delete(b);
             }
             if result != 0 { drop(Box::from_raw(shared)); return Err(result) }
-            AAudioStream_setBufferSizeInFrames(stream, AAudioStream_getFramesPerBurst(stream) * 2);
-            Ok(Self { stream, shared, rate: AAudioStream_getSampleRate(stream) as u32 })
+            let burst = AAudioStream_getFramesPerBurst(stream);
+            AAudioStream_setBufferSizeInFrames(stream, burst * 2);
+            Ok(Self { stream, shared, rate: AAudioStream_getSampleRate(stream) as u32, burst: burst.max(1) as u32 })
         }
     }
     pub fn start(&self, queue: Arc<Queue>) -> bool {

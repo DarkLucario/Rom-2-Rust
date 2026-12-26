@@ -27,16 +27,26 @@ pub unsafe fn bind(io: *mut u8, colours: *mut u8, video: *mut u8, sprites: *mut 
 pub unsafe fn prepare() {{{tables}}}
 /// Where the original starts after its assembly.
 pub unsafe fn main() {{ {main} }}
-/// The function for an interrupt: 1 the picture is done, 2 a line is done, 4 the line the game asked for. 0: none.
+/// The function for an interrupt: 1 the picture is done, 2 a line is done, 4 the line the game asked for, 0x40 the timer of the link cable, 0x80 a word from it. 0: none.
 pub unsafe fn interrupt(bit: u16) -> usize {{
 {interrupt}}}
 /// After the interrupt that follows every picture. For widescreen: set `gba::picture::BESIDE` (a map) or `AROUND` (any other screen) here.
 pub unsafe fn after_picture() {{}}
 '''
 TABLE = '''    // The order of this table is the game's own. Look it up where the original fills it, or in its assembly (crt0.s).
-    let which = match bit { 4 => 0, 2 => 3, 1 => 4, _ => return 0 };
+    let which = match bit { 0x80 => 1, 0x40 => 2, 4 => 0, 2 => 3, 1 => 4, _ => return 0 };
     *(gIntrTable.get() as *const usize).add(which)
 '''
+STATES = '''
+// ---- For saved states (gba/states.rs)
+/// What changes besides the variables in `c_globals`: a `static mut` in a port, for example. Where it is, and its size.
+pub unsafe fn more() -> Vec<(*mut u8, usize)> { vec![] }
+/// A state has been put back. The program has moved by this many bytes since then, 0 in the same run: pointers are right again, but not what holds only a part of one.
+pub unsafe fn again(_moved: usize) {}
+'''
+# The main loop waits for the next picture here. Nothing of the game lies on its stack then, so a state can be taken.
+RESTS = re.compile(r"^(pub unsafe extern \"C-unwind\" fn (?:AgbMain|agbmain|main)\w*\(.*?^\})", re.M | re.S)
+REST = re.compile(r"^( +)((?:\w+::)*(?:\w+__)?(?:WaitForVBlank|VBlankIntrWait|WaitVBlank)\w*\(\);)\n(\1?(?: {4})*\}|(?=    \}))", re.M)
 NO_TABLE = "    0 // TODO: how the original finds the function for an interrupt is in its assembly (crt0.s)\n"
 
 
@@ -113,6 +123,13 @@ def music(src: Path, calls: str) -> tuple[str, str | None]:
     return lead(calls, missing & set(OWN.findall(text)), src, "music")[0], "Written: src/music.rs, Nintendo's music player with its mixer. Set music::SONGS where the game's table of songs is made. Listen to a song and compare it with the original: gba-headless --hear"
 
 
+def rest(text: str) -> str:
+    """Before and after the main loop waits for the next picture, it says so: gba/states.rs."""
+    if "states::resting(" in text:
+        return text
+    return RESTS.sub(lambda f: REST.sub(r"\1crate::gba::states::resting(true);\n\1\2\n\1crate::gba::states::resting(false);\n\3", f[0]) if "loop {" in f[0] or "while true" in f[0] else f[0], text)
+
+
 def install(project: Path) -> str:
     project = common.rust_project(project)
     src = project / "src"
@@ -121,11 +138,11 @@ def install(project: Path) -> str:
         raise ValueError("This needs a project whose C the pipeline has ported (src/c_calls.rs is missing). Do its cards first: rom2rust run")
     if not (src / "c_data.rs").is_file():
         raise ValueError(f'The tables, texts and pictures of the game are not in the project yet. First: rom2rust work WORK_FOLDER data "{project}"')
-    if "pub unsafe fn again" not in (src / "c_data.rs").read_text("utf-8"):
+    if "c_globals::room(" not in (src / "c_data.rs").read_text("utf-8"):
         raise ValueError(f'The tables in the project are from an older pipeline. First: rom2rust work WORK_FOLDER data "{project}"')
     said, todo = [], []
-    variables, head = (src / "c_globals.rs").read_text("utf-8"), re.compile(r"^(?:static MADE|pub struct Global<).*?^\}\n", re.M | re.S)
-    if "const ROOM: usize" not in variables:  # from an older pipeline
+    variables, head = (src / "c_globals.rs").read_text("utf-8"), re.compile(r"^(?:/// Every variable that exists[^\n]*\n)?(?:static MADE|pub struct Global<).*?^impl<T> Global<T> \{.*?^\}\n", re.M | re.S)
+    if "pub fn room(" not in variables:  # from an older pipeline
         (src / "c_globals.rs").write_text(head.sub(lambda _: head.search(compare.HEADS["c_globals.rs"])[0], variables, count=1), "utf-8", newline="\n")
     (src / "gba").mkdir(exist_ok=True)
     ours = set()
@@ -146,8 +163,13 @@ def install(project: Path) -> str:
         links.write_text(LINKS.format(binds=binds, tables=" crate::c_data::connect(); ", main=start or 'todo!("call the first function of the game")',
                                       interrupt=TABLE if "gIntrTable" in there else NO_TABLE), "utf-8", newline="\n")
         said.append("Written: src/gba_links.rs. Check it once: it holds what belongs to this game.")
+    text = links.read_text("utf-8")
+    _write(links, text, text if "pub unsafe fn more" in text else text + STATES)
     text = calls.read_text("utf-8")
     new, led = lead(text, ours, src)
+    if "pub fn places()" not in new:  # from an older pipeline, or a game that never cuts a pointer
+        item = "// ITEM to_32\n" + compare.LOW + "\n// END"
+        new = re.sub(r"// ITEM to_32\n.*?\n// END", lambda _: item, new, count=1, flags=re.S) if "// ITEM to_32\n" in new else new + "\n" + item + "\n"
     # A number that no pointer got from to_32 can be the address of a script or a table from assembly.
     new = new.replace("{ 0 => v as *mut T, place =>", "{ 0 => { let told = crate::c_data::real(low as u32); if told.is_null() { v as *mut T } else { told.cast() } } place =>")
     new, told = music(src, new)
@@ -158,7 +180,7 @@ def install(project: Path) -> str:
     changed, player = 0, (src / "music.rs").is_file() and "pub fn no_song(" in (src / "music.rs").read_text("utf-8")
     for f in src.glob("port_*.rs"):
         text = f.read_text("utf-8")
-        changed += _write(f, text, songs(hook(text)) if player else hook(text))
+        changed += _write(f, text, rest(songs(hook(text)) if player else hook(text)))
     said.append(f"{changed} ports changed: copies are done when they start, and time passes in loops that wait.")
     lib = src / "lib.rs"
     text = lib.read_text("utf-8")

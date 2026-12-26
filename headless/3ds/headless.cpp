@@ -30,6 +30,7 @@
 
 #define SOUND_RATE 32728
 #define STICK_EDGE 154
+#define MEMORY
 #include "../common/common.h"
 #include "stubs/pinned.h"
 
@@ -48,6 +49,7 @@ static const char USAGE[] =
 	"  --save FOLDER     start with what is in this folder on the SD card, saves included (the folder itself is never changed)\n"
 	"  --clock SECONDS   the console's clock at the start, in seconds since 1970 (default 946684800: 1 January 2000)\n"
 	"  --no-sound        do not write sound.wav\n"
+	MEMORY_USAGE
 	"Exit code: 0 done, 1 wrong arguments or files, 3 the game crashed\n";
 
 /* The console's own button bits. Those without a name are not buttons. */
@@ -156,6 +158,38 @@ static void writeSound() {
 	sound.clear();
 }
 
+/* ---- Memory ---- */
+
+/* The game, when it has all of this memory. */
+static std::shared_ptr<Kernel::Process> gameWith(uint32_t at, uint32_t size) {
+	auto list = threeDs().Kernel().GetProcessList();
+	if (list.empty() || at + (uint64_t) size > 0x100000000) {
+		return nullptr;
+	}
+	for (uint64_t page = at & ~(uint64_t) Memory::CITRA_PAGE_MASK; page < at + (uint64_t) size; page += Memory::CITRA_PAGE_SIZE) {
+		if (!threeDs().Memory().IsValidVirtualAddress(*list[0], (VAddr) page)) {
+			return nullptr;
+		}
+	}
+	return list[0];
+}
+
+static bool readMemory(uint32_t at, void* to, uint32_t size) {
+	auto game = gameWith(at, size);
+	if (game) {
+		threeDs().Memory().ReadBlock(*game, at, to, size);
+	}
+	return game != nullptr;
+}
+
+static bool writeMemory(uint32_t at, const void* from, uint32_t size) {
+	auto game = gameWith(at, size);
+	if (game) {
+		threeDs().Memory().WriteBlock(*game, at, from, size);
+	}
+	return game != nullptr;
+}
+
 /* ---- Checkpoints ---- */
 
 /* The top screen, and under it the bottom screen in the middle. The console draws its screens on their side: each line of memory is a column. */
@@ -244,9 +278,11 @@ struct Window : Frontend::EmuWindow {
 			return;
 		}
 		endFrame();
+		followMemory(frame);
 		if (isCheckpoint(&options, frame)) {
 			checkpoint();
 		}
+		setAlways();
 		if (++frame <= options.frames) {
 			hold(pressAt(&script, frame));
 		}
@@ -338,6 +374,7 @@ static void finishFiles() {
 		finish(trace);
 		trace = NULL;
 	}
+	finishFollow();
 	std::lock_guard guard(logLock);
 	if (logFile) {
 		finish(logFile);

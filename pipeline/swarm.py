@@ -1,7 +1,9 @@
 """rom2rust swarm: look for crashes in the whole program. Many copies of the game play at once, each with its own random buttons.
 
 Cards are tested one by one, so they say nothing about a value that one card writes and another reads. This does.
-The project's `examples/swarm.rs` plays one game: SEED FRAMES. An `examples/play.rs` with `roam SEED FRAMES` works too. What it must print:
+The project's `examples/swarm.rs` plays one game: SEED FRAMES. An `examples/play.rs` with `roam SEED FRAMES` works too.
+Games with an even seed get FAST=10 in the environment: play as the app does at ten times the speed, with sound in one frame of ten
+(on a GBA `gba::sound::SKIP`). Emerald froze only then. A game that does not know FAST plays as always. What it must print:
   crash TEXT, the game hangs TEXT, or a panic     what went wrong
   at ADDRESS ADDRESS ...                          offsets in the program, the place of the crash first
   FRAME to PLACE, FRAME battle with ...           what it did, to know what came last
@@ -9,6 +11,7 @@ The project's `examples/swarm.rs` plays one game: SEED FRAMES. An `examples/play
   null at ADDRESS                                 where a null pointer was used without harm
 """
 import collections
+import os
 import re
 import subprocess
 import tempfile
@@ -49,11 +52,15 @@ def names(exe: Path, places: list[str]) -> list[str]:
     return found
 
 
+def fast(seed: int) -> dict[str, str]:
+    return {} if seed % 2 else {"FAST": "10"}
+
+
 def play(exe: Path, first: list[str], seed: int, frames: int) -> str:
     # Into a file: what a game had already said is kept, also when it takes too long.
     with tempfile.TemporaryFile() as f:
         try:
-            leash.run([str(exe), *first, str(seed), str(frames)], stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT, timeout=45, creationflags=LOW)
+            leash.run([str(exe), *first, str(seed), str(frames)], stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT, timeout=45, creationflags=LOW, env={**os.environ, **fast(seed)})
             late = ""
         except subprocess.TimeoutExpired:
             late = "\nout of time"
@@ -84,7 +91,7 @@ def look(project: Path, copies: int = 24, frames: int = 30000, seed: int = 1, at
     for key, all_ in sorted(kinds.items(), key=lambda k: -len(k[1])):
         s, what, last, where = all_[0]
         out += [f"{len(all_)} x {key}", f"   {what}" + (f", after: {last[0]}" if last else ""), "   " + " < ".join(where),
-                f"   again: {exe} {' '.join([*first, str(s), str(frames)])}   (seeds {', '.join(str(a[0]) for a in all_[:8])})", ""]
+                f"   again: {''.join(f'{k}={v} ' for k, v in fast(s).items())}{exe} {' '.join([*first, str(s), str(frames)])}   (seeds {', '.join(str(a[0]) for a in all_[:8])})", ""]
     if nulls:
         out += ["Null pointers used without harm: " + ", ".join(names(exe, sorted(nulls))[:20]), ""]
     out.append(f"{copies} games of {frames} frames: " + ", ".join(f"{n} {k}" for k, n in ends.most_common()))

@@ -25,7 +25,7 @@ N int Local(s16 *p, int n) { u8 list[8]; Fill(list, n, 8); return p[1] < 0 ? lis
 N void Screen(u32 v) { *(volatile u16 *)0x04000000 = v | 0x40; if (LEVEL[3] == 0x1234) *(volatile u16 *)0x04000002 = v; }
 N u32 Through(u32 (*f)(u32, u32), u32 a) { return a == 77 ? 5 : f(a, 3) + a; }
 N int Divide(int a, int b) { register int x asm("r0") = a; register int y asm("r1") = b; asm volatile("swi 6" : "+r"(x), "+r"(y) :: "r3"); return x + y; }
-N u16 *Never(void) { register u32 x asm("r4"); asm volatile("" : "=r"(x)); return (u16 *)(x + 1); }
+N u16 *Never(void) { u32 x = 1; while (x) asm volatile("" : "+r"(x)); return (u16 *)x; }
 /* Two bytes at a time from any address: the decompiler shows one 16-bit number. */
 N u32 Pair(u32 n) { u8 *p = (u8 *)0x03000040 + (n & 63); u32 v = p[0] | p[1] << 8; p[2] = v + 1; p[3] = (v + 1) >> 8; return v; }
 /* The order of its call and its write depends on a register that nobody gives it. That once made the recorder crash. */
@@ -127,7 +127,7 @@ class RomCalls(unittest.TestCase):
         (self.port / "src" / f"port_{self.cid.replace('-', '_')}.rs").write_text(stub, "utf-8", newline="\n")
 
     def test_all(self):
-        # A function that depends on a register nobody gives it cannot be compared. It is set apart, and the rest goes on.
+        # A function that waits for ever and does nothing cannot be compared. It is set apart, and the rest goes on.
         self.assertIn("cannot compare FUN_Never", self.said)
         self.assertEqual({int(a): n for a, n in self.data["hidden"].items()}, {self.at["Through"]: 2})
         logic = {c["id"]: c["defines"] for c in self.data["cards"]}
@@ -175,7 +175,8 @@ class RomCalls(unittest.TestCase):
         known = {at: self.one(at, min(x for x in self.at.values() if x > at) - 1)}
         with tempfile.TemporaryDirectory() as t:
             got = rom_calls.record(self.rom, 0x08000000, known, [at], Path(t))
-        self.assertGreater(got[at]["unstable"], 0)
+            self.assertEqual(Path(t, f"{at:08x}.rec").read_bytes()[:4], b"ROM2")  # every strict case showed that r4 decides, so only the weaker comparison is left
+        self.assertGreater(got[at]["cases"], 0)
 
     def test_a_crash_costs_one_function(self):
         known, ran = {a: self.one(a, a + 7) for a in range(0x08000100, 0x08000200, 16)}, []
@@ -200,6 +201,74 @@ class RomCalls(unittest.TestCase):
             got = rom_calls.record(rom, 0x08000000, known, [0x03000100], Path(t))[0x03000100]
         self.assertGreater(got["cases"], 0)
         self.assertEqual(got["reached"], got["all"])
+
+    def small(self, code: bytes, known: list[dict]) -> dict:
+        """What the recorder says about functions that lie at 0x08004000."""
+        rom = self.top / "small.gba"
+        rom.write_bytes(self.rom.read_bytes().ljust(0x4000, b"\0") + code)
+        with tempfile.TemporaryDirectory() as t:
+            got = rom_calls.record(rom, 0x08000000, {f["address"]: f for f in known}, [known[0]["address"]], Path(t))[known[0]["address"]]
+            return got | {"mark": Path(t, f"{known[0]['address']:08x}.rec").read_bytes()[:4]}
+
+    def test_the_function_before_does_not_count(self):
+        # Both call a loop. The first one lets it run for ages, so the recorder skips it there. For the second one it is quick.
+        code = struct.pack("<14I", 0xE2500001, 0x1AFFFFFD, 0xE12FFF1E, 0xE52DE004, 0xE3E00102, 0xEBFFFFF9, 0xE49DE004, 0xE12FFF1E, 0xE52DE004, 0xE2000003, 0xE2800001, 0xEBFFFFF3, 0xE49DE004, 0xE12FFF1E)
+        rom = self.top / "order.gba"
+        rom.write_bytes(self.rom.read_bytes().ljust(0x4000, b"\0") + code)
+        known = {f["address"]: f for f in (self.one(0x08004000, 0x0800400B, "A"), self.one(0x0800400C, 0x0800401F, "A", ()), self.one(0x08004020, 0x08004037, "A"))}
+        made = []
+        for wanted in ([0x08004020], [0x0800400C, 0x08004020]):
+            with tempfile.TemporaryDirectory() as t:  # one process for both
+                Path(t, "functions.tsv").write_text("".join(rom_calls._line(f, x in wanted) for x, f in known.items()), "utf-8")
+                subprocess.run([rom_calls.engine(), rom, "08000000", Path(t, "functions.tsv"), t, "4000"], check=True, capture_output=True)
+                made.append(Path(t, "08004020.rec").read_bytes())
+        self.assertGreater(len(made[0]), 100)
+        self.assertEqual(*made)
+
+    def test_start_up_code(self):
+        # It gives the interrupts a stack, then the program one, and leaves for a function whose end is the beginning of the program.
+        code = struct.pack("<20I", 0xE3A00092, 0xE121F000, 0xE59FD020, 0xE3A0001F, 0xE121F000, 0xE59FD018, 0xE3A00000, 0xE92D0001, 0xE28DD004, 0xE59FE00C, 0xE59FF00C, 0, 0x03007FA0, 0x03007E00, 0x08004048, 0x08004044,
+                           0, 0xE12FFF1E, 0xEAFFFFFE, 0)
+        start = self.one(0x08004000, 0x0800402B, "A", (), 0)
+        got = self.small(code, [start, self.one(0x08004044, 0x08004047, "A", (), 0), self.one(0x08004048, 0x0800404B, "A", (), 0)])
+        self.assertGreater(got["cases"], 0, got)
+        self.assertEqual(got["reached"], got["all"])
+
+    def test_code_written_by_hand_takes_values_in_other_registers(self):
+        f = self.one(0x08004000, 0x08004007, "A")  # add r0,r0,r4; bx lr
+        code = struct.pack("<2I", 0xE0800004, 0xE12FFF1E)
+        self.assertEqual(self.small(code, [f])["mark"], b"ROM2")  # nobody said where r4 comes from: only good with what was left there
+        got = self.small(code, [f | {"takes": ["r4"]}])
+        self.assertEqual((got["mark"], got["unstable"], got["reached"]), (b"ROM1", 0, got["all"]))
+
+    def test_a_jump_to_itself_ends(self):
+        # push {lr}; ldr r1,[pc,#4]; bl helper; pop {pc}. helper: bx r1, with its own address in r1
+        code = struct.pack("<HHHHHHI", 0xB500, 0x4902, 0xF000, 0xF804, 0xBD00, 0x46C0, 0)[:12] + struct.pack("<I", 0x08004011) + struct.pack("<HH", 0x4708, 0x46C0)
+        self.assertEqual(self.small(code, [self.one(0x08004000, 0x08004009), self.one(0x08004010, 0x08004011)])["cases"], 0)
+
+    def test_a_result_that_a_failed_call_should_have_left(self):
+        # It calls something that never ends and should fill in a number on the stack. The number is made up, so the rest can be compared.
+        # push {lr}; sub sp,#4; mov r0,sp; bl endless; ldr r0,[sp]; add r0,#1; add sp,#4; pop {pc}. endless: b endless
+        code = struct.pack("<10H", 0xB500, 0xB081, 0x4668, 0xF000, 0xF804, 0x9800, 0x3001, 0xB001, 0xBD00, 0x46C0)[:18] + struct.pack("<H", 0xE7FE) * 2
+        got = self.small(code, [self.one(0x08004000, 0x08004011, arguments=()), self.one(0x08004012, 0x08004013), ])
+        self.assertGreater(got["cases"], 0, got)
+
+    def test_a_failed_call_that_never_got_the_place(self):
+        # The same, but the call gets the number 1 and not the place on the stack. What is read there is a mistake of the program, and no result of the call.
+        code = struct.pack("<10H", 0xB500, 0xB081, 0x2001, 0xF000, 0xF804, 0x9800, 0x3001, 0xB001, 0xBD00, 0x46C0)[:18] + struct.pack("<H", 0xE7FE) * 2
+        got = self.small(code, [self.one(0x08004000, 0x08004011, arguments=()), self.one(0x08004012, 0x08004013)])
+        self.assertTrue(not got["cases"] or got["mark"] == b"ROM2", got)
+
+    def test_it_waits_for_an_interrupt(self):
+        # mov r1,#0; strh r1,[r0]; again: swi 2; ldrh r1,[r0]; cmp r1,#0; beq again; bx lr. Only an interrupt can end this.
+        got = self.small(struct.pack("<8H", 0x2100, 0x8001, 0xDF02, 0x8801, 0x2900, 0xD0FB, 0x4770, 0x46C0), [self.one(0x08004000, 0x0800400D, arguments=(["r0:4*"],), result=0)])
+        self.assertGreater(got["cases"], 0, got)
+        self.assertEqual((got["mark"], got["reached"]), (b"ROM1", got["all"]))
+
+    def test_one_register_comes_back_from_the_stack(self):
+        # str lr,[sp,#-4]!; add r0,r0,#1; ldr lr,[sp],#4; bx lr
+        got = self.small(struct.pack("<4I", 0xE52DE004, 0xE2800001, 0xE49DE004, 0xE12FFF1E), [self.one(0x08004000, 0x0800400F, "A")])
+        self.assertEqual((got["mark"], got["unstable"], got["reached"]), (b"ROM1", 0, got["all"]))
 
     def test_brackets(self):
         for before, after in (("x = a + (b & 7) >>/*u32*/ 3;", "x = (a + (b & 7)) >>/*u32*/ 3;"), ("v = b + (short)*p >> 2 & 1;", "v = ((b + (short)*p) >> 2) & 1;"), ("y = (int)-x << 3;", "y = (int)-x << 3;"),

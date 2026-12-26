@@ -54,14 +54,23 @@ const BYTE: u32 = 0x1401;
 
 const VERTEX: &CStr = c"attribute vec2 p; uniform vec4 r; varying highp vec2 t; void main() { t = p; gl_Position = vec4(r.xy + p * r.zw, 0.0, 1.0); }";
 /// `n` is the size of the picture and `k` how much it is enlarged. Pixels stay sharp and of equal width at any size:
-/// only the one display pixel where two of them meet is mixed.
-const PIXEL: &CStr = c"precision highp float; varying vec2 t; uniform sampler2D s; uniform vec2 n; uniform vec2 k; uniform float a;
+/// only the one display pixel where two of them meet is mixed. `m` is the filter: 0 is that, 1 soft, 2 dark lines between the rows, 3 a grid.
+const PIXEL: &CStr = c"precision highp float; varying vec2 t; uniform sampler2D s; uniform vec2 n; uniform vec2 k; uniform float a; uniform float m;
 void main() { vec2 q = t * n; vec2 f = floor(q) + 0.5; vec2 d = q - f; vec2 h = 0.5 - 0.5 / k;
-gl_FragColor = texture2D(s, (f + (d - clamp(d, -h, h)) * k) / n) * a; }";
+vec4 c = texture2D(s, m == 1.0 ? t : (f + (d - clamp(d, -h, h)) * k) / n) * a;
+if (m == 2.0) c.rgb *= 1.08 - 0.45 * smoothstep(0.2, 0.5, abs(d.y));
+if (m == 3.0) c.rgb *= 1.06 - 0.35 * smoothstep(0.3, 0.5, max(abs(d.x), abs(d.y)));
+gl_FragColor = c; }";
 static CORNERS: [f32; 8] = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
 
-pub struct Gl { display: P, surface: P, context: P, pub size: [f32; 2], uniforms: [i32; 4], /// One texture for each size of picture in use.
-    game: Vec<(u32, [usize; 2])>, buttons: Vec<u32>, drawn_for: [f32; 2] }
+pub struct Gl { display: P, surface: P, context: P, pub size: [f32; 2], uniforms: [i32; 5], /// One texture for each size of picture in use.
+    game: Vec<(u32, [usize; 2])>, buttons: Vec<u32>, drawn_for: [f32; 2],
+    /// What the display shows now: the picture, and everything else that `draw` was given.
+    shown: (Vec<u32>, Option<Look>) }
+/// Size of the picture and of the display, place, filter, and the buttons on the screen with those that are held.
+type Look = ([usize; 2], [f32; 2], Rect, usize, bool, u64);
+#[derive(PartialEq)]
+pub enum Drawn { New, /** The display shows exactly this already: nothing was done. */ Same, /** The window is gone and must be opened again. */ Lost }
 
 impl Gl {
     /// SAFETY: `window` is a valid ANativeWindow that outlives this value.
@@ -76,7 +85,7 @@ impl Gl {
         if surface.is_null() { return Err("eglCreateWindowSurface".into()) }
         let context = eglCreateContext(display, config, null_mut(), [0x3098, 2, 0x3038].as_ptr());
         // From here on Drop cleans up.
-        let mut gl = Self { display, surface, context, size: [1.0, 1.0], uniforms: [0; 4], game: vec![], buttons: vec![], drawn_for: [0.0; 2] };
+        let mut gl = Self { display, surface, context, size: [1.0, 1.0], uniforms: [0; 5], game: vec![], buttons: vec![], drawn_for: [0.0; 2], shown: (vec![], None) };
         if context.is_null() || eglMakeCurrent(display, surface, surface, context) == 0 { return Err("eglMakeCurrent".into()) }
         eglSwapInterval(display, 1);
         let program = glCreateProgram();
@@ -92,7 +101,7 @@ impl Gl {
         glGetProgramiv(program, 0x8B82, &mut good);
         if good == 0 { return Err("the shader does not build".into()) }
         glUseProgram(program);
-        gl.uniforms = [c"r", c"n", c"k", c"a"].map(|name| glGetUniformLocation(program, name.as_ptr()));
+        gl.uniforms = [c"r", c"n", c"k", c"a", c"m"].map(|name| glGetUniformLocation(program, name.as_ptr()));
         glEnableVertexAttribArray(0);
         glVertexAttribPointer(0, 2, 0x1406, 0, 0, CORNERS.as_ptr().cast());
         glEnable(0x0BE2);
@@ -110,9 +119,9 @@ impl Gl {
         self.size = [w.max(1) as f32, h.max(1) as f32];
         self.size
     }
-    fn quad(&self, name: u32, at: Rect, texels: [f32; 2], alpha: f32) {
+    fn quad(&self, name: u32, at: Rect, texels: [f32; 2], alpha: f32, filter: usize) {
         let [w, h] = self.size;
-        let [r, n, k, a] = self.uniforms;
+        let [r, n, k, a, m] = self.uniforms;
         // SAFETY: our context is current on this thread, and CORNERS is static.
         unsafe {
             glBindTexture(TEXTURE, name);
@@ -120,12 +129,18 @@ impl Gl {
             glUniform2f(n, texels[0], texels[1]);
             glUniform2f(k, (at.w / texels[0]).max(1.0), (at.h / texels[1]).max(1.0));
             glUniform1f(a, alpha);
+            glUniform1f(m, filter as f32);
             glDrawArrays(5, 0, 4);
         }
     }
-    /// Draws everything and waits for the display. False when the window is gone and must be opened again.
-    pub fn draw(&mut self, screen: &Screen, place: Rect, touch: &Touch) -> bool {
+    /// Draws everything for the next refresh of the display. A picture that is there already costs nothing: neither this app nor Android has anything to do then.
+    pub fn draw(&mut self, screen: &Screen, place: Rect, touch: &Touch, filter: usize) -> Drawn {
         let (w, h) = (screen.width, screen.height);
+        let held = if touch.visible { (0..touch.controls.len().min(64)).fold(0, |b, i| b | (touch.is_held(i) as u64) << i) } else { 0 };
+        let look = Some(([w, h], self.size, place, filter, touch.visible, held));
+        if self.shown.1 == look && self.shown.0 == screen.pixels { return Drawn::Same }
+        self.shown.0.clone_from(&screen.pixels);
+        self.shown.1 = look;
         let game;
         // SAFETY: as above. The picture has w * h pixels.
         unsafe {
@@ -142,16 +157,16 @@ impl Gl {
             glBindTexture(TEXTURE, game);
             glTexSubImage2D(TEXTURE, 0, 0, 0, w as i32, h as i32, RGBA, BYTE, screen.pixels.as_ptr().cast());
         }
-        self.quad(game, place, [w as f32, h as f32], 1.0);
+        self.quad(game, place, [w as f32, h as f32], 1.0, filter);
         if touch.visible {
             if self.drawn_for != self.size { self.make_buttons(touch) }
             for (i, (control, name)) in touch.controls.iter().zip(&self.buttons).enumerate() {
                 let (m, r) = touch.circle(control);
                 let side = r.ceil() * 2.0;
-                self.quad(*name, Rect { x: (m[0] - r).floor(), y: (m[1] - r).floor(), w: side, h: side }, [side, side], if touch.is_held(i) { 0.85 } else { 0.4 });
+                self.quad(*name, Rect { x: (m[0] - r).floor(), y: (m[1] - r).floor(), w: side, h: side }, [side, side], if touch.is_held(i) { 0.85 } else { 0.4 }, 0);
             }
         }
-        unsafe { eglSwapBuffers(self.display, self.surface) != 0 }
+        if unsafe { eglSwapBuffers(self.display, self.surface) } != 0 { Drawn::New } else { Drawn::Lost }
     }
     fn make_buttons(&mut self, touch: &Touch) {
         // SAFETY: these names came from glGenTextures.

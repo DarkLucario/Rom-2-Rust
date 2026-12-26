@@ -6,6 +6,7 @@ import ghidra.app.decompiler.*;
 import ghidra.app.script.GhidraScript;
 import ghidra.program.model.address.Address;
 import ghidra.program.model.address.AddressRange;
+import ghidra.program.model.address.AddressSet;
 import ghidra.program.model.data.Pointer;
 import ghidra.program.model.lang.Register;
 import ghidra.program.model.listing.*;
@@ -17,7 +18,7 @@ public class ExportPseudoC extends GhidraScript {
     /** Name, address, T (Thumb) or A (ARM), first-last addresses of its code, arguments (r0:4 is a register with 4 bytes, s8:2 is on the stack, * is a pointer), bytes of its result. */
     private String describe(Function f, DecompileResults r) {
         StringBuilder code = new StringBuilder(), arguments = new StringBuilder();
-        for (AddressRange a : f.getBody()) code.append(code.length() > 0 ? "," : "").append(a.getMinAddress()).append('-').append(a.getMaxAddress());
+        for (AddressRange a : whole(f)) code.append(code.length() > 0 ? "," : "").append(a.getMinAddress()).append('-').append(a.getMaxAddress());
         Register mode = currentProgram.getRegister("TMode");
         var thumb = mode == null ? null : currentProgram.getProgramContext().getValue(mode, f.getEntryPoint(), false);
         FunctionPrototype p = r.getHighFunction().getFunctionPrototype();
@@ -95,12 +96,34 @@ public class ExportPseudoC extends GhidraScript {
         return space + ":" + Long.toHexString(v.getOffset()) + ":" + v.getSize();
     }
 
+    /** All code that a function runs. Hand-written functions (division, floating point) jump into the middle of each other, or to an ending that they share. Ghidra gives such a piece to one
+     *  function only, or to none, and the others would jump to a place that has no name. */
+    private AddressSet whole(Function f) {
+        AddressSet all = new AddressSet(f.getBody());
+        java.util.ArrayDeque<Instruction> todo = new java.util.ArrayDeque<>();
+        for (Instruction i : currentProgram.getListing().getInstructions(f.getBody(), true)) todo.add(i);
+        for (int more = 0; !todo.isEmpty() && more < 4000;) {
+            Instruction i = todo.remove();
+            java.util.List<Address> next = new java.util.ArrayList<>();
+            if (i.getFlowType().isJump() && !i.getFlowType().isComputed()) next.addAll(java.util.Arrays.asList(i.getFlows()));
+            if (i.getFallThrough() != null && !f.getBody().contains(i.getAddress())) next.add(i.getFallThrough());
+            for (Address a : next) {
+                Instruction to = getInstructionAt(a);
+                if (to == null || all.contains(a) || getFunctionAt(a) != null) continue;
+                all.add(to.getMinAddress(), to.getMaxAddress());
+                todo.add(to);
+                more++;
+            }
+        }
+        return all;
+    }
+
     /** The exact meaning of every instruction, for pipeline/lift.py. One line for each thing, the first letter says what:
      *  F function: address, name. I instruction: address, the one after it (or -), text. P operation of that instruction: name, output, inputs, each as space:offset:bytes
      *  (c constant, r register, u only inside this instruction, m memory). J where a computed jump goes. */
     private void instructions(Function f, PrintWriter out) {
         out.print("F\t" + f.getEntryPoint() + "\t" + f.getName() + "\n");
-        for (Instruction i : currentProgram.getListing().getInstructions(f.getBody(), true)) {
+        for (Instruction i : currentProgram.getListing().getInstructions(whole(f), true)) {
             out.print("I\t" + i.getAddress() + "\t" + (i.getFallThrough() == null ? "-" : i.getFallThrough()) + "\t" + i + "\n");
             for (PcodeOp op : i.getPcode(true)) {
                 out.print("P\t" + (op.getOpcode() == PcodeOp.CALLOTHER ? "CALLOTHER " + currentProgram.getLanguage().getUserDefinedOpName((int) op.getInput(0).getOffset()) : op.getMnemonic()) + "\t" + place(op.getOutput()));

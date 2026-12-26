@@ -13,6 +13,7 @@
 #include <memory>
 #include <string>
 
+#define MEMORY
 #include "../common/common.h"
 
 using namespace melonDS;
@@ -30,6 +31,7 @@ static const char USAGE[] =
 	"  --clock SECONDS   the console's clock at the start, in seconds since 1970 (default 946684800: 1 January 2000)\n"
 	"  --bios FOLDER     use bios9.bin, bios7.bin and, when it is there, firmware.bin from this folder instead of melonDS's own replacements\n"
 	"  --no-sound        do not write sound.wav\n"
+	MEMORY_USAGE
 	"Exit code: 0 done, 1 wrong arguments or files, 3 the game crashed\n";
 
 /* The console's own button bits: the first ten are those of the GBA. */
@@ -194,6 +196,34 @@ template <size_t N> static void readBios(std::unique_ptr<std::array<u8, N>>& to,
 	free(data);
 }
 
+/* ---- Memory ---- */
+
+/* Where the main processor sees this address. Its two small memories lie over the big one, wherever the game puts them. */
+static uint8_t* memoryAt(uint32_t at, uint32_t size) {
+	NDS& nds = *NDS::Current;
+	uint32_t in = at - nds.ARM9.DTCMBase;
+	if (nds.ARM9.DTCMMask && (at & nds.ARM9.DTCMMask) == nds.ARM9.DTCMBase && size <= DTCMPhysicalSize - (in & (DTCMPhysicalSize - 1))) {
+		return nds.ARM9.DTCM + (in & (DTCMPhysicalSize - 1));
+	}
+	if (at < nds.ARM9.ITCMSize && size <= ITCMPhysicalSize - (at & (ITCMPhysicalSize - 1))) {
+		return nds.ARM9.ITCM + (at & (ITCMPhysicalSize - 1));
+	}
+	if (at >> 24 == 2 && size <= nds.MainRAMMask + 1 - (at & nds.MainRAMMask)) {
+		return nds.MainRAM + (at & nds.MainRAMMask);
+	}
+	return NULL;
+}
+
+static bool readMemory(uint32_t at, void* to, uint32_t size) {
+	uint8_t* from = memoryAt(at, size);
+	return from && memcpy(to, from, size);
+}
+
+static bool writeMemory(uint32_t at, const void* from, uint32_t size) {
+	uint8_t* to = memoryAt(at, size);
+	return to && memcpy(to, from, size);
+}
+
 /* ---- Checkpoints ---- */
 
 /* The console's 6 bits for each colour, spread over 8. */
@@ -280,7 +310,7 @@ int wmain(int argc, wchar_t** argv) {
 	FILE* trace = create(L"frames.tsv");
 	FILE* wav = o.sound ? startWav() : NULL;
 	uint32_t soundBytes = 0;
-	fputs("frame\tkeys\ttouch\ttop\tbottom\n", trace);
+	fputs("frame\tkeys\ttouch\ttop\tbottom\tasked\n", trace);
 	clock_t started = clock();
 	static uint8_t rgb[WIDTH * HEIGHT * 2 * 3];
 	const size_t screen = sizeof(rgb) / 2;
@@ -294,7 +324,9 @@ int wmain(int argc, wchar_t** argv) {
 			nds.TouchScreen((u16) p.x, (u16) p.y);
 			snprintf(touch, sizeof(touch), "%d,%d", p.x, p.y);
 		}
+		setAlways();
 		nds.RunFrame();
+		followMemory(frame);
 		s16 samples[2 * 1024];
 		for (int count; (count = nds.SPU.ReadOutput(samples, 1024)) > 0;) {
 			if (wav) {
@@ -305,7 +337,7 @@ int wmain(int argc, wchar_t** argv) {
 		int front = nds.GPU.FrontBuffer;
 		toRgb(nds.GPU.Framebuffer[front][0].get(), rgb);
 		toRgb(nds.GPU.Framebuffer[front][1].get(), rgb + screen);
-		fprintf(trace, "%u\t%u\t%s\t%016llx\t%016llx\n", frame, p.keys, touch, (unsigned long long) fnv1a(rgb, screen), (unsigned long long) fnv1a(rgb + screen, screen));
+		fprintf(trace, "%u\t%u\t%s\t%016llx\t%016llx\t%d\n", frame, p.keys, touch, (unsigned long long) fnv1a(rgb, screen), (unsigned long long) fnv1a(rgb + screen, screen), !nds.LagFrameFlag);
 		if (isCheckpoint(&o, frame) || stopped) {
 			checkpoint(nds, rgb, o.ram);
 		}
@@ -322,6 +354,7 @@ int wmain(int argc, wchar_t** argv) {
 		finishWav(wav, soundBytes);
 	}
 	finish(trace);
+	finishFollow();
 	if (!gameText.empty()) {
 		logLine("game", gameText);
 	}

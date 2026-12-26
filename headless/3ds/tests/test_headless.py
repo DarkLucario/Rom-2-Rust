@@ -179,6 +179,17 @@ class Game(checks.Case):
         self.play(self.elf, 50, "30 B\n", code=3)
         self.assertEqual(set(Path(tempfile.gettempdir()).glob("3ds-headless-*")) - before, set())
 
+    def test_memory_can_be_followed_and_set(self):
+        """The end of the page that the program begins in: nobody uses it."""
+        out = self.play(self.elf, 20, "", "--follow", "own=00100FF0:2", "--follow", "gone=F0000000:2", "--always", "00100FF1:F0=50")
+        rows = [x.split("\t") for x in (out / "memory.tsv").read_text().splitlines()]
+        self.assertEqual(rows[0], ["frame", "name", "offset", "bytes"])
+        self.assertEqual([r[3] for r in rows if r[1] == "own"][-1][-2:], "50")
+        self.assertFalse([r for r in rows if r[1] == "gone"])  # there is no such memory
+        for wrong in ("a", "a=1", "=1:1", "a=1:0", "a=x:1", "a b=1:1"):
+            with self.subTest(wrong):
+                self.play(self.elf, 1, "", "--follow", wrong, code=1)
+
     def test_wrong_input_is_refused(self):
         for script in ("5 CROSS\n", "5 STICK:155,0\n", "5 STICK:0\n", "5 TOUCH:320,1\n", "5 TOUCH:-1,1\n"):
             with self.subTest(script):

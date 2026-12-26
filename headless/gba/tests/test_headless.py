@@ -135,6 +135,24 @@ class Cartridge(Case):
             with self.subTest(wrong):
                 self.play(self.rom, 1, "", "--always", wrong, code=1)
 
+    def test_memory_can_be_followed_and_set(self):
+        """The cartridge counts its frames at 0x03000200. 0x03000400 holds the address of that when we set two bytes of it, and 4 after it is what the empty save has."""
+        out = self.play(self.rom, 20, "", "--follow", "count=03000200:4", "--follow", "far=03000400+4:2", "--always", "03000401:FF=2", "--always", "03000403:FF=3")
+        rows = [x.split("\t") for x in (out / "memory.tsv").read_text().splitlines()]
+        self.assertEqual(rows[0], ["frame", "name", "offset", "bytes"])
+        counted = [r for r in rows if r[1] == "count"]
+        self.assertGreater(len(counted), 15)
+        self.assertEqual([len(r[3]) for r in counted[:3]], [8, 2, 2])  # all of it once, then only what is new
+        self.assertEqual([int(r[3][:2], 16) for r in counted[-3:]], [int(counted[-1][3], 16) - i for i in (2, 1, 0)])
+        self.assertEqual([r[2:] for r in rows if r[1] == "far"][0], ["0", "ff00"])
+        for wrong in ("a", "a=1", "=1:1", "a=1:0", "a=x:1", "a b=1:1"):
+            with self.subTest(wrong):
+                self.play(self.rom, 1, "", "--follow", wrong, code=1)
+
+    def test_the_frames_in_which_the_game_looks_at_the_buttons(self):
+        rows = self.trace(self.play(self.rom, 20))
+        self.assertEqual({r[3] for r in rows[5:]}, {"1"})
+
     def test_wrong_input_is_refused(self):
         for script in ("5 X\n", "5\n", "0 A\n", "9 A\n5 B\n", "5 A B\n", "5 A+\n"):
             with self.subTest(script):

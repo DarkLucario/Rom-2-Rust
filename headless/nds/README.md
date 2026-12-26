@@ -7,7 +7,8 @@ It is the DS version of `gba-headless`: the same options, button script and kind
 .\nds-headless.exe game.nds --out run1 --frames 3600 --input keys.txt --at 60,600,3600 --ram
 ```
 
-`../gba/README.md` explains the options. Only `--bios` differs: it takes a folder with `bios9.bin`, `bios7.bin` and, if there is one, `firmware.bin`.
+`../gba/README.md` explains the options. `--follow` and `--always` read and write what the main processor sees: the big memory and its two small ones.
+Only `--bios` differs: it takes a folder with `bios9.bin`, `bios7.bin` and, if there is one, `firmware.bin`.
 Without it, melonDS's own replacements are used. The console's menu is skipped either way.
 
 Exit code: 0 done, 1 wrong arguments or files, 3 the game crashed (the main processor touched memory that it may not use).
@@ -30,7 +31,7 @@ Frames count from 1. Names: A B X Y SELECT START RIGHT LEFT UP DOWN R L. `TOUCH:
 
 | File | Content |
 |---|---|
-| `frames.tsv` | For every frame: number, buttons, touched place, and a hash of the top and of the bottom picture |
+| `frames.tsv` | For every frame: number, buttons, touched place, a hash of the top and of the bottom picture, and whether the game looked at the buttons (`asked`) |
 | `000600.png`, `000600.sav` | Both screens, one above the other, and the save. No `.sav` when the cartridge has no save chip |
 | `000600.main.bin`, `wram`, `arm7`, `itcm`, `dtcm`, `palette`, `vram`, `oam` | Memory at a checkpoint, with `--ram`. `vram` has the banks A to I one after the other |
 | `end.sav` | The save at the end |

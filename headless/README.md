@@ -14,7 +14,9 @@ The pipeline uses them through `pipeline/emulate.py`.
 In each folder, our own files are `headless.c` or `headless.cpp`, `build.py`, the CMake files, `stubs/` or `shim/`, `tests/` and `README.md`.
 The unpacked emulator is not ours and is not changed. `build/` can be deleted: `build.py` makes it again.
 
-`common/` has what they share: `common.h` (arguments, button script, writing files), `build_tools.py` (unpacking, finding Visual Studio) and `checks.py` (for the tests).
+`gba`, `nds` and `3ds` can follow the game's memory (`--follow`) and hold values in it (`--always`): `gba/README.md` explains both.
+
+`common/` has what they share: `common.h` (arguments, button script, writing files, following memory), `build_tools.py` (unpacking, finding Visual Studio) and `checks.py` (for the tests).
 
 ## Source code
 

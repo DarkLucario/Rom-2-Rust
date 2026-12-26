@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-pub struct Chunk<'a> { pub align: usize, pub links: Vec<(usize, u32, i64)>, pub bytes: &'a [u8] }
+pub struct Chunk<'a> { pub align: usize, /** The game may write to it. */ pub writes: bool, pub links: Vec<(usize, u32, i64)>, pub bytes: &'a [u8] }
 pub struct Name<'a> { pub chunk: u32, pub at: usize, pub local: bool, pub name: &'a str }
 pub struct Unit<'a> { pub wide: usize, pub chunks: Vec<Chunk<'a>>, pub names: Vec<Name<'a>> }
 pub const OUTSIDE: u32 = 0x8000_0000;
@@ -27,7 +27,7 @@ impl<'a> Unit<'a> {
             let (align, size, links) = (r.u32() as usize, r.u32() as usize, r.u32());
             sizes.push(size);
             let links = (0..links).map(|_| (r.u32() as usize, r.u32(), i64::from_le_bytes(r.take(8).try_into().unwrap()))).collect();
-            chunks.push(Chunk { align: align.max(1), links, bytes: &[] });
+            chunks.push(Chunk { align: (align & 0x7FFF_FFFF).max(1), writes: align >> 31 != 0, links, bytes: &[] });
         }
         let names = (0..r.u32()).map(|_| {
             let (chunk, at, local) = (r.u32(), r.u32() as usize, r.take(1)[0] != 0);
@@ -60,9 +60,8 @@ fn loaded() -> &'static Loaded {
         for ((unit, _), u) in UNITS.iter().zip(&units) {
             let mut at = Vec::new();
             for c in &u.chunks {
-                // The tables live as long as the program. u128 keeps them aligned to 16.
-                let room: &'static mut [u128] = Box::leak(vec![0u128; c.bytes.len() / 16 + 1].into_boxed_slice());
-                let real = room.as_mut_ptr() as usize;
+                // The tables live as long as the program.
+                let real = crate::c_globals::room(c.bytes.len() + 16, 16, 1) as usize;
                 at.push(real);
                 console.push((next, real, c.bytes.len()));  // also for tables from C: scripts lead to those too
                 next += (c.bytes.len() as u32 + 31) & !15;
@@ -100,11 +99,46 @@ fn loaded() -> &'static Loaded {
 
 fn long<T>(_: *mut T) -> usize { size_of::<T>() }
 
-/// When the console restarts: what the game has changed in its tables is as at the start again. Nobody may read them meanwhile.
-pub unsafe fn again() {
+/// Is it written down which tables the game may write to? Not in projects packed before that: there any may have changed.
+fn known() -> bool {
+    static KNOWN: OnceLock<bool> = OnceLock::new();
+    *KNOWN.get_or_init(|| loaded().chunks().any(|c| c.0.writes))
+}
+
+/// The tables that are not as at the start any more: the number of each, where it is, and its length. `again` makes them so.
+/// Only those the game may write to are looked at, unless `every`.
+pub unsafe fn changed(every: bool, mut found: impl FnMut(usize, usize, usize)) {
     let all = loaded();
-    let mut values = all.values.iter();
+    let mut from_here = 0;
+    let known = known() && !every;
+    for (i, (c, at, wide)) in all.chunks().enumerate() {
+        let mut values = all.values[from_here..].iter();
+        from_here += c.links.len();
+        if known && !c.writes { continue; }
+        // Safety: this room was made in `loaded` for exactly this chunk.
+        let now = unsafe { std::slice::from_raw_parts(at as *const u8, c.bytes.len()) };
+        let (mut from, mut same) = (0, true);
+        for l in &c.links {
+            let v = values.next().unwrap().to_le_bytes();
+            if same { same = l.0 >= from && now[from..l.0] == c.bytes[from..l.0] && now[l.0..l.0 + wide] == v[..wide]; from = l.0 + wide; }
+        }
+        if !(same && now[from..] == c.bytes[from..]) { found(i, at, now.len()); }
+    }
+}
+
+/// Where every table is, and its length.
+pub fn everything(mut tell: impl FnMut(usize, usize)) { for (c, at, _) in loaded().chunks() { tell(at, c.bytes.len()); } }
+
+/// When the console restarts: what the game has changed in its tables is as at the start again. Nobody may read them meanwhile.
+pub unsafe fn again() { unsafe { fresh(true) } }
+/// Only the tables that the game may write to, unless `every`.
+pub unsafe fn fresh(every: bool) {
+    let all = loaded();
+    let (mut from_here, known) = (0, known() && !every);
     for (c, at, wide) in all.chunks() {
+        let mut values = all.values[from_here..].iter();
+        from_here += c.links.len();
+        if known && !c.writes { continue; }
         // Safety: this room was made in `loaded` for exactly this chunk.
         let to = unsafe { std::slice::from_raw_parts_mut(at as *mut u8, c.bytes.len()) };
         to.copy_from_slice(c.bytes);

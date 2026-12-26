@@ -1,0 +1,82 @@
+{
+ "about": "Where unchanged games keep things in memory, for pipeline/memory.py when there are no symbols. Hexadecimal, as --follow of the headless emulators wants it: ADDRESS, or POINTER+OFFSET. The names are those of the C of the pret projects.",
+ "games": [
+  {
+   "name": "Pokemon Emerald (USA, Europe)",
+   "sha1": [
+    "f3ae088181bf583e55daf962a92bb46f4f1d07b7"
+   ],
+   "checked": "with the game: the money at the start is 3000, the name and the place are right",
+   "places": {
+    "gPlayerParty": "020244EC",
+    "gPlayerPartyCount": "020244E9",
+    "gEnemyParty": "02024744",
+    "gBattleMons": "02024084",
+    "gBattleTypeFlags": "02022FEC",
+    "gMain": "030022C0",
+    "gObjectEvents": "02037350",
+    "gMapHeader": "02037318",
+    "gBagPockets": "02039DD8",
+    "*gSaveBlock1Ptr": "03005D8C+0",
+    "*gSaveBlock2Ptr": "03005D90+0",
+    "*gPokemonStoragePtr": "03005D94+0",
+    "gSaveBlock1Ptr->pos": "03005D8C+0",
+    "gSaveBlock1Ptr->location": "03005D8C+4",
+    "gSaveBlock1Ptr->money": "03005D8C+490",
+    "gSaveBlock2Ptr->playerName": "03005D90+0",
+    "gSaveBlock2Ptr->encryptionKey": "03005D90+AC"
+   }
+  },
+  {
+   "name": "Pokemon FireRed and LeafGreen, both revisions",
+   "sha1": [
+    "41cb23d8dccc8ebd7c649cd8fbb58eeace6e2fdc",
+    "dd5945db9b930750cb39d00c84da8571feebf417",
+    "574fa542ffebb14be69902d1d36f1ec0a4afd71e",
+    "7862c67bdecbe21d1d69ce082ce34327e1c6ed5e"
+   ],
+   "checked": "not yet",
+   "places": {
+    "gPlayerParty": "02024284",
+    "gPlayerPartyCount": "02024029",
+    "gEnemyParty": "0202402C",
+    "gBattleMons": "02023BE4",
+    "gBattleTypeFlags": "02022B4C",
+    "gMain": "030030F0",
+    "gObjectEvents": "02036E38",
+    "gMapHeader": "02036DFC",
+    "gBagPockets": "0203988C",
+    "*gSaveBlock1Ptr": "03005008+0",
+    "*gSaveBlock2Ptr": "0300500C+0",
+    "gSaveBlock1Ptr->pos": "03005008+0",
+    "gSaveBlock1Ptr->location": "03005008+4",
+    "gSaveBlock1Ptr->money": "03005008+290",
+    "gSaveBlock2Ptr->playerName": "0300500C+0",
+    "gSaveBlock2Ptr->encryptionKey": "0300500C+F20"
+   }
+  },
+  {
+   "name": "Pokemon Ruby and Sapphire, revisions 1 and 2",
+   "sha1": [
+    "610b96a9c9a7d03d2bafb655e7560ccff1a6d894",
+    "5b64eacf892920518db4ec664e62a086dd5f5bc8",
+    "4722efb8cd45772ca32555b98fd3b9719f8e60a9",
+    "89b45fb172e6b55d51fc0e61989775187f6fe63c"
+   ],
+   "checked": "not yet",
+   "places": {
+    "gPlayerParty": "03004360",
+    "gPlayerPartyCount": "03004350",
+    "gEnemyParty": "030045C0",
+    "gBattleMons": "02024A80",
+    "gBattleTypeFlags": "020239F8",
+    "gMain": "03001770",
+    "gObjectEvents": "030048A0",
+    "gMapHeader": "0202E828",
+    "gSaveBlock1": "02025734",
+    "gSaveBlock2": "02024EA4",
+    "gSaveBlock1.money": "02025BC4"
+   }
+  }
+ ]
+}

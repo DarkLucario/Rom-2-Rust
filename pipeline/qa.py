@@ -2,6 +2,8 @@
 
 1  Everything that the tables lead to is there.
 2  Pictures: the original in an emulator and the port, with the same buttons, picture by picture.
+   Memory: in the same two runs, what the game has in memory: party, bag, place, ... (pipeline/memory.py says how). One wrong number is found here
+   long before it is seen on the screen.
 3  Random play: `rom2rust swarm`.
 4  Every event of the game: `rom2rust events`, when the project's program has a list of them.
 A step that the project cannot do yet says so in the report: it does not count as passed.
@@ -9,9 +11,12 @@ A step that the project cannot do yet says so in the report: it does not count a
 The project's `qa.json` says what belongs to this game. Everything in it is optional:
   rom, frames, buttons, clock   what the emulator plays, how long, with which button file, and the time of its clock
   bios                          the BIOS file. A PlayStation 2 game needs one
-  lag, late                     so many pictures the original is behind, and "FRAME:MORE,..." where the console needed more time for its work (for the port's program)
+  lag                           so many pictures the original is behind. When it is not there, the first look at the buttons tells it
   always                        for the emulator: a list for its --always, for example ["03005044+14:7=3"], the game's own instant text speed
   settings                      for the port's program: the same as environment variables, for example {"TEXT": "3"}. With both, a longer run gets much further
+  memory                        what to compare: {"party": "gParties", "options": "*gSaveBlock2Ptr", "money": "gSaveBlock1Ptr->money"}, by the names in the C
+  chance, with_chance           names from `memory`: the random numbers, and plain data that is made from them. See pipeline/memory.py
+  memory_same                   in so many steps each of them was the same at best. Written here, like `same`
   same                          so many pictures were the same at best. Fewer is a step back. A better result is written down here
   games, game_frames, rounds    how much to play
   known                         crashes, and events that never end, with an explanation: [{"place": "file.rs", "why": "..."}]. They are listed, and do not count. `place` is part of a line of the path or of the event
@@ -23,7 +28,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from pipeline import common, events, leash, swarm
+from pipeline import common, events, leash, memory, swarm
 from pipeline.emulate import emulator_for
 
 
@@ -34,9 +39,9 @@ def _pictures(path: Path) -> list[str]:
     return ["\t".join(row[i] for i in at) for row in rows]
 
 
-def pictures(project: Path, exe: Path, wants: dict) -> tuple[bool | None, str]:
-    """Whether as many pictures as ever are the same, and what to say about it."""
-    rom, frames, lag = Path(wants.get("rom", "")), int(wants.get("frames", 3600)), int(wants.get("lag", 0))
+def pictures(project: Path, exe: Path, wants: dict, more: list | None = None) -> tuple[bool | None, str]:
+    """Whether as many pictures as ever are the same, and what to say about it. MORE gets the same two about the memory."""
+    rom, frames = Path(wants.get("rom", "")), int(wants.get("frames", 3600))
     if not wants.get("rom"):
         return None, "Not done: `qa.json` does not say where the original ROM is."
     rom = rom if rom.is_absolute() else project / rom
@@ -45,15 +50,54 @@ def pictures(project: Path, exe: Path, wants: dict) -> tuple[bool | None, str]:
         return None, f"Not done: there is no ROM at {rom}, or no emulator for it."
     if exe.stem != "play":
         return None, "Not done: this project has no `examples/play.rs` that writes its pictures."
-    clock, keys = str(wants.get("clock", 1766650000)), [str(project / wants["buttons"])] if wants.get("buttons") else []
+    clock, buttons = str(wants.get("clock", 1766650000)), project / wants["buttons"] if wants.get("buttons") else None
+    follow, lost, env, told = [], [], {}, ""
+    if wants.get("memory") and more is not None:
+        sizes = memory.port_sizes(exe)
+        found, told = memory.places(rom, wants["memory"])
+        follow, lost = memory.arguments(wants["memory"], found, sizes)
+
+    def original(out: str, count: int, lag: int):
+        """Play it. The first LAG frames are its own, and the buttons come that much later too."""
+        keys = []
+        if buttons:
+            lines = [x.split(maxsplit=1) for x in buttons.read_text("utf-8").splitlines() if x.strip() and not x.startswith("#")]
+            (Path(t) / "buttons.txt").write_text("".join(f"{int(x[0]) + lag} {x[1] if len(x) > 1 else '-'}\n" for x in lines), "utf-8")
+            keys = ["--input", t + "/buttons.txt"]
+        return leash.output([str(emulator), str(rom), "--frames", str(count + lag), "--clock", clock, "--out", out, *(["--bios", str(project / wants["bios"])] if wants.get("bios") else []), *keys, *(x for a in wants.get("always", []) for x in ("--always", a)), *follow], project, 600)
+
     with tempfile.TemporaryDirectory(prefix="rom2rust-qa-") as t:
-        a = leash.output([str(emulator), str(rom), "--frames", str(frames + lag), "--clock", clock, "--out", t + "/original", *(["--bios", str(project / wants["bios"])] if wants.get("bios") else []), *(["--input", *keys] if keys else []), *(x for a in wants.get("always", []) for x in ("--always", a))], project, 600)
-        b = leash.run([str(exe), t + "/port", str(frames), clock, *keys], cwd=project, env={**os.environ, **wants.get("settings", {}), **({"LATE": wants["late"]} if wants.get("late") else {})}, timeout=600,
-                      stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf8", errors="replace")
+        lag = wants.get("lag")
         try:
-            one, two = _pictures(Path(t) / "original"), _pictures(Path(t) / "port")
-        except OSError:
-            return False, "One of the two did not play:\n" + (a.stdout + b.stdout)[-600:]
+            if lag is None:
+                original(t + "/first", 600, 0)
+                lag = next((x - 1 for x in memory.steps(Path(t) / "first/frames.tsv")), 0)
+            lag = int(lag)
+            a = original(t + "/original", frames, lag)
+            one, asked = _pictures(Path(t) / "original"), [x for x in memory.steps(Path(t) / "original/frames.tsv") if x > lag]
+            if asked:
+                (Path(t) / "steps.txt").write_text(" ".join(str(x - lag) for x in asked), "utf-8")
+                env["STEPS"] = t + "/steps.txt"
+            done = [x - 1 for x in asked if x - 1 > lag]
+            if follow:
+                env["FOLLOW"] = "1"
+                if done and wants.get("chance"):
+                    (Path(t) / "same.txt").write_text("\n".join([str(lag), t + "/original/memory.tsv", " ".join(wants["chance"]), " ".join(wants.get("with_chance", [])), " ".join(map(str, done))]), "utf-8")
+                    env["SAME"] = t + "/same.txt"
+            b = leash.run([str(exe), t + "/port", str(frames), clock, *([str(buttons)] if buttons else [])], cwd=project, env={**os.environ, **wants.get("settings", {}), **env}, timeout=600,
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf8", errors="replace")
+            two = _pictures(Path(t) / "port")
+        except OSError as e:
+            return False, f"One of the two did not play: {e}"
+        if wants.get("memory") and more is not None:
+            if follow and (Path(t) / "original/memory.tsv").is_file() and (Path(t) / "port/memory.tsv").is_file():
+                fine, text, best = memory.compare(memory.history(Path(t) / "original/memory.tsv"), memory.history(Path(t) / "port/memory.tsv"), done or list(range(lag + 1, frames + lag + 1)), lag, wants.get("memory_same", {}))
+                wants["memory_same"] = best
+                same = Path(t) / "port/same.tsv"
+                chance = len(same.read_text("utf-8").splitlines()) if same.is_file() else 0
+                more += [fine and not lost, "\n".join([f"The places are known from {told}. In {chance:,} steps the port got the original's random numbers.", "", text, *(f"- {x}" for x in lost)])]
+            else:
+                more += [None, "Not done: " + ("; ".join(lost) or told or "the port's program does not write memory.tsv.")]
     n = min(len(two), len(one) - lag)
     other = [i + 1 for i in range(n) if two[i] != one[i + lag]]
     runs = []
@@ -77,6 +121,8 @@ def look(project: Path) -> tuple[str, bool]:
     project = project.resolve()
     settings = project / "qa.json"
     wants = json.loads(settings.read_text("utf-8")) if settings.is_file() else {}
+    if wants.get("memory"):
+        memory.prepare(project, wants["memory"])  # before the program is built: it is a part of it
     was, exe = json.dumps(wants), swarm.build(project)[0]
     report, results, known = [], [], wants.get("known", [])
 
@@ -93,7 +139,10 @@ def look(project: Path) -> tuple[str, bool]:
     lost = [x[8:] for x in listed if x.startswith("missing ") and not why(x[8:])]
     step("Nothing is missing", (not lost) if has_list else None, "The tables lead to these, and they are not in the port: " + ", ".join(lost) if lost else
          "Everything that the tables lead to is there." if has_list else "The project's program has no `events list` yet, which also says what is missing.")
-    step("Pictures", *pictures(project, exe, wants))
+    about_memory = []
+    step("Pictures", *pictures(project, exe, wants, about_memory))
+    if about_memory:
+        step("Memory", *about_memory)
 
     text, _ = swarm.look(project, int(wants.get("games", 24)), int(wants.get("game_frames", 30000)))
     blocks = [b for b in text.split("\n\n") if " x " in b.split("\n")[0]]

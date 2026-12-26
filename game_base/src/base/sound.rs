@@ -1,9 +1,12 @@
 //! Sound without crackling. The game writes at its own rate; the device reads at another, on another thread.
 //!
-//! The two clocks never agree exactly, so [`Sound::push`] stretches the sound by up to half a percent (too little to
+//! Best is a [`Player`]: a thread of its own makes the sound, and only as much as the device has played. Then the pictures have no influence on it at all,
+//! and nothing is ever stretched.
+//!
+//! A game that makes its sound together with its pictures has two clocks that never agree exactly. So [`Sound::push`] stretches the sound by up to one percent (too little to
 //! hear) to keep the queue at its target length. An empty queue fades out and refills instead of clicking.
 
-use std::sync::{atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::*}, Arc};
+use std::{sync::{atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::*}, Arc}, thread::JoinHandle, time::Duration};
 
 /// Lock-free queue of stereo frames: one writer (the game), one reader (the device).
 pub struct Queue {
@@ -57,19 +60,27 @@ pub struct Sound {
     /// How fast the game runs compared with its own speed: [`super::clock::Clock::speed`]. A game that follows the display makes
     /// up to 1.5 percent less or more sound than the device plays, which is more than the stretching below makes up for.
     pub speed: f64,
+    /// What is still wrong with the speed, found out from the queue getting longer or shorter: up to 3 percent.
+    learned: f64,
 }
 
 impl Sound {
     /// `latency` in seconds is how much sound to keep ready. 0.05 is a good start.
     pub fn new(game_rate: u32, device_rate: u32, latency: f64) -> Self {
-        Self { queue: Queue::new((device_rate as f64 * latency) as usize), step: game_rate as f64 / device_rate as f64, at: 0.0, past: [[0; 2]; 4], speed: 1.0 }
+        Self { queue: Queue::new((device_rate as f64 * latency) as usize), step: game_rate as f64 / device_rate as f64, at: 0.0, past: [[0; 2]; 4], speed: 1.0, learned: 0.0 }
     }
     pub fn queue(&self) -> Arc<Queue> { self.queue.clone() }
     /// Add what the game made this frame: left, right, left, right.
     pub fn push(&mut self, samples: &[i16]) {
         let target = self.queue.target as f64;
         let off = ((self.queue.len() as f64 - target) / target).clamp(-1.0, 1.0);
-        let step = self.step * self.speed * (1.0 + off * 0.005);
+        // Around 60 times a second. A wrong speed is made up for within a few seconds, and too slowly to be heard as a change of pitch.
+        self.learned = (self.learned + off * 1e-5).clamp(-0.03, 0.03);
+        self.add(samples, self.step * self.speed * (1.0 + off * 0.01 + self.learned));
+    }
+    /// The same without stretching anything: the pitch is always exactly right.
+    pub fn exact(&mut self, samples: &[i16]) { self.add(samples, self.step) }
+    fn add(&mut self, samples: &[i16], step: f64) {
         for s in samples.chunks_exact(2) {
             self.past = [self.past[1], self.past[2], self.past[3], [s[0], s[1]]];
             while self.at < 1.0 {
@@ -78,6 +89,50 @@ impl Sound {
                 self.at += step;
             }
             self.at -= 1.0;
+        }
+    }
+}
+/// What a [`Player`] has to know while it runs.
+pub struct Say { /** In tenths. */ pub volume: AtomicU32, /** Silence, and the music waits. */ pub hush: AtomicBool }
+impl Default for Say { fn default() -> Self { Self { volume: 10.into(), hush: false.into() } } }
+
+/// Makes the sound on a thread of its own. Ends when it is dropped.
+pub struct Player { stop: Arc<AtomicBool>, thread: Option<JoinHandle<()>> }
+impl Player {
+    /// `make` adds the game's next piece of sound: left, right, left, right.
+    pub fn start(mut sound: Sound, device_rate: u32, say: Arc<Say>, make: fn(&mut Vec<i16>)) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let ends = stop.clone();
+        let thread = std::thread::Builder::new().name("sound".into()).spawn(move || {
+            #[cfg(target_os = "android")]
+            {
+                extern "C" { fn setpriority(which: i32, who: u32, nice: i32) -> i32; }
+                // SAFETY: a plain call for this thread. -16 is what Android gives its own sound threads; without it everything works too.
+                unsafe { setpriority(0, 0, -16); }
+            }
+            let mut piece = vec![];
+            while !ends.load(Relaxed) {
+                sound.refill(&say, make, &mut piece);
+                let more = sound.queue.len().saturating_sub(sound.queue.target);
+                std::thread::park_timeout(Duration::from_secs_f64(more as f64 / device_rate as f64 + 0.0005));
+            }
+        }).ok();
+        Self { stop, thread }
+    }
+}
+impl Drop for Player {
+    fn drop(&mut self) { self.stop.store(true, Relaxed); if let Some(t) = self.thread.take() { t.thread().unpark(); let _ = t.join(); } }
+}
+impl Sound {
+    /// Until enough is ready again.
+    fn refill(&mut self, say: &Say, make: fn(&mut Vec<i16>), piece: &mut Vec<i16>) {
+        while self.queue.len() < self.queue.target {
+            piece.clear();
+            let volume = say.volume.load(Relaxed) as i32;
+            if !say.hush.load(Relaxed) { make(piece); }
+            if piece.is_empty() { piece.resize(1024, 0); }
+            if volume < 10 { for s in piece.iter_mut() { *s = (*s as i32 * volume / 10) as i16; } }
+            self.exact(piece);
         }
     }
 }
@@ -95,10 +150,11 @@ mod tests {
     /// One minute of a device that runs `drift` faster than it says, reading 192 frames at a time.
     fn minute(drift: f64, stall_at: Option<usize>) -> (u32, Vec<i16>) { minute_at(1.0, drift, stall_at) }
     /// The same with a game that runs at `speed` to follow the display.
-    fn minute_at(speed: f64, drift: f64, stall_at: Option<usize>) -> (u32, Vec<i16>) {
+    fn minute_at(speed: f64, drift: f64, stall_at: Option<usize>) -> (u32, Vec<i16>) { minute_told(speed, speed, drift, stall_at) }
+    fn minute_told(speed: f64, told: f64, drift: f64, stall_at: Option<usize>) -> (u32, Vec<i16>) {
         let (fps, rate) = (59.7275 * speed, 32768.0 * speed);
         let mut s = Sound::new(32768, 48000, 0.05);
-        s.speed = speed;
+        s.speed = told;
         let q = s.queue();
         let (mut made, mut read, mut heard) = (0.0f64, 0.0f64, vec![]);
         let mut phase = 0u64;
@@ -135,10 +191,38 @@ mod tests {
             }
         }
     }
+    /// The display was measured almost 1 percent too fast or too slow, and that value was kept.
+    #[test] fn a_wrong_speed_is_learned() {
+        for wrong in [0.991, 1.009] {
+            let (gaps, heard) = minute_told(0.988, 0.988 * wrong, 1.0, None);
+            assert_eq!(gaps, 0, "{wrong}");
+            assert!(biggest_jump(&heard) < 600, "click at {wrong}");
+        }
+    }
     #[test] fn a_stall_fades_out_and_comes_back() {
         let (gaps, heard) = minute(1.0, Some(600));
         assert_eq!(gaps, 1);
         assert!(heard[heard.len() - 9600..].iter().any(|v| *v > 7000));
+    }
+    /// Whatever the pictures do: a tone keeps its pitch exactly, nothing is missing, and no more is made than was played.
+    #[test] fn a_player_has_an_exact_pitch() {
+        static AT: AtomicU32 = AtomicU32::new(0);
+        fn make(out: &mut Vec<i16>) { for _ in 0..549 { let i = AT.fetch_add(1, Relaxed); let v = ((i as f64 * 440.0 / 32768.0 * std::f64::consts::TAU).sin() * 8000.0) as i16; out.extend([v, -v]); } }
+        let (mut s, say, mut piece) = (Sound::new(32768, 48000, 0.045), Say::default(), vec![]);
+        let q = s.queue();
+        let mut heard = vec![];
+        s.refill(&say, make, &mut piece);
+        // The device takes large pieces, and the thread comes up to 20 milliseconds late.
+        for i in 0..3000 { let mut out = [0; 960 * 2]; q.fill(&mut out); heard.extend(out); if i % 7 != 3 { s.refill(&say, make, &mut piece); } }
+        assert_eq!(q.gaps.load(Relaxed), 0);
+        let left: Vec<f64> = heard.chunks_exact(2).map(|f| f[0] as f64).collect();
+        let wrong = left.iter().enumerate().skip(100).map(|(i, v)| (v - (((i as f64) * 440.0 / 48000.0 - 440.0 / 32768.0 * 2.0) * std::f64::consts::TAU).sin() * 8000.0).abs()).fold(0.0, f64::max);
+        assert!(wrong < 60.0, "off by {wrong} after a minute");
+        assert!((AT.load(Relaxed) as f64 / 32768.0 - 60.0).abs() < 0.1);
+        say.hush.store(true, Relaxed);
+        let before = AT.load(Relaxed);
+        for _ in 0..50 { q.fill(&mut [0; 960]); s.refill(&say, make, &mut piece); }
+        assert_eq!(AT.load(Relaxed), before, "the music waits while the menu is open");
     }
     #[test] fn a_full_queue_does_not_grow_or_block() {
         let mut s = Sound::new(48000, 48000, 0.01);

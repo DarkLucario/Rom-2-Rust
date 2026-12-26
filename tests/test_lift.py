@@ -56,6 +56,19 @@ class Writing(unittest.TestCase):
         text = self.write(["F\t08000100\tf", "I\t08000100\t-\tbl 0x08000200", "P\tBRANCH\t-\tm:8000200:4", "I\t08000104\t08000106\tmov r0,#7", f"P\tCOPY\t{R0}\tc:7:4", "I\t08000106\t-\tbx lr", *BACK])
         self.assertIn("m.gives(7u32", text)
 
+    def test_start_up_code_says_where_the_next_function_returns_to(self):
+        rows = ["F\t08000100\tf", "I\t08000100\t08000104\tldr lr,[0x8000200]", f"P\tLOAD\t{LR}\tc:1a1:8\tc:8000200:4", "I\t08000104\t-\tb 0x08000300", "P\tBRANCH\t-\tm:8000300:4", "F\t08000300\tg", "I\t08000300\t-\tbx lr", *BACK]
+        text = self.write(rows)
+        self.assertLess(text.index("m.reach(sp, 0x08000300,"), text.index("m.reach(sp, next,"))
+        self.assertNotIn("next", self.write(rows, 0x08000300))
+
+    def test_arguments_that_ghidra_overlooked(self):
+        # g only hands r0 on, to a function of the console that takes it. f hands r1 on to g. `push {r3, lr}` is no argument.
+        push = [f"P\tCOPY\tr:80:4\tr:54:4", "P\tINT_SUB\tr:80:4\tr:80:4\tc:4:4", "P\tSTORE\t-\tc:1a1:8\tr:80:4\t" + R3, "P\tCOPY\tr:54:4\tr:80:4"]
+        p = program(["R\t80\t4\tmult_addr", "F\t08000100\tf", "I\t08000100\t08000102\tpush {r3,lr}", *push, "I\t08000102\t08000104\tmov r0,r1", f"P\tCOPY\t{R0}\t{R1}", "I\t08000104\t08000108\tbl 0x08000200",
+                     "P\tCALL\t-\tm:8000200:4", "I\t08000108\t-\tbx lr", *BACK, "F\t08000200\tg", "I\t08000200\t08000202\tswi 0x8", "P\tCALLOTHER software_interrupt\t-\tc:1:4\tc:8:4", "I\t08000202\t-\tbx lr", *BACK])
+        self.assertEqual(lift.overlooked(p, functions(p, arguments=[], result=0)), {0x08000100: 2, 0x08000200: 1})
+
     ANSWER = ["F\t08000100\tf", "I\t08000100\t08000104\tbl 0x08000200", "P\tCALL\t-\tm:8000200:4", "I\t08000104\t08000106\tadc", f"P\tINT_ZEXT\t{R0}\t{CY}", f"P\tINT_ADD\t{R0}\t{R0}\t{R3}", "I\t08000106\t-\tbx lr", *BACK,
               "F\t08000200\tg", "I\t08000200\t08000202\tcmp", f"P\tINT_LESSEQUAL\t{CY}\tc:5:4\t{R0}", f"P\tCOPY\t{R3}\t{R1}", "I\t08000202\t-\tbx lr", *BACK]
 
@@ -65,6 +78,9 @@ class Writing(unittest.TestCase):
         self.assertIn("m.kept[3]", caller)
         self.assertRegex(helper, r"m\.flags = \(.*5u32 <= r0.*\) << 1;")
         self.assertIn("m.kept[3] = ", helper)
+
+    def test_the_mode_of_the_processor(self):
+        self.assertIn("0x1fu32", self.write(["F\t08000100\tf", "I\t08000100\t08000104\tmrs r0,cpsr", f"P\tINT_LEFT\t{R0}\t{R1}\tc:1b:4", "I\t08000104\t-\tbx lr", *BACK]))
 
     def test_a_helper_with_its_own_rules(self):
         rows = ["F\t08000100\tf", "I\t08000100\t08000104\tbl 0x08000200", "P\tCALL\t-\tm:8000200:4", "I\t08000104\t08000106\tmov r0,r6", f"P\tCOPY\t{R0}\t{R6}", "I\t08000106\t-\tbx lr", *BACK,

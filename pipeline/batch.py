@@ -104,7 +104,7 @@ def choose(data: dict, status: dict, group: str, count: int) -> list[str]:
     """The next cards: the rest of the smallest category, and room that is left goes to the category after it. One that needs another of them may come along: the comparison puts a stand-in for every function of another card."""
     chosen, status = [], dict(status)
     while len(chosen) < count and (c := cards.pick(data, status, group)):
-        if c["kind"] == "data" or not cards._from_c(data, c) or rom_calls.from_rom(data, c):
+        if c["kind"] == "data" or not cards._from_c(data, c):
             break
         chosen.append(c["id"])
         status[c["id"]] = {"state": "done", "proven": True}
@@ -114,10 +114,14 @@ def choose(data: dict, status: dict, group: str, count: int) -> list[str]:
 @timed("comparisons")
 def kits(dest: Path, data: dict, chosen: list[str], project: Path, most: int, over=lambda: False) -> dict[str, dict]:
     """Write the comparisons at the same time. A card that is missing in the answer gets its turn alone."""
-    clang, have, made = common.clang(), data.get("generated", {}), {}
+    have, made = data.get("generated", {}), {}
     todo = [c for c in data["cards"] if c["id"] in chosen and not cards.written(dest, have.get(c["id"], {}), c)]
+    if rom := [c for c in todo if rom_calls.from_rom(data, c)]:
+        made = rom_calls.several(dest, data, rom, project, over)
+        todo = [c for c in todo if c not in rom]
     if len(todo) < 2 and most < 2 or not todo:
-        return {}
+        return made
+    clang = common.clang()
     share = os.environ | {"ROM2RUST_PROBES": str(max(3, (os.cpu_count() or 4) * 3 // 4 // min(most, len(todo))))}  # a quarter of the processor stays free
     with tempfile.TemporaryDirectory(prefix="rom2rust-batch-", ignore_cleanup_errors=True) as tmp:
         def one(part: list[dict]) -> dict[str, dict]:
@@ -260,6 +264,8 @@ def compare(dest: Path, chosen: list, project: Path, busy=lambda: False) -> tupl
 
 def _apart(c, project: Path, apart: dict) -> None:
     """Calls from other cards do not go to this port for now: its mistake is in how they fit together."""
+    if c.made.get("rom"):  # rom_calls.rs calls by address, and the empty port takes and gives the same
+        return
     module, exports = c.file.stem, c.made.get("exports", {})
     kit.part_ports(project / "src/c_calls.rs", module, exports)
     apart[c.cid] = {a: (module, f) for a, f in exports.items()}

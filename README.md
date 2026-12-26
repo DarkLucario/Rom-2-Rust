@@ -25,6 +25,7 @@ Add the folder to PATH to write `rom2rust` anywhere. The emulators in `headless/
 ## How it flows
 
 ```
+identify which ROM is this, and which known one is it made from?   -> names for its functions
 intake   what is this, and which tools does it need?      -> output/intake/
 split    cut it into cards of about 5,000 tokens          -> a work folder with PROGRESS.html, the map of all cards
 original write the Rust stubs, C types and the comparison -> your Rust project
@@ -116,12 +117,23 @@ rom2rust console RUST_PROJECT
 
 It copies `console_base/gba/` (screen, sound, interrupts, copying, the functions of the GBA's own ROM, clock, save chip, null pointers), leads the game's calls there, does each
 copy when the game starts it, lets time pass in loops that wait, and writes the app with controller, touch, picture and save file. `src/gba_links.rs` is written once and holds what belongs
-to this game: where it starts and how it finds the function for an interrupt. Check it. Run the command again after new ports. Not there yet: the timers,
-a link cable, and save chips of the kind EEPROM.
+to this game: where it starts and how it finds the function for an interrupt. Check it. Run the command again after new ports. Not there yet: timers
+besides the one of the link cable, and save chips of the kind EEPROM.
+
+The link cable (`console_base/gba/cable.rs`) joins two devices in the same network: LINK CABLE in the quick menu finds the other one. Both need the same build of the app. It is off until
+the player switches it on, and only talks to addresses of the local network. In Pokemon Emerald a trade and a battle between two copies work.
+
+The app has save states in five slots, and holding L2 goes back in time (`console_base/gba/states.rs`). A state is taken where the main loop waits for the next picture: the command marks
+that line, and a game without the mark has no states. States also load after a restart, but only in the same build of the app; the game's own save file stays across builds. What a game
+keeps outside its variables goes into `more()` in `src/gba_links.rs`
+(or gets its room from `c_globals::room(size, align, 0)`; room 1 is for tables that never change, and a state does not have it), and what holds only a part of an address is put right in `again()`.
 
 Most GBA games use Nintendo's own music player (m4a). Its mixer is assembly, so no card has it: the command writes it as `src/music.rs` when the game's C has the rest. In a full game it
 gave the same bytes as the original. To compare the finished sound, let both play and listen to one channel at a time: `gba-headless --hear 1` and `gba::sound::HEAR`. A game with a
 player of its own calls `gba::sound::play` with its samples.
+In the app the music has a clock of its own: a thread makes exactly as much as the loudspeaker has played (`Game::music`, `gba::sound::apart`), so neither the display nor the game's speed changes
+its pace or pitch. The game's own counters do not know that. Where a game counts frames until a jingle is over, let it count `gba::sound::passed()` instead of 1: else the music comes back while
+the jingle still plays (`sFanfareCounter` in Pokemon).
 
 Cards prove that each function gives the same results. They do not prove that the program works as a whole: order, timing, drawing, sound and saves.
 When no card is open or set aside any more, play the original in an emulator and the port side by side: the same button presses from the start, and compare
@@ -135,6 +147,23 @@ It asks four things: does the port have everything that the tables lead to, are 
 crash, and does any event crash. The project is finished when it says "Everything passed". What it could not do counts as not finished. `qa.json` in the project
 says which ROM, how long, which button file, and which crashes have an explanation (`known`: a place and why). The top of `pipeline/qa.py` lists every setting.
 Pictures: a new project says `NOT passed` until they are all the same, or until you looked at the different ones and ran it again. From then on fewer than before is a fault.
+
+**Memory.** Pictures show a mistake late, or never. So the same two runs also compare what the game has in memory: party, boxes, bag, money, place, story. `qa.json` names it as the C does:
+
+```json
+"memory": {"party": "gPlayerParty", "boxes": "*gPokemonStoragePtr", "money": "gSaveBlock1Ptr->money", "dice": "gRngValue"},
+"chance": ["dice"], "with_chance": ["money"]
+```
+
+- `*` means all that a pointer leads to, `->` one field of it. The places in the original come from the `.elf`, `.map` or `.sym` next to the ROM, or for unchanged games from `rom_files/places.json`.
+- The console needs several frames for some of its work, the PC never does. The emulator writes down when the game looked at the buttons, and the port keeps to these steps. Nothing has to be set by hand.
+- C that reads a list of pointers as 32-bit numbers (`((u32 *)texts)[i]`) gets half a pointer in the port, because a pointer has 64 bits there. No comparison sees it unless a case reaches that line.
+  Look for it in the original after the last card: `grep -rn "u32 *\*)" src`. Random play with every feature switched on found the one in Emerald.
+- `chance` names the random numbers: they depend on the speed of the console, so the port gets the original's. `with_chance` is plain data made from them, such as an encryption key.
+- The port needs three things. `src/hardware` with `asked()`, which the function that reads the buttons calls first. In `examples/play.rs`: `STEPS` and `FOLLOW` as the top of `pipeline/memory.py` says. `qa` writes `examples/parts/memory.rs` itself.
+
+In one big game 99% of the pictures of the intro were right, and the first comparison of memory found a wait in the port that made every change of the map take longer.
+
 The emulator also works by itself, for GBA, DS, 3DS, PSP and PlayStation 2 games:
 
 ```powershell
@@ -151,7 +180,8 @@ Then look for crashes. Many copies of the game play at once with random buttons,
 rom2rust swarm RUST_PROJECT 40
 ```
 
-It lists each kind of crash with its place in the code, what the game did last, and the command that plays it again. A game made with `rom2rust game`
+It lists each kind of crash with its place in the code, what the game did last, and the command that plays it again. Every second game plays as the app does at x10 (`FAST=10`), where
+most frames have no sound. A game made with `rom2rust game`
 has `examples/swarm.rs`; add to it what takes your game to other places, or it stays in the first menus. In one big game the first round had 30 crashes in 40
 games, although every card had passed: mostly values that one card writes and another reads. Fix one kind, then use new seeds, until rounds stay clean.
 
@@ -186,6 +216,16 @@ original send mistakes back to it. The project is saved next to the file, as `sc
 - For C and C++, suggested inputs with accented or other non-ASCII arguments are left out: Windows passes them in its old encoding.
 - One model goes first and a second takes over when it is stuck. Both, and the number of attempts, are at the top of `pipeline/translate.py`.
 - Whole folders and files over 60,000 characters go through `split`.
+
+## Which ROM is this?
+
+```powershell
+rom2rust identify game.gba FOLDER_WITH_KNOWN_ROMS
+```
+
+It recognizes unchanged games, and finds the known ROM that shares most with this one: how many functions and how much of the pictures, text and other data. With symbols next to the known ROM
+(`.elf`, `.map`, `.sym`) the functions that both have get their names, and `split` uses these names. What it has learned about a ROM stays in `output/known/`. For GBA, DS, Game Boy and Game Boy Color, also in a `.zip`.
+A name is only given when the code is the same and stands in the same order; short functions also need a neighbour that fits.
 
 ## Cartridge ROMs
 
@@ -244,6 +284,8 @@ that platform, the checks, and the files and lines of the original where the scr
 | Gamepad support that is copied into projects | `controller_files/` |
 | Values from the real game for the comparison | `pipeline/real.py` |
 | How the original GBA, DS, 3DS, PSP or PlayStation 2 game is played | `pipeline/emulate.py`. The emulators: `headless/` |
+| How ROMs are recognized, and names from related ones | `pipeline/relatives.py` |
+| Memory of the original and the port side by side | `pipeline/memory.py`, addresses of unchanged games: `rom_files/places.json` |
 | How a cartridge ROM is opened | `pipeline/roms.py`, `ghidra_scripts/PrepareRom.java`, `FinishRom.java` |
 | What is exported from Ghidra | `ghidra_scripts/ExportPseudoC.java` |
 | Translating one file: models, attempts, allowed crates, languages | `pipeline/translate.py` |
@@ -321,17 +363,28 @@ For a GBA ROM the same commands work without any source code: `split` the ROM, t
 - The test needs no emulator: `src/gba.rs` plays the notes back to the Rust port. A call to another function gets the recorded answer, so cards can be ported in any order.
 - In the port, memory has the same addresses as in the game: `m.u16(0x03005144)`. `src/GUIDE.md` in the Rust project explains it, with an example. The local models get the same text.
 - C from Ghidra does not always show whether numbers count as signed. Where that is unclear, the C has a mark: `</*u32*/` or `>>/*i32*/`. Brackets are added where the order of a calculation is easily misread.
-- Ghidra overlooks some arguments and results. Before the first card, a quick look at the whole ROM finds missing arguments in registers, and callers tell which "void" functions return something.
+- Ghidra overlooks some arguments and results. Before the first card, the exact instructions and a quick look at the whole ROM show which registers a function reads
+  without being given them, and callers tell which "void" functions return something. Registers that only hand-written code uses for this (r4 to r11) are passed and compared too.
+- The functions of a whole round of cards are run at the same time, in small groups on half of the processor's cores.
 - Values from the real game help to reach more code. Play the ROM first and keep the memory in the folder `snapshot` of the work folder; the comparison starts from it:
   `rom2rust emulate game.gba --frames 3600 --at 3600 --ram --out WORK_FOLDER/snapshot`
 - A function that never ends (it waits for something, or shows a last screen) is compared up to its 200th call, or up to the place where it only waits. What comes after that is not compared.
   One with big lists on the stack gets more room. When `record.c` learns more, raise `RECORDER` in `pipeline/rom_calls.py`: only the ROM cards that were set aside for it are tried again.
-- Not covered: functions that wait for interrupts without calling anything, copies that wait for the screen or the sound, and functions that get values in registers no normal function uses. They are set aside with
+- Some functions only work with what others left in registers or on the stack, or read where there is no memory. When no other input works, both sides get the same leftovers, and 0 where nothing is.
+  That is weaker than the usual comparison: a real console reads something else there.
+- A function that sleeps until an interrupt gets one: what it looks at changes after a few rounds. A main function that never comes back is compared up to a number of calls.
+- Hand-written functions that share their endings (division, floating point) each get all the code that they run.
+- Not covered: the start code that sets up the console, functions that wait for an interrupt in a loop of their own, and copies that wait for the screen or the sound. They are set aside with
   the reason. A function that nothing in the ROM seems to call is not found at all.
+- `split` also keeps the memory of the game after two minutes in `snapshot/` of the work folder, and the recorder starts every function from there. To use a better moment (a save, a fight), put the files
+  that the emulator writes with `--ram` there before `run`.
+- Start-up code is compared too: the recorder follows it through the interrupt mode and up to the call of the program itself, which never comes back.
 - Functions are written without a model: `pipeline/lift.py` turns the exact machine instructions into Rust. `run --models none` uses it.
 - The data gets cards too (`pipeline/rom_data.py`). `split` lets the emulator play the game by itself and notes what the game does with each part of the ROM, finds the game's own
   unpacking function and lets it unpack every block. `work FOLDER data RUST_PROJECT` writes a file for each piece into `assets/` (pictures, maps, sound, colours, text, tables), reads it back
-  and compares it with the ROM. What a piece is for is a good guess; its bytes are proven. A card whose use nobody could see stays amber as "Unknown data".
+  and compares it with the ROM. What nobody saw in use gets its kind from what is known: which
+  function reads it, what stands beside it in the same table, what begins or looks the same, and which bytes usually follow each other (the scripts of a game). Packed blocks that do not say how big they are count when they end exactly
+  where the next piece begins. In records of one sort, the same place holds one kind of data, and the bytes have to allow it: pictures are whole tiles. What a piece is for is a good guess; its bytes are proven. A card whose use nobody could see stays amber as "Unknown data".
 - Only for the GBA so far. ROMs of other consoles are recovered and cut into cards, but their cards need a test written by hand.
 
 ## When is a card done?
@@ -371,6 +424,8 @@ python tests/test_translate.py
 python tests/test_game.py
 python tests/test_swarm.py
 python tests/test_qa.py
+python tests/test_memory.py
+python tests/test_relatives.py
 python tests/test_console.py
 python tests/test_widescreen.py
 python tests/test_roms.py

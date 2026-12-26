@@ -291,7 +291,7 @@ void Back(void) { Copy((void *)(gHalf[0] | (gHalf[1] << 16))); }
             runner.run([str(work), str(port), "--models", "none"], ask=ask)
             self.assertEqual(asked, [])
             state = {k: v.get("reason") for k, v in cards._load(work)[1].items()}
-            self.assertIn(runner.REST, state.values())
+            self.assertTrue(any(x.startswith(runner.REST) and "Twice" in x for x in state.values()), state)
             runner.run([str(work), str(port), "--models", "Quick"], ask=ask)
         self.assertTrue(asked)
         for prompt in asked:

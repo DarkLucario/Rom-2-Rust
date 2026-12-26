@@ -154,7 +154,7 @@ mod tests {
             for at in [0x1E22, 4, 0x4000] {
                 let (b, h, w, d) = (null(at) as *mut u8, null(at) as *mut u16, null(at) as *mut u32, null(at) as *mut [u64; 4]);
                 h.write_unaligned(7); w.write_unaligned(9); d.write_unaligned([1; 4]); *b += 1;
-                assert_eq!((*b, h.read_unaligned() as i32, w.read_unaligned(), d.read_unaligned()), (0, 0, 0, [0; 4]), "{at:x}");
+                assert_eq!((b.read_volatile(), h.read_unaligned() as i32, w.read_unaligned(), d.read_unaligned()), (0, 0, 0, [0; 4]), "{at:x}");
             }
         }
         assert!(!super::places().is_empty());

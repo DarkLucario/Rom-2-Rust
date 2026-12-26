@@ -107,7 +107,9 @@ def pack(obj: Object) -> tuple[bytes, dict]:
                 outside.add(name)
             links.append((off, target, add))
         links_n += len(links)
-        out += struct.pack("<III", obj.sections[i][8], len(body), len(links)) + b"".join(struct.pack("<IIq", *x) for x in links)
+        # The highest bit: the game may write to it (a variable with a first value). Constants with pointers can look so too, but have a name of their own.
+        writes = obj.sections[i][2] & 1 and not obj.names[i].startswith((".data.rel.ro", ".rodata"))
+        out += struct.pack("<III", obj.sections[i][8] | (0x8000_0000 if writes else 0), len(body), len(links)) + b"".join(struct.pack("<IIq", *x) for x in links)
         bodies.append(bytes(body))
     rows = [(EXTERNAL, 0, n, False) for n in index] + names
     out += struct.pack("<I", len(rows)) + b"".join(struct.pack("<IIBH", c, o, local, len(n.encode())) + n.encode() for c, o, n, local in rows)
@@ -424,6 +426,8 @@ def install(project: Path, keep: Path, lost: list[str] | None = None) -> list[st
     names = dict(sorted((n, f"{unit_name(file)}:{own}" if file else n) for own, file, n in re.findall(r"^// ITEM \w+\n/// C: [^\n]*?(?:, (\w+) of ([\w/.-]+))?\npub static (\w+): Global<", globals_.read_text("utf-8"), re.M))) if globals_.is_file() else {}
     one_address(project)
     code = _code(project, units, set(names), lost)
+    if not globals_.is_file():  # only tables so far, no variables. rom2rust console asks for them to be written again
+        common = common.replace("crate::c_globals::room(c.bytes.len() + 16, 16, 1) as usize", "Box::leak(vec![0u128; c.bytes.len() / 16 + 1].into_boxed_slice()).as_mut_ptr() as usize")
     text = common + "\nstatic UNITS: &[(&str, &[u8])] = &[\n" + "".join(f'    ("{u}", include_bytes!("data/{u}.bin")),\n' for u in units) + "];\n"
     text += "\n/// Connect the variables of c_globals.rs to their starting values. Call this once, before the program starts.\npub fn connect() {\n" \
         + "".join(f'    if let Some(at) = find("{own}") {{ crate::c_globals::{n}.bind(at.cast()); }}\n' for n, own in ((n, own.replace("__", ".", 1) if own == n and "__" in own else own) for n, own in names.items())) + "}\n" \

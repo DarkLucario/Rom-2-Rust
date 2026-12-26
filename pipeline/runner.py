@@ -882,6 +882,14 @@ def _ready(dest: Path, cid: str, project: Path, say, made: dict | None = None) -
     return ""
 
 
+def _left(dest: Path, cid: str) -> str:
+    """The reason that a card is left for a model, with the functions that are not right yet."""
+    file = dest / DATA / "run" / (cid + ".json")
+    wrong = json.loads(file.read_text("utf-8")).get("wrong") or {} if file.is_file() else {}
+    said = "; ".join(f"{n}: {' '.join(str(why).split(chr(10), 2)[1:2])}" for n, why in wrong.items())
+    return REST + (f" ({said})" if said else "")
+
+
 def _once_more(dest: Path, card: "Card", turns: dict[str, dict]) -> str:
     """A card that is not right yet. What the pipeline can repair by itself is repaired, and the card goes into the next build: `again`. When a second
     look finds nothing to repair, a model has to do it: `rest`. A card without results did not get as far as the comparison: `alone`."""
@@ -920,7 +928,8 @@ def _several(dest: Path, project: Path, chosen: list[str], most: int, say, stop,
                     got.append((cid, state))
                     continue
                 card = Card(dest, cid, project)
-            except (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired):  # on its own it says what is wrong
+            except (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired) as e:  # on its own it gets another chance
+                tell(f"It gets a turn alone: {type(e).__name__}: {str(e)[:300]}")
                 got.append((cid, "alone"))
                 continue
             if not batch.ready(card.made):
@@ -1074,7 +1083,7 @@ def _run(dest: Path, project: Path, models: list[str], o: dict, ask) -> str:
     prepared: batch.Ahead | None = None
     if models[0] != NONE:  # what a run without a model left over
         data, status = cards._load(dest)
-        if rest := [k for k, v in status.items() if v.get("reason") == REST]:
+        if rest := [k for k, v in status.items() if v.get("reason", "").startswith(REST)]:
             cards._save(dest, {k: v for k, v in status.items() if k not in rest})
     say(f"Run: {'without a model' if models[0] == NONE else models[0]}" + (f", then {second}" if second else "") + (f". Only the group {o['group']}." if o["group"] else ""))
     try:
@@ -1131,7 +1140,7 @@ def _run(dest: Path, project: Path, models: list[str], o: dict, ask) -> str:
                         elif got == "again":
                             again.append(cid)
                         elif got == "rest":
-                            cards.block(dest, cid, REST)
+                            cards.block(dest, cid, _left(dest, cid))
                             counts["blocked"] += 1
                         elif got != "cut":
                             counts[got] += 1
@@ -1164,7 +1173,7 @@ def _run(dest: Path, project: Path, models: list[str], o: dict, ask) -> str:
                         cards.block(dest, cid, f"{cards.BETTER}: {e}")
                         got = "blocked"
                 if got == "rest":
-                    cards.block(dest, cid, REST)
+                    cards.block(dest, cid, _left(dest, cid))
                     counts["blocked"] += 1
                 elif got == "failed":
                     last = bool(turn)  # with one model only, the card waits for a run with both

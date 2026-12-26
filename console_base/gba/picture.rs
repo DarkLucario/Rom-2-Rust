@@ -27,6 +27,8 @@ pub struct Beside {
     pub piece: unsafe fn(usize, i32, i32) -> u16,
     /// Sprites that repeat, such as rain: first and last picture number, after how many pixels, and whether the pieces join without a gap.
     pub repeats: [Option<(i32, i32, i32, bool)>; 6],
+    /// Another number whenever `piece` or `from_scroll` would answer differently than before. While it stays the same, lines that did not change are not drawn again.
+    pub version: u32,
 }
 pub static mut BESIDE: Option<Beside> = None;
 /// For widescreen on screens that are not a map: what a background shows beside its 240 pixels.
@@ -36,6 +38,16 @@ pub enum Way {
     Empty,
     /// What the console's map holds there. Right for scenery that repeats or is wider than the screen.
     Map,
+    /// The same, but a line that is white from edge to edge goes on white: at the end of a scene that fades to white the next one may already lie in the map.
+    MapOrWhite,
+    /// What is left of this column moves so many pixels to the left. The rest stays where it is, with nothing in between and nothing beside it.
+    /// True: a box that reaches over the column stays in one piece, and its left end moves to the edge.
+    Left(u16, u16, bool),
+    /// What is left of this column moves to the left edge and the rest to the right one, line by line. Between them is what the column has: a box that reaches over it
+    /// gets longer, and where nothing is the layers behind are seen. True: a box over the column stays where it is, for texts.
+    Apart(u16, bool),
+    /// Nothing left of this column or beside the 240 pixels.
+    From(u16),
     /// The picture again, mirrored at the edge. Right for scenery without a direction.
     Mirror,
     /// The outermost so many pixels again and again. Right for patterns.
@@ -55,7 +67,7 @@ pub enum Way {
 }
 /// How each background goes on, and whether sprites are drawn there.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Around { pub ways: [Way; 4], pub sprites: bool }
+pub struct Around { pub ways: [Way; 4], pub sprites: bool, /** From this line on down it is these ways. */ pub below: Option<(u16, [Way; 4])> }
 /// Used where `BESIDE` is not. Neither: the sides stay black.
 pub static mut AROUND: Option<Around> = None;
 /// How far each of the 128 sprites is moved to the right and down, in pixels. For what belongs to an edge of the screen, such as a counter in a corner:
@@ -81,7 +93,7 @@ unsafe fn place(bg: usize) -> [i32; 2] { [0, 4].map(|k| (io(0x28 + (bg - 2) * 16
 #[derive(Clone, Copy, PartialEq)]
 struct View { mode: i32, how: [i32; 4], scroll: [[i32; 2]; 4], start: [[i32; 2]; 2], turn: [[i32; 4]; 2], across: [[i32; 2]; 2], down: [[i32; 2]; 2] }
 /// A sprite: its three numbers, its place, and how it is turned.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Thing { a: i32, b: i32, c: i32, left: i32, top: i32, m: [i32; 4], moved: bool }
 const NO_THING: Thing = Thing { a: 0x200, b: 0, c: 0, left: 0, top: 0, m: [0; 4], moved: false };
 
@@ -123,8 +135,19 @@ static mut SEEN: ([u64; 128], usize, [(i16, i16); 128]) = ([0; 128], usize::MAX,
 static mut NOW: [Thing; 128] = [NO_THING; 128];
 unsafe fn things() -> &'static [Thing; 128] {
     let raw = (sprites_at() as *const [u64; 128]).read_unaligned();
-    if SEEN.1 != SIDE || SEEN.0 != raw || SEEN.2 != MOVED { SEEN = (raw, SIDE, MOVED); NOW = read_things(); }
+    if SEEN.1 != SIDE || SEEN.0 != raw || SEEN.2 != MOVED { SEEN = (raw, SIDE, MOVED); let new = read_things(); stamp(|i| (NOW[i] != new[i]).then_some([NOW[i], new[i]])); NOW = new; }
     &*core::ptr::addr_of!(NOW)
+}
+/// For each line: a number that changes together with any of the sprites on it.
+static mut STAMPS: [u32; 160] = [0; 160];
+static mut STAMP: u32 = 0;
+unsafe fn stamp(changed: impl Fn(usize) -> Option<[Thing; 2]>) {
+    STAMP = STAMP.wrapping_add(1);
+    for t in (0..128).filter_map(changed).flatten() {
+        if t.a & 0x300 == 0x200 { continue; }
+        let high = SIZES[(t.a >> 14 & 3) as usize][(t.b >> 14 & 3) as usize].1 * if t.a & 0x300 == 0x300 { 2 } else { 1 };
+        for y in t.top.max(0)..(t.top + high).min(160) { STAMPS[y as usize] = STAMP; }
+    }
 }
 unsafe fn read_things() -> [Thing; 128] {
     let oam = sprites_at() as *const u16;
@@ -177,6 +200,7 @@ static mut WAITS: ([Thing; 128], [u8; 128]) = ([NO_THING; 128], [0; 128]);
 fn wide_of(t: &Thing) -> i32 { SIZES[(t.a >> 14 & 3) as usize][(t.b >> 14 & 3) as usize].0 * if t.a & 0x300 == 0x300 { 2 } else { 1 } }
 unsafe fn who_waits(now: &[Thing; 128]) {
     let (old, frames) = WAITS;
+    if frames == [0; 128] && old == *now { return; }
     let mut new = [0; 128];
     for (i, t) in now.iter().enumerate() {
         if t.a & 0x300 == 0x200 { continue; }
@@ -185,8 +209,42 @@ unsafe fn who_waits(now: &[Thing; 128]) {
             .map(|(k, o)| ((o.left - t.left).abs() + (o.top - t.top).abs(), k)).min();
         new[i] = match was { Some((far, k)) if far <= FAR * 2 => if old[k].left != t.left { 12 } else { frames[k].saturating_sub(1) }, _ => 0 };
     }
+    stamp(|i| ((frames[i] > 0) != (new[i] > 0)).then_some([now[i]; 2]));
     WAITS = (*now, new);
 }
+
+// ---- What did not change since the last picture is not drawn again. In menus, talks and battles that is nearly everything.
+
+/// All that a line is made of, besides the video memory and the colours.
+#[derive(Clone, Copy, PartialEq)]
+struct Made { view: View, registers: [u16; 8], sprites: u32 }
+/// How the lines in `FRAME` were made. None: a line that has to be drawn again in any case.
+static mut MADE: [Option<Made>; 160] = [None; 160];
+/// The lines in `BETWEEN` that are only their line of `FRAME` with every pixel doubled.
+static mut STILL: [bool; 160] = [false; 160];
+/// The video memory and colours of the last picture, and what lies beside it.
+static mut VIDEO: [u8; 0x1_8000] = [0; 0x1_8000];
+static mut COLOURS: [u16; 512] = [0; 512];
+static mut SIDES: (usize, Option<Around>, Option<(usize, u8, u32, [Option<(i32, i32, i32, bool)>; 6])>) = (usize::MAX, None, None);
+/// The memory is as it was for the last picture; and it stays so while this one is drawn.
+static mut SAME: bool = false;
+static mut STEADY: bool = false;
+unsafe fn same_video() -> bool { *(video() as *const [u8; 0x1_8000]) == VIDEO }
+/// A picture begins.
+unsafe fn compare() {
+    let sides = (SIDE, AROUND, (&*core::ptr::addr_of!(BESIDE)).as_ref().map(|b| (b.piece as usize, b.which, b.version, b.repeats)));
+    let video_same = same_video();
+    if !video_same { VIDEO = *(video() as *const [u8; 0x1_8000]); }
+    let colours_same = *(colours() as *const [u16; 512]) == COLOURS;
+    if !colours_same { COLOURS = *(colours() as *const [u16; 512]); }
+    (SAME, STEADY) = (video_same && colours_same && sides == SIDES, true);
+    SIDES = sides;
+}
+/// The game's own code ran between two lines: has it written to the video memory?
+/// The game may write to it after every line: then all of them are drawn.
+pub(super) unsafe fn loose() { (SAME, STEADY) = (false, false); }
+pub(super) unsafe fn interrupted() { if DRAW && STEADY && !same_video() { (SAME, STEADY) = (false, false); } }
+
 
 static mut THINGS: [Thing; 128] = [NO_THING; 128];
 static mut HALFWAY: [Thing; 128] = [NO_THING; 128];
@@ -407,6 +465,24 @@ fn go_on(way: Way, layer: &mut [u16], side: usize, fine: usize) {
     let to = layer.len() - side;
     match way {
         Way::Map => {}
+        Way::MapOrWhite => if layer[side..to].iter().all(|p| *p == 0x7FFF) { layer.fill(0x7FFF); },
+        Way::Left(column, by, whole) => {
+            let (end, by) = (side + ((column as usize) << fine), ((by as usize) << fine).min(side));
+            if whole && layer[end - 1] != NONE && layer[end] != NONE { return go_on(Way::Frame(1, 1), layer, side, fine); }
+            layer.copy_within(side..end, side - by);
+            layer[..side - by].fill(NONE);
+            layer[end - by..end].fill(NONE);
+            layer[to..].fill(NONE);
+        }
+        Way::Apart(column, whole) => {
+            let at = side + ((column as usize) << fine);
+            if whole && layer[at - 1] != NONE && layer[at] != NONE { return go_on(Way::Empty, layer, side, fine); }
+            let more = if whole { NONE } else { layer[at] };
+            layer.copy_within(side..at, 0);
+            layer.copy_within(at..to, at + side);
+            layer[at - side..at + side].fill(more);
+        }
+        Way::From(column) => { layer[..side + ((column as usize) << fine)].fill(NONE); layer[to..].fill(NONE); }
         Way::Empty => { layer[..side].fill(NONE); layer[to..].fill(NONE); }
         Way::Mirror => for i in 0..side { layer[side - 1 - i] = layer[side + i]; layer[to + i] = layer[to - 1 - i]; },
         Way::Frame(left, right) => {
@@ -498,7 +574,19 @@ unsafe fn draw<const FINE: i32>(v: &View, things: &[Thing; 128], y: i32, out: &m
         if !shown[b] { continue; }
         let layer = &mut *layers[b];
         layer.fill(NONE);
-        if mode == 0 || mode == 1 && b < 2 { plain::<FINE>(v, b, y, side, layer) } else { turned::<FINE>(v, b, y, side, layer) }
+        if mode == 0 || mode == 1 && b < 2 {
+            if FINE == 1 && v.how[b] & 0x40 == 0 {
+                // Half a pixel to the side only says where the pairs begin. So it is enough to look every pixel up once.
+                let odd = (v.scroll[b][0] & 1) as usize;
+                let mut whole = *v;
+                whole.scroll[b] = v.scroll[b].map(|s| s >> 1);
+                let mut one = [NONE; MOST + 1];
+                let one = &mut one[..wide / 2 + odd];
+                plain::<0>(&whole, b, (y + v.scroll[b][1] >> 1) - whole.scroll[b][1], side >> 1, one);
+                if odd == 0 { for (two, p) in layer.chunks_exact_mut(2).zip(one.iter()) { two.fill(*p); } }
+                else { layer[0] = one[0]; for (two, p) in layer[1..].chunks_mut(2).zip(one[1..].iter()) { two.fill(*p); } }
+            } else { plain::<FINE>(v, b, y, side, layer) }
+        } else { turned::<FINE>(v, b, y, side, layer) }
         // Texts are made for 240 pixels. What fills those from edge to edge goes on beside them.
         if b == 0 && BESIDE.is_some() && AROUND.is_none() && side > 0 {
             let (from, to) = (side as usize, wide - side as usize);
@@ -510,7 +598,7 @@ unsafe fn draw<const FINE: i32>(v: &View, things: &[Thing; 128], y: i32, out: &m
                 layer[to..].fill(right);
             } else { go_on(Way::Mirror, layer, from, FINE as usize); }
         }
-        if let (true, false, Some(around)) = (side > 0, BESIDE.is_some_and(|m| m.which >> b & 1 != 0), AROUND) { go_on(around.ways[b], layer, side as usize, FINE as usize); }
+        if let (true, false, Some(around)) = (side > 0, BESIDE.is_some_and(|m| m.which >> b & 1 != 0), AROUND) { go_on(around.below.filter(|l| y >> FINE >= l.0 as i32).map_or(around.ways, |l| l.1)[b], layer, side as usize, FINE as usize); }
     }
     let has_sprites = screen & 0x1000 != 0;
     if has_sprites || screen & 0x8000 != 0 { hole.fill(0); }
@@ -592,21 +680,27 @@ pub unsafe fn line(y: usize) {
     if SIDE > 0 && y == 0 { who_waits(now); }
     if SMOOTH && y == 0 { MOVES = [false; 160]; HALFWAY = halfway(now, &THINGS, &mut MOVES); THINGS = *now; }
     let fine = &mut BETWEEN[y * wide * 4..][..wide * 4];
-    if reg(0) & 0x80 != 0 { out.fill(0x7FFF); if SMOOTH { fine.fill(0x7FFF); } PAST[y] = None; return; }
+    if y == 0 { compare(); }
+    if reg(0) & 0x80 != 0 { (MADE[y], STILL[y]) = (None, false); out.fill(0x7FFF); if SMOOTH { fine.fill(0x7FFF); } PAST[y] = None; return; }
     let v = View::now();
-    draw::<0>(&v, now, y as i32, out);
+    let steady = STEADY && *(colours() as *const [u16; 512]) == COLOURS;
+    let made = Some(Made { view: v, registers: [0, 0x48, 0x4A, 0x4C, 0x50, 0x52, 0x54, 0x4E].map(|r| *io(r)), sprites: STAMPS[y] });
+    let kept = SAME && steady && MADE[y] == made;
+    MADE[y] = if steady { made } else { None };
+    if !kept { draw::<0>(&v, now, y as i32, out); }
     if SMOOTH {
         let mid = v.halfway(&PAST[y].unwrap_or(v));
         let (up, down) = fine.split_at_mut(wide * 2);
-        if mid == v.halfway(&v) && !MOVES[y] {
+        let still = mid == v.halfway(&v) && !MOVES[y];
+        if still && kept && STILL[y] {} else if still {
             for (to, from) in up.chunks_exact_mut(2).zip(out.iter()) { to.fill(*from); }
             down.copy_from_slice(up);
         } else {
             draw::<1>(&mid, &HALFWAY, y as i32 * 2, up);
             if twice(&mid, &HALFWAY, y as i32) { down.copy_from_slice(up); } else { draw::<1>(&mid, &HALFWAY, y as i32 * 2 + 1, down); }
         }
-        PAST[y] = Some(v);
-    } else { PAST[y] = None; }
+        (PAST[y], STILL[y]) = (Some(v), still);
+    } else { (PAST[y], STILL[y]) = (None, false); }
     if SIDE > 0 && BESIDE.is_none() && AROUND.is_none() {
         for row in std::iter::once(out).chain(if SMOOTH { [Some(()); 2] } else { [None; 2] }.into_iter().flatten().zip(fine.chunks_exact_mut(wide * 2)).map(|x| x.1)) {
             let (n, s) = (row.len(), SIDE * (row.len() / wide));
@@ -630,7 +724,7 @@ mod tests {
             super::super::MEMORY = [0x400, 0x400, 0x18000, 0x400].map(|n| Box::leak(vec![0u64; n / 8].into_boxed_slice()).as_ptr() as usize);
             for i in 0..32 { *video().add(32 + i) = 0x11; }
             *colours().add(1) = 0x1234;
-            BESIDE = Some(Beside { from_scroll: none, which: 14, piece: one, repeats: [None; 6] });
+            BESIDE = Some(Beside { from_scroll: none, which: 14, piece: one, repeats: [None; 6], version: 0 });
             for side in [5, 8, 22] {
                 let mut out = vec![NONE; 240 + side * 2];
                 plain::<0>(&view(), 1, 0, side as i32, &mut out);
@@ -646,6 +740,20 @@ mod tests {
         let mut floating = vec![9, NONE, 1, 2, 3, 9];
         go_on(Way::Split(2), &mut floating, 1, 0);
         assert_eq!(floating, [NONE, NONE, 1, 2, 3, NONE]);
+    }
+    #[test] fn the_left_part_moves_to_the_edge() {
+        let line = [9, 9, 9, 1, 2, 5, 6, 7, 9, 9, 9];
+        let run = |way, mut l: Vec<u16>| { go_on(way, &mut l, 3, 0); l };
+        const N: u16 = NONE;
+        assert_eq!(run(Way::Left(2, 3, false), line.to_vec()), [1, 2, N, N, N, 5, 6, 7, N, N, N]);
+        assert_eq!(run(Way::Left(2, 1, false), line.to_vec()), [N, N, 1, 2, N, 5, 6, 7, N, N, N]);
+        assert_eq!(run(Way::Left(2, 3, true), vec![9, 9, 9, 1, 2, 2, 2, N, 9, 9, 9]), [1, 2, 2, 2, 2, 2, 2, N, N, N, N]);
+        assert_eq!(run(Way::Apart(2, false), line.to_vec()), [1, 2, 5, 5, 5, 5, 5, 5, 5, 6, 7]);
+        assert_eq!(run(Way::Apart(2, true), vec![9, 9, 9, N, 1, N, 6, N, 9, 9, 9]), [N, 1, N, N, N, N, N, N, N, 6, N]);
+        assert_eq!(run(Way::Apart(2, true), line.to_vec()), [N, N, N, 1, 2, 5, 6, 7, N, N, N]);
+        assert_eq!(run(Way::From(2), line.to_vec()), [N, N, N, N, N, 5, 6, 7, N, N, N]);
+        assert_eq!(run(Way::MapOrWhite, line.to_vec()), line);
+        assert_eq!(run(Way::MapOrWhite, vec![0, 0, 0, 0x7FFF, 0x7FFF, 0, 0, 0]), [0x7FFF; 8]);
     }
     #[test] fn room_in_several_places() {
         let mut line = vec![9; 3]; line.extend([1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 6, 4, 4, 7, 1]); line.extend([9; 3]);
