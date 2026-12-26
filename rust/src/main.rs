@@ -3,7 +3,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use rom2rust::common::{self, Res};
-use rom2rust::{bench, controller, doctor, emulate, flame, game, history, leash, platforms, record, start_page};
+use rom2rust::{bench, controller, doctor, emulate, flame, game, history, intake, leash, platforms, record, relatives, start_page};
 
 type Work<'a> = Box<dyn FnOnce() -> Res<u32> + 'a>;
 
@@ -16,6 +16,8 @@ fn command<'a>(root: &'a Path, args: &'a [OsString], paths: &'a [PathBuf]) -> Op
         ("game", [folder]) => Box::new(|| game::create(root, folder).map(say)),
         ("history", [folder]) => Box::new(|| history::show(folder).map(say)),
         ("history", [folder, on]) if on == Path::new("on") => Box::new(|| history::enable(folder).map(say)),
+        ("identify", [rom, places @ ..]) => Box::new(|| relatives::identify(root, rom, places).map(say)),
+        ("intake", [path]) => Box::new(|| intake::intake(root, path, None).map(|_| 0)),
         ("platforms", _) => Box::new(|| platforms::list(root).map(|()| 0)),
         ("doctor", _) => Box::new(|| doctor::show(root)),
         (name @ ("home" | "report"), _) => {
