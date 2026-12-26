@@ -285,7 +285,7 @@ def _named(line: str, known: dict[int, str]) -> str:
 
 def decompile(binary: Path, out: Path, minutes: int = 60) -> Path:
     """Recover pseudo-C from a readable binary with the installed Ghidra. Encrypted input is refused."""
-    from pipeline import relatives, roms
+    from pipeline import relatives, rom_data, roms
     from pipeline.intake import detect_platform, encrypted_program
     if reason := encrypted_program(binary):
         raise ValueError("There is nothing to split: " + reason)
@@ -301,7 +301,7 @@ def decompile(binary: Path, out: Path, minutes: int = 60) -> Path:
             binary.with_suffix(".map").touch()
         platform = detect_platform(binary)[0]
         before, after, notes = [], ["-postScript", "AnalyzePs3Binary.java"] if platform == "ps3" else [], []
-        if rom := roms.prepare(binary, platform):
+        if rom := roms.prepare(binary, platform, rom_data.memory(binary, out) if platform == "gba" else ""):
             known = relatives.names(binary) if platform in ("gba", "nds") else {}
             rom.plan = [_named(line, known) for line in rom.plan]
             binary, before, after = roms.ghidra_arguments(rom, binary.stem, Path(tmp))

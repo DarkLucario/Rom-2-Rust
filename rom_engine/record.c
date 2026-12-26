@@ -132,6 +132,7 @@ static u32 copying;        /* the hardware copies so many bytes from here on */
 static int lostBy;         /* the number of that call */
 static struct { int call; u32 to; } unfilled[256]; /* calls that could not run, and the places on the stack of their caller that they got */
 static int unfilledCount;
+static int oddly;          /* numbers at addresses that do not fit their size count, as the console reads and writes them. Only when nothing else works: mostly it is a random pointer */
 static int loose;          /* what was left in registers and on the stack may count, and there is a 0 where no memory is */
 static u32 room = STACK;   /* the free stack of this function. More only when it needs that: the program can have its own data there */
 static const char* full = ""; /* which limit was reached */
@@ -321,12 +322,14 @@ static void store(u32 address, u32 v, int size) {
 	for (int i = 0; i < size; ++i) change(f + i, (u8) (v >> i * 8));
 }
 
-/* A number at an address that does not fit its size gives turned bytes, or goes to another place. No working program does that: not an input to test with. */
-static u32 load32(struct ARMCore* c, u32 a, int* t) { (void) c; (void) t; if (a & 3) bad(a); return load(a, 4); }
-static u32 load16(struct ARMCore* c, u32 a, int* t) { (void) c; (void) t; if (a & 1) bad(a); return load(a, 2); }
+/* A number at an address that does not fit its size gives turned bytes, or goes to the place before it. Few programs do that, some of them on purpose: not an input to test with
+ * as long as there are others. gba.rs has the same in load16, load32, store16 and store32. */
+static u32 turn(u32 v, u32 bits) { return bits ? v >> bits | v << (32 - bits) : v; }
+static u32 load32(struct ARMCore* c, u32 a, int* t) { (void) c; (void) t; if (a & 3 && !oddly) bad(a); return turn(load(a, 4), (a & 3) * 8); }
+static u32 load16(struct ARMCore* c, u32 a, int* t) { (void) c; (void) t; if (a & 1 && !oddly) bad(a); return turn(load(a, 2), (a & 1) * 8); }
 static u32 load8(struct ARMCore* c, u32 a, int* t) { (void) c; (void) t; return load(a, 1); }
-static void store32(struct ARMCore* c, u32 a, int32_t v, int* t) { (void) c; (void) t; if (a & 3) bad(a); else store(a, v, 4); }
-static void store16(struct ARMCore* c, u32 a, int16_t v, int* t) { (void) c; (void) t; if (a & 1) bad(a); else store(a, (u16) v, 2); }
+static void store32(struct ARMCore* c, u32 a, int32_t v, int* t) { (void) c; (void) t; if (a & 3 && !oddly) bad(a); else store(a, v, 4); }
+static void store16(struct ARMCore* c, u32 a, int16_t v, int* t) { (void) c; (void) t; if (a & 1 && !oddly) bad(a); else store(a, (u16) v, 2); }
 static void store8(struct ARMCore* c, u32 a, int8_t v, int* t) { (void) c; (void) t; store(a, (u8) v, 1); }
 
 static u32 many(struct ARMCore* c, u32 address, int mask, enum LSMDirection direction, int write) {
@@ -440,6 +443,7 @@ static void hle(int number) {
 		break;
 	}
 	case 17: case 18: {
+		if (!(r[0] & 0x0E000000)) break;  /* the BIOS does not unpack itself: it does nothing */
 		u32 from = r[0], to = r[1], head = load(from, 4), left = head >> 8, start = to;
 		if ((head & 0xF0) != 0x10) { bad(from); return; }
 		static u8 done[1 << 16];
@@ -462,7 +466,27 @@ static void hle(int number) {
 		else for (u32 i = 0; i + 1 < left; i += 2) store(start + i, done[i] | done[i + 1] << 8, 2);
 		break;
 	}
+	case 19: {  /* Huffman: a tree of bytes, then bits that lead through it. The numbers at its ends have 4 or 8 bits. */
+		if (!(r[0] & 0x0E000000)) break;
+		u32 from = r[0] & ~3u, to = r[1], head = load(from, 4), left = head >> 8, bits = head & 15, tree = from + 5, at = tree, word = 0, seen = 0;
+		if ((head & 0xF0) != 0x20 || (bits != 4 && bits != 8)) { bad(from); return; }
+		if (left > 0x10000) { tooMuch("a block to unpack"); return; }
+		from = tree + load(from + 4, 1) * 2 + 1;
+		for (u32 n = 0; n < left && state == FINE; from += 4) {
+			u32 way = load(from, 4);
+			for (int i = 0; i < 32 && n < left && state == FINE; ++i, way <<= 1) {
+				u32 node = load(at, 1), right = way >> 31;
+				at = (at & ~1u) + (node & 63) * 2 + 2 + right;
+				if (!(node & (right ? 0x40 : 0x80))) continue;
+				word |= (load(at, 1) & ((1u << bits) - 1)) << seen;
+				at = tree;
+				if ((seen += bits) == 32) { store(to + n, word, 4); n += 4; word = seen = 0; }
+			}
+		}
+		break;
+	}
 	case 20: case 21: {
+		if (!(r[0] & 0x0E000000)) break;
 		u32 from = r[0], to = r[1], head = load(from, 4), left = head >> 8, n = 0, held = 0;
 		if ((head & 0xF0) != 0x30) { bad(from); return; }
 		if (left > 0x10000) { tooMuch("a block to unpack"); return; }
@@ -478,6 +502,19 @@ static void hle(int number) {
 		}
 		break;
 	}
+	case 22: case 23: case 24: {  /* each number is the difference to the one before it: bytes, bytes written in pairs, or 16 bits */
+		if (!(r[0] & 0x0E000000)) break;
+		u32 from = r[0] & ~3u, to = r[1], left = load(from, 4) >> 8, size = number == 24 ? 2 : 1, sum = 0, held = 0;
+		if (left > 0x20000) { tooMuch("a block to unpack"); return; }
+		from += 4;
+		for (u32 n = 0; n < left && state == FINE; n += size) {
+			sum += load(from + n, size);
+			if (number != 23) store(to + n, sum, size);
+			else if (n & 1) store(to + n - 1, held | (sum & 0xFF) << 8, 2);
+			else held = sum & 0xFF;
+		}
+		break;
+	}
 	default: break; /* sound, sleep, reset: nothing that one function can be tested with */
 	}
 }
@@ -490,6 +527,7 @@ static int biosTakes(int n) {
 
 static u32 calls[4096]; /* where the arguments of each call are in the record */
 static int callCount;
+static u32 afterCall;   /* the size of the record after the last call */
 
 /* The end of a call. The arguments were taken before it. The lowest TOP bytes of the stack held some of them. */
 static void endCall(int count, const u32* args, u32 top, int more) {
@@ -535,6 +573,7 @@ static void swi(struct ARMCore* c, int number) {
 	put32(number >= 6 && number <= 10 ? c->gprs[0] : 0);
 	put32(number == 6 || number == 7 ? c->gprs[1] : 0);
 	put32(number == 6 || number == 7 ? c->gprs[3] : 0);
+	afterCall = outSize;
 }
 static void swi32(struct ARMCore* c, int number) { swi(c, number > 0xFFFF ? number >> 16 : number); }
 static void illegal(struct ARMCore* c, u32 opcode) { (void) c; (void) opcode; if (state == FINE) state = LOST; }
@@ -666,7 +705,9 @@ static int isBridge(u32 pc) {
 	return op == 0xE12FFF1C || (op & 0xFFFFF000) == 0xE59FC000 || op >> 24 == 0xEA || (op & 0xFFFFF000) == 0xE51FF000;
 }
 
-/* BITS says which parts that the function should not look at get a second kind of garbage: registers 0 to 12, the free stack, the stack above. */
+/* BITS says which parts that the function should not look at get a second kind of garbage: registers 0 to 12, the free stack, the stack above.
+ * With PORT the registers that a function has to give back are 0, as in the Rust of lift.py. */
+enum { PORT = 1 << 15 };
 static void play(const struct Case* c, u32 bits) {
 	static u8 real[DEEPEST + ABOVE], old[MAX_POKES][4];
 	int stack = flat(SP0 - room);
@@ -674,7 +715,7 @@ static void play(const struct Case* c, u32 bits) {
 	playing = c;
 	state = FINE; depth = given = failed = unfilledCount = waited = 0; seenAt = 0; faultAt = lostAt = lostMore = 0; lowest = calleeLow = SP0;
 	undone = inputCount = ownCount = calleeCount = spiedCount = sources = compares = edgeCount = codeCount = callCount = 0;
-	outSize = headSize = 0;
+	outSize = headSize = afterCall = 0;
 	++run; ++stamp;
 	memset(polled, 0, sizeof(polled)); memset(polledDeep, 0, sizeof(polledDeep));
 	garbage = c->id; shape = trail = 0;
@@ -686,7 +727,8 @@ static void play(const struct Case* c, u32 bits) {
 	memset(&cpu.regs, 0, sizeof(cpu.regs));
 	cpu.cpsr.priv = MODE_SYSTEM; cpu.privilegeMode = MODE_SYSTEM;
 	for (int i = 0; i < 13; ++i) cpu.gprs[i] = (mix(garbage, i + 5000) ^ (0u - (bits >> i & 1))) | 0x40000000u;
-	turned = bits ? 0xFFFFFFFFu : 0;
+	if (bits & PORT) memset(&cpu.gprs[4], 0, 9 * 4);
+	turned = bits & 0x7FFF ? 0xFFFFFFFFu : 0;
 	for (int i = 0; i < c->pokes; ++i) if (c->poke[i].kind == MEM) {
 		int f = flat(c->poke[i].at);
 		memcpy(old[i], mem + f, 4);
@@ -700,7 +742,7 @@ static void play(const struct Case* c, u32 bits) {
 	cpu.gprs[ARM_SP] = SP0;
 	cpu.gprs[ARM_LR] = RET | now->thumb;
 	go(now->address, now->thumb);
-	u32 steps = 0, before = 0, ended = 0, afterCall = 0, bridge = 0, bridgeThumb = 0, hops = 0;
+	u32 steps = 0, before = 0, ended = 0, bridge = 0, bridgeThumb = 0, hops = 0;
 	struct ARMRegisterFile atBridge;
 	while (state == FINE) {
 		u32 pc = at(), lr = cpu.gprs[ARM_LR];
@@ -951,6 +993,11 @@ static int keep(const struct Case* one, int always) {
 		}
 		return 1;
 	}
+	/* Both kinds of garbage can lead to the same by chance, and what the port has there does not: an index past the end of a list on the stack finds the saved registers. */
+	if (!loose) {
+		play(one, PORT);
+		if (state != FINE || outSize != firstOut || callCount != firstCalls || memcmp(calls, wasCalls, firstCalls * 4) || !alike(first)) { ++unstable; return 1; }
+	}
 	for (int i = 0; i < jumps; ++i) edgeGood[wasEdge[i]] = 1;
 	for (int i = 0; i < codes; ++i) covered[wasCode[i]] = 1;
 	if (recordCount == sizeof(records) / sizeof(records[0])) return 1;
@@ -1026,7 +1073,8 @@ static void learn(const char* folder, int runs) {
 	int done, firstEnds[5], firstUnstable = 0;
 	u32 total = 0, firstCulprits = 0, firstStuck = 0, firstFault = 0;
 	for (int i = 0; i < fnCount; ++i) fns[i].slow = 0;  /* what was slow for the function before this one can be quick here: the result must not depend on the order */
-	for (loose = 0; loose < 2; ++loose) {  /* first with strict rules */
+	for (int level = 0; level < 3; ++level) {  /* first with strict rules */
+		oddly = level > 0; loose = level > 1;
 		room = STACK; cutAfter = 0; full = "";
 		while ((done = tryOut(runs)) < 0) { forget(); room = room == STACK ? 0x1400 : room == 0x1400 ? 0x2800 : DEEPEST; full = ""; }
 		/* It never comes back, or does too much for one record, as the main function of a program does: compare what it does up to a number of calls. */
@@ -1038,11 +1086,11 @@ static void learn(const char* folder, int runs) {
 			if (done < 0) done = 0;
 			if (!recordCount) memcpy(ends, before, sizeof(ends));
 		}
-		if (!loose) { memcpy(firstEnds, ends, sizeof(ends)); firstUnstable = unstable; firstCulprits = culprits; firstStuck = lastStuck; firstFault = lastFault; }
+		if (!level) { memcpy(firstEnds, ends, sizeof(ends)); firstUnstable = unstable; firstCulprits = culprits; firstStuck = lastStuck; firstFault = lastFault; }
 		if (recordCount || runs < 1000) break;  /* few runs: only a first look, which wants to know what is missing */
 	}
 	int isLoose = loose == 1 && recordCount;
-	loose = 0;
+	loose = oddly = 0;
 	if (!recordCount) { memcpy(ends, firstEnds, sizeof(ends)); unstable = firstUnstable; culprits = firstCulprits; lastStuck = firstStuck; lastFault = firstFault; }
 	char path[1024];
 	snprintf(path, sizeof(path), "%s/%08x.rec", folder, now->address);

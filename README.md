@@ -390,6 +390,9 @@ For a GBA ROM the same commands work without any source code: `split` the ROM, t
   the reason. A function that nothing in the ROM seems to call is not found at all.
 - `split` also keeps the memory of the game after two minutes in `snapshot/` of the work folder, and the recorder starts every function from there. To use a better moment (a save, a fight), put the files
   that the emulator writes with `--ram` there before `run`.
+- Code that the program copies to fast memory is found in two ways: from the list in the start-up code, and by comparing the memory of the running game (`snapshot/`) with the ROM.
+- Numbers at addresses that do not fit their size are tried last. The port then does what the GBA does (`load16`, `load32`, `store16`, `store32` in `gba.rs`): some games use it to notice a copied cartridge.
+- After a new `split` of the same ROM the cards can have other numbers. Start the conversion with an empty Rust project and without the old `.rom2rust` folder.
 - Start-up code is compared too: the recorder follows it through the interrupt mode and up to the call of the program itself, which never comes back.
 - Functions are written without a model: `pipeline/lift.py` turns the exact machine instructions into Rust. `run --models none` uses it.
 - The data gets cards too (`pipeline/rom_data.py`). `split` lets the emulator play the game by itself and notes what the game does with each part of the ROM, finds the game's own

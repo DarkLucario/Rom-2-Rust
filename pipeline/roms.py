@@ -109,7 +109,34 @@ GBA_IO = {0x04000000: "REG_DISPCNT  REG_DISPSTAT REG_VCOUNT REG_BG0CNT REG_BG1CN
           0x04000130: "REG_KEYINPUT REG_KEYCNT", 0x04000200: "REG_IE REG_IF REG_WAITCNT  REG_IME"}
 
 
-def copied(data: bytes) -> list[tuple[int, int, int]]:
+def _copied_later(data: bytes, memory: str) -> list[tuple[int, int, int]]:
+    """The same for code that the program itself copies, with whatever it has for that: what stands in the memory of the running game (`memory`: the files of the snapshot, without their
+    endings) just as in the ROM. There must be the start and the end of an ARM function in it, and the program must know the place."""
+    out, known = [], set(array("I", data[:len(data) & ~3]))
+    for name, base in (("iwram", 0x03000000), ("ewram", 0x02000000)):
+        file = Path(f"{memory}.{name}.bin")
+        if not file.is_file():
+            continue
+        ram = file.read_bytes()
+        end = 0
+        for i, w in enumerate(array("I", ram[:len(ram) & ~3])):
+            if (at := i * 4) < end or w >> 16 != 0xE92D or (there := data.find(ram[at:at + 32])) < 0 or there % 4:
+                continue
+            first = last = 0
+            while at + last + 4 <= len(ram) and ram[at + last:at + last + 4] == data[there + last:there + last + 4]:
+                last += 4
+            while at - first - 4 >= end and there >= first + 4 and ram[at - first - 4:at - first] == data[there - first - 4:there - first]:
+                first += 4
+            end = at + last
+            while first and base + at - first not in known:  # what stands before the code is the same by chance
+                first -= 4
+            words = array("I", ram[at - first:end])
+            if base + at - first in known and any(x == 0xE12FFF1E or x & 0xFFFF8000 == 0xE8BD8000 for x in words):
+                out.append((0x08000000 + there - first, base + at - first, first + last))
+    return out
+
+
+def copied(data: bytes, memory: str = "") -> list[tuple[int, int, int]]:
     """Code that the start of a GBA cartridge copies to RAM, where it runs faster: [(address in the ROM, address in RAM, bytes)].
     The start-up code keeps the two addresses and the length side by side. Data is copied the same way, so there must be the start and the end of an ARM function in it."""
     head, out = struct.unpack(f"<{min(len(data), 0x400) // 4}I", data[:min(len(data), 0x400) & ~3]), []
@@ -122,15 +149,21 @@ def copied(data: bytes) -> list[tuple[int, int, int]]:
         words = struct.unpack_from(f"<{size // 4}I", data, at)
         if any(w >> 16 == 0xE92D for w in words) and any(w == 0xE12FFF1E or w & 0xFFFF8000 == 0xE8BD8000 for w in words):
             out.append((source, target, size))
+    for source, target, size in _copied_later(data, memory) if memory else ():
+        if not any(target < to + n and to < target + size for _, to, n in out):
+            out.append((source, target, size))
     return out
 
 
 def _starts_in_ram(data: bytes, parts, called: set) -> set:
     """Functions in copied code that the ROM only points to. Many save no registers, so `arm_functions` does not see them. Such a pointer lies among the ROM's own code,
-    and before the function is the end of another one, or a number that is no instruction."""
+    and before the function is the end of another one, or a number that is no instruction. One that saves registers right after the end of another needs no pointer: the ROM may calculate its place."""
     near = sorted({at >> 12 for _, at, _ in called if at >> 24 == 8})
     pages = {p + d for p in near for d in (-1, 0, 1)}
     found = set()
+    for name, base, body, _ in parts:
+        words = array("I", body[:len(body) & ~3])
+        found |= {(name, base + i * 4, "A") for i, w in enumerate(words) if i and w >> 16 == 0xE92D and (words[i - 1] == 0xE12FFF1E or words[i - 1] & 0xFFFF8000 == 0xE8BD8000)}
     for i, w in enumerate(array("I", data[:len(data) & ~3])):
         if w % 4 or not 0x02000000 <= w < 0x04000000 or (0x08000000 + i * 4) >> 12 not in pages:
             continue
@@ -216,7 +249,7 @@ def _offset_tables(data: bytes, base: int, called: set) -> set:
     return found
 
 
-def gba(data: bytes) -> Rom:
+def gba(data: bytes, memory: str = "") -> Rom:
     if len(data) < 0xC4:
         raise ValueError("This file is too small for a GBA program.")
     data = data.rstrip(b"\xff" if data[-1:] == b"\xff" else b"\0")  # empty space at the end of the cartridge
@@ -234,9 +267,9 @@ def gba(data: bytes) -> Rom:
         if len(data) < 0x40000:
             rom.ram("EWRAM", base + len(data), 0x40000 - len(data))
     else:
-        for source, target, size in copied(data):
+        for source, target, size in copied(data, memory):
             rom.parts.append((("ewram" if target >> 24 == 2 else "iwram") + "_code" + str(len(rom.parts) or ""), target, data[source - base:source - base + size], False))
-            rom.notes.append(f"The start copies {size} bytes of code from 0x{source:08x} to 0x{target:08x}. Its functions are shown where they run.")
+            rom.notes.append(f"The program copies {size} bytes of code from 0x{source:08x} to 0x{target:08x}. Its functions are shown where they run.")
         rom.ram("EWRAM", 0x02000000, 0x40000)
     rom.ram("IWRAM", 0x03000000, 0x8000)
     rom.ram("IO", 0x04000000, 0x400, "rwv")
@@ -484,12 +517,14 @@ def genesis(data: bytes, interleaved: bool = False) -> Rom:
     return rom
 
 
-def prepare(path: Path, platform: str) -> Rom | None:
-    """What Ghidra needs to open this ROM, or None when Ghidra can open the file itself."""
+def prepare(path: Path, platform: str, memory: str = "") -> Rom | None:
+    """What Ghidra needs to open this ROM, or None when Ghidra can open the file itself. `memory`: the running game, see `_copied_later`."""
+    if platform == "gba":
+        return gba(path.read_bytes(), memory)
     if platform == "genesis":
         data = path.read_bytes()
         return genesis(data, path.suffix.lower() == ".smd" and b"SEGA" not in data[0x100:0x110])
-    reader = {"gba": gba, "nds": nds, "nes": nes}.get(platform)
+    reader = {"nds": nds, "nes": nes}.get(platform)
     return reader(path.read_bytes()) if reader else None
 
 

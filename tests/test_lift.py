@@ -48,6 +48,10 @@ class Writing(unittest.TestCase):
         self.assertIn("if r0 == 0u32 { at = 2; continue; }", text)
         self.assertIn("r0 = 7u32;", text)
 
+    def test_a_half_with_its_sign(self):
+        text = self.write(["F\t08000100\tf", "I\t08000100\t08000102\tldrsh r0,[r0]", f"P\tLOAD\tu:0:2\tc:1a1:8\t{R0}", f"P\tINT_SEXT\t{R0}\tu:0:2", "I\t08000102\t-\tbx lr", *BACK])
+        self.assertIn("m.load16s(r0)", text)
+
     def test_calls_go_through_bridges(self):
         text = self.write(["F\t08000100\tf", "I\t08000100\t08000104\tbl 0x08000200", f"P\tCOPY\t{LR}\tc:8000105:4", "P\tCALL\t-\tm:8000200:4", "I\t08000104\t-\tbx lr", *BACK, "T\t08000200\t08000300"])
         self.assertIn("m.reach(sp, 0x08000300,", text)

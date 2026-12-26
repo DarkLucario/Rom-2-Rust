@@ -69,6 +69,8 @@ pub struct Gba {
     pub next: u64,
     /// Where the function for interrupts is, while it runs.
     serving: u32,
+    /// The save chip is an EEPROM, so nothing is where other chips would be.
+    serial: bool,
     pointed: Cell<bool>,
     rom: Vec<u8>,
     memory: Vec<u8>,
@@ -123,7 +125,7 @@ impl Gba {
             let n = rom.len().min(EWRAM);
             memory[..n].copy_from_slice(&rom[..n]);
         }
-        Gba { beside: None, clock: Cell::new(0), next: u64::MAX, serving: 0, pointed: Cell::new(false), rom: if in_ram { Vec::new() } else { rom }, memory, sp: STACK, back: None, flags: 0, kept: [0; 13], ported, hardware: None, test: None }
+        Gba { beside: None, clock: Cell::new(0), next: u64::MAX, serving: 0, serial: false, pointed: Cell::new(false), rom: if in_ram { Vec::new() } else { rom }, memory, sp: STACK, back: None, flags: 0, kept: [0; 13], ported, hardware: None, test: None }
     }
 
     fn load(&self, a: u32, size: u32) -> u32 {
@@ -132,6 +134,9 @@ impl Gba {
         if let Some(b) = &self.beside {
             if a >> 24 == 13 {
                 return 1; // the save chip is ready
+            }
+            if a >> 24 >= 14 && self.serial {
+                return u32::MAX >> (32 - size * 8); // nothing is there when the save chip is an EEPROM. Some games look, to notice a copied cartridge
             }
             if a >> 24 == 4 {
                 let part = |a: u32| b.read(self, a).unwrap_or_else(|| self.peek(a, 2));
@@ -209,6 +214,9 @@ impl Gba {
             return;
         };
         if is_hardware(p) {
+            if p >= SAVE && self.serial {
+                return;
+            }
             if p >= SAVE {
                 size = 1;
             }
@@ -342,6 +350,7 @@ impl Gba {
     /// Run the program from its start-up code with this console around it, until the console stops it by a panic of its own. That one is the result.
     pub fn play(&mut self, start: u32, beside: Box<dyn Beside>) -> Box<dyn std::any::Any + Send> {
         self.beside = Some(beside);
+        self.serial = self.rom.windows(8).any(|w| w == b"EEPROM_V");
         self.memory.fill(0);
         loop {
             (self.sp, self.next, self.back, self.serving) = (STACK, 0, None, 0);
@@ -374,6 +383,14 @@ impl Gba {
             (0..size).for_each(|i| self.store(a + i, v >> (i * 8) & 0xFF, 1));
         }
     }
+
+    /// What the processor's own instructions do at an address that does not fit the size: they turn the bytes of the number around, or write to the place before it.
+    /// `lift.py` writes these. Some games count on it, one to find out whether it runs from a copied cartridge.
+    pub fn load16(&self, a: impl Word) -> u32 { let a = a.word(); self.load(a, 2).rotate_right((a & 1) * 8) }
+    pub fn load16s(&self, a: impl Word) -> u32 { let a = a.word(); if a & 1 == 0 { self.load(a, 2) as u16 as i16 as u32 } else { self.load(a, 1) as u8 as i8 as u32 } }
+    pub fn load32(&self, a: impl Word) -> u32 { let a = a.word(); self.load(a, 4).rotate_right((a & 3) * 8) }
+    pub fn store16(&mut self, a: impl Word, v: impl Word) { self.store(a.word(), v.word(), 2) }
+    pub fn store32(&mut self, a: impl Word, v: impl Word) { self.store(a.word(), v.word(), 4) }
 
     pub fn u8(&self, a: impl Word) -> u8 { self.load(a.word(), 1) as u8 }
     pub fn i8(&self, a: impl Word) -> i8 { self.load(a.word(), 1) as i8 }
@@ -531,6 +548,17 @@ impl Gba {
                 }
             }
             14 | 15 => self.turn_and_stretch(n == 14, a(0), a(1), a(2), a(3)),
+            17..=24 if a(0) & 0x0E00_0000 == 0 => {} // the BIOS does not unpack itself
+            // Each number is the difference to the one before it: bytes, bytes written in pairs, or 16 bits.
+            22..=24 => {
+                let (from, size) = (a(0) & !3, if n == 24 { 2 } else { 1 });
+                let (mut sum, mut held) = (0u32, 0);
+                for i in (0..self.load(from, 4) >> 8).step_by(size as usize) {
+                    sum = sum.wrapping_add(self.load(from + 4 + i, size));
+                    if n != 23 { self.store(a(1) + i, sum, size) } else if i & 1 != 0 { self.store(a(1) + i - 1, held | (sum & 0xFF) << 8, 2) } else { held = sum & 0xFF }
+                }
+            }
+            19 => self.unpack_huffman(a(0) & !3, a(1)),
             17 | 18 | 20 | 21 => {
                 let head = self.load(a(0), 4);
                 let data = if n < 20 { self.unpack_lz(a(0) + 4, (head >> 8) as usize) } else { self.unpack_runs(a(0) + 4, (head >> 8) as usize) };
@@ -568,6 +596,35 @@ impl Gba {
             } else {
                 step * 4
             };
+        }
+    }
+
+    /// A tree of bytes, then bits that lead through it. The numbers at its ends have 4 or 8 bits.
+    fn unpack_huffman(&mut self, from: u32, to: u32) {
+        let head = self.load(from, 4);
+        let (size, bits, tree) = (head >> 8, head & 15, from + 5);
+        assert!(head >> 4 & 15 == 2 && (bits == 4 || bits == 8), "There is no Huffman block at 0x{from:08x}.");
+        let (mut from, mut at, mut word, mut seen, mut n) = (tree + self.u8(from + 4) as u32 * 2 + 1, tree, 0, 0, 0);
+        while n < size {
+            let mut way = self.load(from, 4);
+            from += 4;
+            for _ in 0..32 {
+                let (node, right) = (self.u8(at) as u32, way >> 31);
+                way <<= 1;
+                at = (at & !1) + (node & 63) * 2 + 2 + right;
+                if node & if right != 0 { 0x40 } else { 0x80 } == 0 {
+                    continue;
+                }
+                word |= (self.u8(at) as u32 & ((1 << bits) - 1)) << seen;
+                (at, seen) = (tree, seen + bits);
+                if seen == 32 {
+                    self.store(to + n, word, 4);
+                    (word, seen, n) = (0, 0, n + 4);
+                    if n >= size {
+                        break;
+                    }
+                }
+            }
         }
     }
 

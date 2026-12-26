@@ -283,7 +283,7 @@ def _odd(f: dict) -> str:
     return ""
 
 
-RECORDER = 4  # raise this when record.c can run functions that it could not run before: the ROM cards that were set aside for that get another turn
+RECORDER = 5  # raise this when record.c can run functions that it could not run before: the ROM cards that were set aside for that get another turn
 
 
 def _line(f: dict, wanted: bool) -> str:
@@ -301,7 +301,7 @@ def record(rom: Path, base: int, known: dict[int, dict], wanted: list[int], out:
     pieces = [wanted[k::-(-len(wanted) // PIECE)] for k in range(-(-len(wanted) // PIECE))]  # small ones: a few slow functions must not hold up a whole round
     if len(wanted) < PIECE * 8:
         pieces = [x for k in range(8) if (x := wanted[k::8])]
-    copies = [f"{a:x},{b:x},{n:x}" for a, b, n in roms.copied(rom.read_bytes())] if base == 0x08000000 else []
+    copies = [f"{a:x},{b:x},{n:x}" for a, b, n in roms.copied(rom.read_bytes(), snapshot)] if base == 0x08000000 else []
 
     def attempt(mine: list[int], name: str) -> list[str]:
         """When the recorder itself crashes, only the function that did it is lost."""

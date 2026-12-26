@@ -1077,6 +1077,17 @@ def back(ending: str, f: bytes) -> bytes:
 
 # ---- The step in the pipeline ----
 
+def memory(rom: Path, folder: Path) -> str:
+    """The snapshot beside the recovered program, made now when there is none: its files without their endings. Empty when the game cannot be played."""
+    beside = folder.parent / "snapshot"
+    if folder.name == "recovered" and common.EMULATORS[".gba"].is_file():
+        try:
+            snapshot(rom, beside)
+        except (RuntimeError, OSError, subprocess.TimeoutExpired):
+            pass  # `scan` says it
+    return str(files[-1])[:-10] if (files := sorted(beside.glob("*.ewram.bin"))) else ""
+
+
 def scan(folder: Path, rom: Path, say=print) -> list[tuple[int, int, str]]:
     """Writes data/GROUP/data_ADDRESS.c for each card, pieces.tsv and unpackers.json into the folder of the recovered program."""
     from pipeline import rom_calls

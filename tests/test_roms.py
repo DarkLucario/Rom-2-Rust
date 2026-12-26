@@ -207,6 +207,17 @@ class Reading(unittest.TestCase):
         self.assertEqual(roms.copied(cart(random.Random(3).randbytes(100))), [], "packed or only data")
         self.assertEqual(roms.copied(cart(block, head.replace(struct.pack("<I", 103), struct.pack("<I", 0x7FFFFFFF)))), [])
 
+    def test_code_that_the_program_copies_later(self):
+        code = struct.pack("<9I", 0xE3A03640, 0xE92D4010, 0xE3A00001, 0xE3A01002, 0xE3A02003, 0xE0800001, 0xE0800002, 0xE8BD4010, 0xE12FFF1E)
+        data = b"\0" * 0x1000 + struct.pack("<I", 0x12345678) + code + struct.pack("<2I", 0x03000100, 0x03000200)
+        ram = bytearray(0x8000)
+        ram[0xFC:0x100] = struct.pack("<I", 0x12345678)  # the same as in the ROM by chance
+        ram[0x100:0x100 + len(code)] = ram[0x300:0x300 + len(code)] = code  # the ROM never names the second place
+        with tempfile.TemporaryDirectory() as t:
+            Path(t, "7.iwram.bin").write_bytes(ram)
+            self.assertEqual(roms.copied(data, str(Path(t, "7"))), [(0x08001004, 0x03000100, len(code))])
+        self.assertEqual(roms.copied(data), [])
+
     def test_tables_that_hold_distances(self):
         # Two tables of virtual functions, one after the other, as some C++ compilers write them: each number counts from the start of its table.
         code = b"".join(struct.pack("<HHHH", 0xB500, 0xF7FF, 0xFFFD, 0xBD00) for _ in range(4))  # these call themselves, so they are found anyway

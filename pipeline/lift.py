@@ -133,6 +133,7 @@ class E:
     value: int | None = None
     reads: frozenset = frozenset()  # the variables in it
     memory: bool = False            # it reads memory
+    half: str = ""                  # it is the 16-bit number at this address, and nothing else
 
     def number(self) -> str:
         return f"({self.text}) as u32" if self.yes else self.text
@@ -170,7 +171,7 @@ def calculate(name: str, size: int, a: list[E]) -> E:
     if all(i.value is not None for i in a) and (v := _fold(name, size, a)) is not None:
         return constant(v, size)
     if name == "COPY":
-        return E(x.text, size, x.yes, x.value, x.reads, x.memory)
+        return E(x.text, size, x.yes, x.value, x.reads, x.memory, x.half)
     compare = {"INT_EQUAL": "==", "INT_NOTEQUAL": "!=", "INT_LESS": "<", "INT_LESSEQUAL": "<="}
     if name in compare:
         if y.value is not None and x.yes and name in ("INT_EQUAL", "INT_NOTEQUAL") and y.value < 2:
@@ -202,6 +203,8 @@ def calculate(name: str, size: int, a: list[E]) -> E:
         return done(_cut(f"{x.inner()}.checked_{'shl' if name == 'INT_LEFT' else 'shr'}({by}).unwrap_or(0)", size))
     if name == "INT_ZEXT":
         return done(f"{x.inner()} as u64" if size == 8 and x.size < 8 else x.number())
+    if name == "INT_SEXT" and x.half and size == 4:
+        return done(f"m.load16s({x.half})")
     if name == "INT_SEXT":
         return done(f"({_signed(x)}) as i64 as u64" if size == 8 else _cut(f"({_signed(x)}) as u32", size))
     if name == "INT_CARRY":
@@ -290,7 +293,7 @@ class _Writer:
             raise Unsupported(f"reading {size} bytes at once")
         if a.value is not None and a.value % size == 0 and (v := self.rom(a.value, size)) is not None:
             return constant(v, size)
-        return E(f"m.u{size * 8}({a.number()})" + ("" if size == 4 else " as u32"), size, reads=a.reads, memory=True)
+        return E(f"m.u8({a.number()}) as u32" if size == 1 else f"m.load{size * 8}({a.number()})", size, reads=a.reads, memory=True, half=a.number() if size == 2 else "")
 
     # The way through the code
     def goal(self, op: Op, number: int, v):
@@ -576,7 +579,7 @@ class _Writer:
             if op.name == "LOAD" or not self.WORK.fullmatch(op.name):
                 e = self.memory(get(op.into[1]), op.out[2]) if op.name == "LOAD" else calculate(op.name, op.out[2], [get(v) for v in op.into])
                 if op.out[0] == "m":
-                    out.append(f"m.set{op.out[2] * 8}(0x{op.out[1]:x}u32, {e.number()});")
+                    out.append(f"m.{'set' if op.out[2] == 1 else 'store'}{op.out[2] * 8}(0x{op.out[1]:x}u32, {e.number()});")
                 else:
                     name, whole, up = self.variable(op.out)
                     if whole != op.out[2]:
@@ -601,7 +604,7 @@ class _Writer:
                 a, v = get(op.into[1]), get(op.into[2])
                 if v.size not in (1, 2, 4):
                     raise Unsupported(f"writing {v.size} bytes at once")
-                out.append(f"m.set{v.size * 8}({a.number()}, {v.number()});")
+                out.append(f"m.{'set' if v.size == 1 else 'store'}{v.size * 8}({a.number()}, {v.number()});")
             elif op.name in ("CALL", "CALLIND") or op.name.startswith("CALLOTHER"):
                 settle(lambda k, e: k not in reads and e.reads & sets)
                 if op.name.startswith("CALLOTHER"):

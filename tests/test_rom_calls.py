@@ -78,6 +78,22 @@ fn bios() {
     assert_eq!((m.u32(0x0300_0005), m.u32(0x0300_8004), shl(1, 32), asr(-8, 40)), (0x0044_3322, 0x4433_2211, 0, -1));
     m.set16(0x0300_0005, 0xAABB);
     assert_eq!((m.u32(0x0300_0004), m.i16(0x0300_0005)), (0x44AA_BB11, 0xAABBu16 as i16));
+    for (i, b) in [0x81u8, 4, 0, 0, 5, 1, 0xFF, 2].iter().enumerate() { m.set8(0x0200_0640 + i as u32, *b); }
+    m.bios(22, &[0x0200_0640, 0x0200_0740]); m.bios(23, &[0x0200_0640, 0x0600_0100]);
+    assert_eq!((bytes(&m, 0x0200_0740, 5), bytes(&m, 0x0600_0100, 4)), (vec![5, 6, 5, 7, 0], vec![5, 6, 5, 7]));
+    m.bios(24, &[0x0200_0640, 0x0200_0750]);
+    assert_eq!((m.u16(0x0200_0750), m.u16(0x0200_0752)), (0x0105, 0x0404));
+    // Huffman with 8 bits: 0 is 'a', 10 is 'b', 11 is 'c'. The tree: its size, the root (left ends), 'a', a node (both end), 'b', 'c'.
+    for (i, b) in [0x28u8, 8, 0, 0, 3, 0x80, b'a', 0xC0, b'b', b'c', 0, 0].iter().enumerate() { m.set8(0x0200_0600 + i as u32, *b); }
+    m.set32(0x0200_060C, 0b0_10_11_0_11_10_0_10u32 << 19);
+    m.bios(19, &[0x0200_0600, 0x0200_0700]);
+    assert_eq!(bytes(&m, 0x0200_0700, 9), b"abcacbab\0");
+    assert_eq!((m.load32(0x0300_0004), m.load32(0x0300_0005), m.load32(0x0300_0007)), (0x44AA_BB11, 0x1144_AABB, 0xAABB_1144));
+    assert_eq!((m.load16(0x0300_0004), m.load16(0x0300_0005), m.load16s(0x0300_0004), m.load16s(0x0300_0005)), (0xBB11, 0x1100_00BB, 0xFFFF_BB11, 0xFFFF_FFBB));
+    m.store32(0x0300_000B, 0x1234_5678); m.store16(0x0300_000B, 0xAABB);
+    assert_eq!(m.u32(0x0300_0008), 0xAABB_5678);
+    m.bios(18, &[0x16, 0x0300_0008]);
+    assert_eq!(m.u32(0x0300_0008), 0xAABB_5678);
 }
 """
 
@@ -197,7 +213,7 @@ class RomCalls(unittest.TestCase):
         rom = self.top / "ram.gba"
         rom.write_bytes(self.rom.read_bytes().ljust(0x4000, b"\0") + code)
         known = {0x03000100: self.one(0x03000100, 0x0300010B, "A", (["r0:4"], ["r1:4"]))}
-        with tempfile.TemporaryDirectory() as t, mock.patch.object(rom_calls.roms, "copied", lambda data: [(0x08004000, 0x03000100, 16)]):
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(rom_calls.roms, "copied", lambda data, memory="": [(0x08004000, 0x03000100, 16)]):
             got = rom_calls.record(rom, 0x08000000, known, [0x03000100], Path(t))[0x03000100]
         self.assertGreater(got["cases"], 0)
         self.assertEqual(got["reached"], got["all"])
@@ -284,6 +300,25 @@ class RomCalls(unittest.TestCase):
         # str lr,[sp,#-4]!; add r0,r0,#1; ldr lr,[sp],#4; bx lr
         got = self.small(struct.pack("<4I", 0xE52DE004, 0xE2800001, 0xE49DE004, 0xE12FFF1E), [self.one(0x08004000, 0x0800400F, "A")])
         self.assertEqual((got["mark"], got["unstable"], got["reached"]), (b"ROM1", 0, got["all"]))
+
+    def test_numbers_at_odd_addresses(self):
+        # ldr r1,=0x03000013; str r0,[r1]; ldrh r0,[r1]; bx lr. The console writes to 0x03000010, and turns the bytes that it reads.
+        got = self.small(struct.pack("<4HI", 0x4901, 0x6008, 0x8808, 0x4770, 0x03000013), [self.one(0x08004000, 0x08004007)])
+        self.assertGreater(got["cases"], 0, got)
+        self.assertEqual((got["mark"], got["reached"]), (b"ROM1", got["all"]))
+
+    def test_the_bios_does_not_unpack_itself(self):
+        # mov r0,#0x16; swi 0x120000; bx lr
+        got = self.small(struct.pack("<3I", 0xE3A00016, 0xEF120000, 0xE12FFF1E), [self.one(0x08004000, 0x0800400B, "A", result=0)])
+        self.assertGreater(got["cases"], 0, got)
+
+    def test_it_asks_the_bios_and_then_waits_for_ever(self):
+        got = self.small(struct.pack("<2H", 0xDFAB, 0xE7FE), [self.one(0x08004000, 0x08004003, arguments=(), result=0)])  # swi 171; again: b again
+        self.assertGreater(got["cases"], 0, got)
+
+    def test_garbage_that_agrees_by_chance(self):
+        # lsl r0,r4,#1; lsr r0,#31; bx lr: a bit of r4 that both kinds of garbage have. The port has 0 there.
+        self.assertNotEqual(self.small(struct.pack("<4H", 0x0060, 0x0FC0, 0x4770, 0x46C0), [self.one(0x08004000, 0x08004005)])["mark"], b"ROM1")
 
     def test_brackets(self):
         for before, after in (("x = a + (b & 7) >>/*u32*/ 3;", "x = (a + (b & 7)) >>/*u32*/ 3;"), ("v = b + (short)*p >> 2 & 1;", "v = ((b + (short)*p) >> 2) & 1;"), ("y = (int)-x << 3;", "y = (int)-x << 3;"),
