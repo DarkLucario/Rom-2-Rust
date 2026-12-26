@@ -321,17 +321,24 @@ For a GBA ROM the same commands work without any source code: `split` the ROM, t
 - The test needs no emulator: `src/gba.rs` plays the notes back to the Rust port. A call to another function gets the recorded answer, so cards can be ported in any order.
 - In the port, memory has the same addresses as in the game: `m.u16(0x03005144)`. `src/GUIDE.md` in the Rust project explains it, with an example. The local models get the same text.
 - C from Ghidra does not always show whether numbers count as signed. Where that is unclear, the C has a mark: `</*u32*/` or `>>/*i32*/`. Brackets are added where the order of a calculation is easily misread.
-- Ghidra overlooks some arguments and results. Before the first card, a quick look at the whole ROM finds missing arguments in registers, and callers tell which "void" functions return something.
+- Ghidra overlooks some arguments and results. Before the first card, the exact instructions and a quick look at the whole ROM show which registers a function reads
+  without being given them, and callers tell which "void" functions return something. Registers that only hand-written code uses for this (r4 to r11) are passed and compared too.
+- The functions of a whole round of cards are run at the same time, in small groups on half of the processor's cores.
 - Values from the real game help to reach more code. Play the ROM first and keep the memory in the folder `snapshot` of the work folder; the comparison starts from it:
   `rom2rust emulate game.gba --frames 3600 --at 3600 --ram --out WORK_FOLDER/snapshot`
 - A function that never ends (it waits for something, or shows a last screen) is compared up to its 200th call, or up to the place where it only waits. What comes after that is not compared.
   One with big lists on the stack gets more room. When `record.c` learns more, raise `RECORDER` in `pipeline/rom_calls.py`: only the ROM cards that were set aside for it are tried again.
-- Not covered: functions that wait for interrupts without calling anything, copies that wait for the screen or the sound, and functions that get values in registers no normal function uses. They are set aside with
+- Some functions only work with what others left in registers or on the stack, or read where there is no memory. When no other input works, both sides get the same leftovers, and 0 where nothing is.
+  That is weaker than the usual comparison: a real console reads something else there.
+- A function that sleeps until an interrupt gets one: what it looks at changes after a few rounds. A main function that never comes back is compared up to a number of calls.
+- Hand-written functions that share their endings (division, floating point) each get all the code that they run.
+- Not covered: the start code that sets up the console, functions that wait for an interrupt in a loop of their own, and copies that wait for the screen or the sound. They are set aside with
   the reason. A function that nothing in the ROM seems to call is not found at all.
 - Functions are written without a model: `pipeline/lift.py` turns the exact machine instructions into Rust. `run --models none` uses it.
 - The data gets cards too (`pipeline/rom_data.py`). `split` lets the emulator play the game by itself and notes what the game does with each part of the ROM, finds the game's own
   unpacking function and lets it unpack every block. `work FOLDER data RUST_PROJECT` writes a file for each piece into `assets/` (pictures, maps, sound, colours, text, tables), reads it back
-  and compares it with the ROM. What a piece is for is a good guess; its bytes are proven. A card whose use nobody could see stays amber as "Unknown data".
+  and compares it with the ROM. What nobody saw in use gets its kind from what is known: which
+  function reads it, what stands beside it in the same table, what begins or looks the same. What a piece is for is a good guess; its bytes are proven. A card whose use nobody could see stays amber as "Unknown data".
 - Only for the GBA so far. ROMs of other consoles are recovered and cut into cards, but their cards need a test written by hand.
 
 ## When is a card done?

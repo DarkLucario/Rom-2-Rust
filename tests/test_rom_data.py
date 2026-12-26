@@ -52,6 +52,17 @@ class Sorting(unittest.TestCase):
         self.assertEqual((ranges[0][0], ranges[-1][1]), (0x08000100, r.end))
         self.assertTrue(all(a[1] == b[0] for a, b in zip(ranges, ranges[1:])), "no hole and nothing twice")
 
+    def test_notes_are_known_by_the_program_that_reads_them(self):
+        # The mixer reads the samples, which reach the speaker. Only the mixer's caller also calls the one that reads the notes: so that is a part of the sound program.
+        rand = random.Random(5)
+        at = [0x08000120 + i * 0x400 for i in range(6)]
+        r = self.rom(struct.pack("<8I", at[0], 1, at[1], at[2], at[3], 2, at[4], at[5]) + rand.randbytes(0x9000), "P\tLOAD\tr:20:4\tc:80000f0:4\n")
+        code = lambda a, c: {"name": f"FUN_{a:08x}", "ranges": f"{a:08x}-{a + 15:08x}", "c": c}
+        known = {a: code(a, c) for a, c in {0x08000010: "", 0x08000020: "", 0x08000030: "FUN_08000010(); FUN_08000020();", 0x08000040: ""}.items()}
+        seen = [(at[0], at[0] + 0x400, rom_data.READ | rom_data.SOUND, {0x08000010}), (at[1], at[1] + 0x200, rom_data.READ, {0x08000020}), (at[4], at[4] + 0x200, rom_data.READ, {0x08000040})]
+        kinds = rom_data.name(r, [0x08000100, *at], {}, seen, known)
+        self.assertEqual([kinds[a][0] for a in at], ["sound", "sound", "sound", "sound", "table", "unknown"])
+
     def test_one_stray_mark_decides_nothing(self):
         r = self.rom(random.Random(3).randbytes(0x1000), "P\tLOAD\tr:20:4\tc:80000f0:4\n")
         self.assertEqual(rom_data.name(r, [0x08000100], {}, [(0x08000200, 0x08000204, rom_data.READ | rom_data.SOUND, {0x08000010})])[0x08000100][0], "unknown")

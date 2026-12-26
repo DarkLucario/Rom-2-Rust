@@ -36,6 +36,11 @@ class Rom:
 
 # ---------------------------------------------------------------- ARM (GBA and DS)
 
+def _loaded(half, at: int) -> bool:
+    """Is this a constant that Thumb code before it loads? Constants follow the end of a function, just as the next function does."""
+    return at % 4 == 0 and any(half[k] & 0xF800 == 0x4800 and (k * 2 + 4 & ~3) + (half[k] & 0xFF) * 4 == at for k in range(max(0, (at >> 1) - 514), (at >> 1) - 1))
+
+
 def arm_functions(parts, spaces) -> set:
     """Function starts as (part, address, mode). A start is somewhere that is called or pointed to, and that saves the
     return address first, or, when only pointed to, comes right after the end of another function.
@@ -47,7 +52,7 @@ def arm_functions(parts, spaces) -> set:
     def after_end(half, i):  # bx or pop {.., pc}, with or without a filler
         def ends(h):
             return h & 0xFF87 == 0x4700 or h & 0xFF00 == 0xBD00
-        return i > 1 and (ends(half[i - 1]) or half[i - 1] in (0, 0x46C0) and ends(half[i - 2])) and half[i] != 0
+        return i > 1 and not _loaded(half, i * 2) and (ends(half[i - 1]) or half[i - 1] in (0, 0x46C0) and ends(half[i - 2])) and half[i] != 0
 
     def add(source, target, thumb, pointer=False):
         for name in spaces[source]:
@@ -150,9 +155,11 @@ def _offset_tables(data: bytes, base: int, called: set) -> set:
     def begins(at):
         """Is this the first instruction of a function? The end of another one is before it, or a constant that the code before it loads."""
         i = at >> 1
-        if half[i] & 0xFF00 == 0xB500 or ends(half[i - 1]) or half[i - 1] in (0, 0x46C0) and ends(half[i - 2]):
+        if _loaded(half, at):
+            return False
+        if half[i] & 0xFF00 == 0xB500 or half[i - 1] & 0xF800 == 0xE000 or ends(half[i - 1]) or half[i - 1] in (0, 0x46C0) and ends(half[i - 2]):
             return True
-        return at % 4 == 0 and any(half[k] & 0xF800 == 0x4800 and (k * 2 + 4 & ~3) + (half[k] & 0xFF) * 4 == at - 4 for k in range(max(0, i - 514), i - 2))
+        return _loaded(half, at - 4)
 
     def target(origin, w):
         """The place at this distance, when it is odd (Thumb code) and among the program's code."""
@@ -160,9 +167,10 @@ def _offset_tables(data: bytes, base: int, called: set) -> set:
         at = origin + far - base
         return at - 1 if at & 1 and abs(far) >= 0x40 and 4 <= at < len(half) * 2 and (base + at) >> 12 in pages else None
 
-    def take(row):
+    def take(row, sure=False):
+        """sure: the code points to this table. Then some of its functions may begin in a way that `begins` does not know."""
         good = [at for at in row if begins(at)]
-        return {("-", base + at, "T") for at in good} if len(good) >= 2 and len(good) >= .8 * len(row) else set()
+        return {("-", base + at, "T") for at in good} if len(good) >= 2 and len(good) >= (.5 if sure and len(row) > 3 else .8) * len(row) else set()
 
     found, row = set(), []
     tables = sorted({w - base >> 2 for i, w in enumerate(words) if w % 4 == 0 and base <= w < base + len(words) * 4 and (base + i * 4) >> 12 in pages})
@@ -175,7 +183,7 @@ def _offset_tables(data: bytes, base: int, called: set) -> set:
                 empty = 0
             elif (empty := empty + 1) > 2:
                 break
-        found |= take(row)
+        found |= take(row, True)
     row = []
     for i, w in enumerate(words):
         if (at := target(base + i * 4, w)) is not None:

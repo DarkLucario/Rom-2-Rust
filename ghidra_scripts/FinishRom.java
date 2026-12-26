@@ -69,8 +69,26 @@ public class FinishRom extends GhidraScript {
         markConstants();
         int made = pointedFunctions();
         if (made > 0) analyzeChanges(currentProgram);
-        println("POINTED " + made + " more functions, CONSTANTS " + markConstants());
-        println("JOINED " + joinLongJumps() + " functions, SHOWN " + showRegisterCalls() + " calls through a register, " + describeBios() + " of the BIOS");
+        println("POINTED " + made + " more functions, CONSTANTS " + markConstants() + ", ENDLESS " + withoutEnd() + " removed");
+        println("JOINED " + joinLongJumps() + " functions, SEPARATED " + separateEntries() + ", SHOWN " + showRegisterCalls() + " calls through a register, " + describeBios() + " of the BIOS");
+    }
+
+    /** Data can look like the address of a function. Code that nothing calls, and that runs on and on without a return or a jump, is no function. */
+    private int withoutEnd() throws Exception {
+        java.util.List<Function> wrong = new java.util.ArrayList<>();
+        for (Function f : currentProgram.getFunctionManager().getFunctions(true)) {
+            if (f.isThunk() || f.isInline() || f.getBody().getNumAddresses() < 2) continue;
+            boolean ends = false;
+            for (Instruction i : currentProgram.getListing().getInstructions(f.getBody(), true)) ends |= !i.hasFallthrough() || i.getFlowType().isTerminal();
+            for (var r : getReferencesTo(f.getEntryPoint())) ends |= r.getReferenceType().isFlow();
+            if (!ends && getFunctionAt(f.getBody().getMaxAddress().next()) == null) wrong.add(f);
+        }
+        for (Function f : wrong) {
+            var body = f.getBody();
+            removeFunction(f);
+            currentProgram.getListing().clearCodeUnits(body.getMinAddress(), body.getMaxAddress(), false);
+        }
+        return wrong.size();
     }
 
     /** Functions that only start one of the console's own (swi) take its arguments, which Ghidra does not know. */
@@ -101,7 +119,7 @@ public class FinishRom extends GhidraScript {
         boolean gives = false;
         for (Instruction i : currentProgram.getListing().getInstructions(f.getBody(), true)) {
             String name = i.getMnemonicString().toLowerCase();
-            if (name.startsWith("push") || name.startsWith("stmdb")) return null;
+            if (name.startsWith("push") || name.startsWith("stmdb") || i.toString().toLowerCase().matches("str\\s+lr,\\s*\\[sp.*")) return null;
             if (name.startsWith("pop") || name.startsWith("ldmia") && i.toString().contains("sp!")) gives = true;
         }
         Function owner = null;
@@ -140,6 +158,24 @@ public class FinishRom extends GhidraScript {
         }
         for (Address a : owners) if (getFunctionAt(a) != null) CreateFunctionCmd.fixupFunctionBody(currentProgram, getFunctionAt(a), monitor);
         return rest.size();
+    }
+
+    /** Library code written by hand has functions that begin in the middle of others and share their end. Whatever another function calls is a function of its own. */
+    private int separateEntries() throws Exception {
+        java.util.TreeSet<Address> starts = new java.util.TreeSet<>();
+        for (Instruction i : currentProgram.getListing().getInstructions(true)) {
+            if (i.getLength() != 4 || !i.getMnemonicString().toLowerCase().matches("blx?")) continue;
+            Function from = getFunctionContaining(i.getAddress());
+            if (from == null) continue;
+            for (Address to : i.getFlows()) {
+                if (getInstructionAt(to) == null || getFunctionAt(to) != null) continue;
+                Function owner = getFunctionContaining(to);
+                if (owner == null || !owner.equals(from)) starts.add(to);
+            }
+        }
+        int made = 0;
+        for (Address at : starts) if (getFunctionAt(at) == null && createFunction(at, null) != null) made++;
+        return made;
     }
 
     /** Only bx rN: the code goes on wherever the register says, never after it. */

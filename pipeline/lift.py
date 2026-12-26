@@ -71,6 +71,8 @@ def load(folder: Path) -> Program:
                 code.ops.append(Op(at, x[0], place(x[1]), [place(v) for v in x[2:]]))
                 if x[0] == "BRANCH":
                     jumps.append((code, len(code.ops) - 1, text))
+                elif x[0] == "INT_LEFT" and re.match(r"mrs\w*\s+\w+,\s*cpsr", text) and x[1][0] == "r":  # Ghidra leaves out the mode, and games run in System mode
+                    code.ops.append(Op(at, "INT_OR", place(x[1]), [place(x[1]), ("c", 0x1F, 4)]))
             elif what == "I":
                 at, text = _number(x[0]), x[2]
                 code.first[at] = len(code.ops)
@@ -111,8 +113,8 @@ def load(folder: Path) -> Program:
                 written.add(names[op.out[1]])
         if used:
             program.wants[a] = used
-        if written - saved:
-            program.leaves[a] = written - saved
+        if written - (saved - used):  # `mov r11,r8` alone does not mean that it keeps r8 for later
+            program.leaves[a] = written - (saved - used)
     return program
 
 
@@ -247,6 +249,8 @@ class _Writer:
             raise Unsupported("it has no instructions")
         self.start = goal[1]
         self.tells = program.tells.get(f["address"], set())
+        self.pushes = set()
+        self.asks = None  # `overlooked` sets this: the arguments that each function was seen to read
         self.mine = program.leaves.get(f["address"], set())
 
     # Variables. A register that is used in parts is one variable.
@@ -347,6 +351,8 @@ class _Writer:
 
     def takes(self, target) -> list[str]:
         """The registers that a call reads."""
+        if self.asks is not None:
+            return sorted(self.asks.get(target[1], ())) if target[0] == "at" else []
         if self.strict:
             return []  # often only what was left there: Ghidra counts too many arguments rather than too few
         f = self.known.get(target[1]) if target[0] == "at" else None
@@ -358,8 +364,8 @@ class _Writer:
     def uses(self, n: int) -> tuple[set, set]:
         """The variables that an operation reads, and those that it sets as a whole."""
         op, reads, sets = self.ops[n], set(), set()
-        for v in op.into:
-            if v[0] in "ru":
+        for i, v in enumerate(op.into):
+            if v[0] in "ru" and not (self.asks is not None and op.name == "STORE" and i == 2 and op.at in self.pushes):  # `push {r3, lr}` only makes room
                 reads.add(self.variable(v)[0])
         if op.out and op.out[0] in "ru":
             name, whole, _ = self.variable(op.out)
@@ -379,7 +385,11 @@ class _Writer:
         elif op.name == "RETURN":
             reads = {*(cpu["result"][:(self.f["result"] + 3) // 4] if self.strict else cpu["result"])} | end - {cpu["link"]}  # the address is known: back to the caller
         elif op.name == "CALLOTHER " + cpu["system"]:
-            reads |= {*cpu["arguments"], cpu["sp"]}
+            which = op.into[1][1] if self.asks is not None else 0
+            which = which >> 16 if which > 0xFFFF else which
+            reads |= {*(cpu["arguments"] if self.asks is None else cpu["arguments"][:BIOS_TAKES[which] if which < len(BIOS_TAKES) else 0]), cpu["sp"]}
+        if self.asks is not None and op.name in ("CALL", "CALLIND"):
+            sets |= set(cpu["arguments"])  # a call leaves nothing in these
         for goal in [self.goal(op, n, op.into[0])] if op.name in ("BRANCH", "CBRANCH") else []:
             if goal[0] == "away":
                 reads |= every | end
@@ -667,6 +677,32 @@ def answers(program: Program, known: dict) -> dict[int, list[str]]:
                     now = (now - sets) | reads
     program.tells = {a: x for a, x in program.tells.items() if x and a in known}
     return {a: sorted(x) for a, x in program.tells.items()}
+
+
+BIOS_TAKES = (0, 1, 0, 0, 2, 0, 2, 2, 1, 1, 2, 3, 3, 0, 3, 4, 3, 2, 2, 2, 2, 2, 2, 2, 2)  # arguments of each function of the console's own, as in record.c
+
+
+def overlooked(program: Program, known: dict) -> dict[int, int]:
+    """Argument registers that a function reads although Ghidra gave it no such argument: {address: a bit for each}.
+    It misses them when the function only hands them on, to the console's own functions or through a bridge to ARM code."""
+    names, asks, callers = program.processor["arguments"], {}, {}
+    todo = {a for a in known if a in program.functions and program.functions[a].ops}
+    while todo:
+        again = set()
+        for a in sorted(todo):
+            w = _Writer(program, known[a], known, lambda *_: None, strict=True)
+            w.asks = asks
+            w.pushes = {op.at for op in w.ops if op.out and op.out[0] == "r" and op.into[0][0] == "r" and op.name == "COPY" and w.variable(op.out)[0] == w.cpu.get("several") and w.variable(op.into[0])[0] == w.cpu["sp"]}
+            for op in w.ops:
+                if op.name == "CALL" and (target := w.called(op))[0] == "at":
+                    callers.setdefault(target[1], set()).add(a)
+            blocks = w.blocks()
+            need, live = w.needed(blocks)
+            if not (now := w.asked(blocks, need, live) & set(names)) <= asks.get(a, set()):
+                asks[a] = asks.get(a, set()) | now
+                again |= callers.get(a, set())
+        todo = again
+    return {a: bits for a, x in asks.items() if (bits := sum(1 << names.index(r) for r in x - {s.split(":")[0] for p in known[a]["arguments"] for s in p}))}
 
 
 def lift(program: Program, f: dict, known: dict, rom) -> str:

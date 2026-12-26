@@ -19,6 +19,7 @@ from pathlib import Path
 from pipeline import common, leash, lift, roms
 
 ENGINE = common.ROOT / "rom_engine"
+PIECE = 12  # functions that one recorder does, one after the other
 RUNS = 4000  # sets of inputs that are tried for each function. The useful ones are kept.
 BIOS = {0: "SoftReset", 1: "RegisterRamReset", 2: "Halt", 3: "Stop", 4: "IntrWait", 5: "VBlankIntrWait", 6: "Div", 7: "DivArm", 8: "Sqrt", 9: "ArcTan", 10: "ArcTan2", 11: "CpuSet",
         12: "CpuFastSet", 14: "BgAffineSet", 15: "ObjAffineSet", 16: "BitUnPack", 17: "LZ77UnCompWram", 18: "LZ77UnCompVram", 19: "HuffUnComp", 20: "RLUnCompWram", 21: "RLUnCompVram"}
@@ -246,6 +247,13 @@ def recovered(text: str) -> dict[int, str]:
 
 def functions(folder: Path) -> dict[int, dict]:
     """What is known of every function of the ROM, by address. `folder` has the files that Ghidra wrote."""
+    read = _functions(folder, tuple((folder / x).stat().st_mtime_ns for x in ("recovered.c", "functions.tsv", "memory.tsv")))
+    return {a: f | {"arguments": list(f["arguments"])} for a, f in read.items()}  # _reveal adds to them
+
+
+@functools.lru_cache(2)
+def _functions(folder: Path, changed: tuple) -> dict[int, dict]:
+    """Reading these files takes seconds, and every card asks for them several times."""
     c, out = recovered((folder / "recovered.c").read_text("utf-8")), {}
     for row in (folder / "functions.tsv").read_text("utf-8").splitlines():
         name, at, mode, ranges, arguments, result = row.split("\t")
@@ -275,24 +283,34 @@ def _odd(f: dict) -> str:
     return ""
 
 
-RECORDER = 1  # raise this when record.c can run functions that it could not run before: the ROM cards that were set aside for that get another turn
+RECORDER = 2  # raise this when record.c can run functions that it could not run before: the ROM cards that were set aside for that get another turn
 
 
 def _line(f: dict, wanted: bool) -> str:
     slots = [x for p in f["arguments"] for x in p] if not _odd(f) else []
-    return f"{f['address']:08x}\t{'T' if f['thumb'] else 'A'}\t{int(wanted)}\t{re.sub(r'[^0-9a-f,-]', '', f['ranges'])}\t{','.join(slots) or '-'}\t{f['result']}\t{sum(1 << int(x[1:]) for x in f.get('gives', []) if x[0] == 'r'):x}\n"
+    return f"{f['address']:08x}\t{'T' if f['thumb'] else 'A'}\t{int(wanted)}\t{re.sub(r'[^0-9a-f,-]', '', f['ranges'])}\t{','.join(slots) or '-'}\t{f['result']}\t{_bits(f.get('gives', ())):x}\t{_bits(f.get('takes', ())):x}\n"
 
 
-def record(rom: Path, base: int, known: dict[int, dict], wanted: list[int], out: Path, snapshot: str = "", runs: int = RUNS) -> dict[int, dict]:
+def _bits(names) -> int:
+    return sum(1 << int(x[1:]) for x in names if x[0] == "r")
+
+
+def record(rom: Path, base: int, known: dict[int, dict], wanted: list[int], out: Path, snapshot: str = "", runs: int = RUNS, over=lambda: False) -> dict[int, dict]:
     """Run these functions and write a file of records for each. Several at a time, in their own processes."""
-    program, workers = engine(), max(1, min(len(wanted), (os.cpu_count() or 4) // 4, 8))
+    program = engine()
+    pieces = [wanted[k::-(-len(wanted) // PIECE)] for k in range(-(-len(wanted) // PIECE))]  # small ones: a few slow functions must not hold up a whole round
+    if len(wanted) < PIECE * 8:
+        pieces = [x for k in range(8) if (x := wanted[k::8])]
     copies = [f"{a:x},{b:x},{n:x}" for a, b, n in roms.copied(rom.read_bytes())] if base == 0x08000000 else []
 
     def attempt(mine: list[int], name: str) -> list[str]:
         """When the recorder itself crashes, only the function that did it is lost."""
         some, listed = set(mine), out / f"functions{name}.tsv"
         listed.write_text("".join(_line(f, a in some) for a, f in known.items()), "utf-8")
-        p = leash.run([str(program), str(rom), f"{base:08x}", str(listed), str(out), str(runs), *([snapshot or "-", *copies] if snapshot or copies else [])], stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf8", errors="replace", timeout=60 + 15 * len(mine))
+        try:  # each function stops by itself after 4 + 3 seconds a turn, and most need a fraction of one
+            p = leash.run([str(program), str(rom), f"{base:08x}", str(listed), str(out), str(runs), *([snapshot or "-", *copies] if snapshot or copies else [])], stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf8", errors="replace", timeout=60 + 8 * len(mine))
+        except subprocess.TimeoutExpired:  # it hangs: just as with a crash, only one function pays for that
+            p = subprocess.CompletedProcess([], 0xC0000000, "", "")
         if not p.returncode:
             return p.stdout.splitlines()
         if p.returncode & 0xFFFFFFFF < 0xC0000000:  # it said why, and that counts for all of them
@@ -303,9 +321,9 @@ def record(rom: Path, base: int, known: dict[int, dict], wanted: list[int], out:
         return attempt(mine[:half], name + "a") + attempt(mine[half:], name + "b")
 
     def part(k: int) -> list[str]:
-        return attempt(wanted[k::workers], str(k))
-    with ThreadPoolExecutor(workers) as pool:
-        rows = [x.split("\t") for some in pool.map(part, range(workers)) for x in some]
+        return [] if over() else attempt(pieces[k], str(k))
+    with ThreadPoolExecutor(max(1, min(len(pieces), (os.cpu_count() or 4) // 2))) as pool:
+        rows = [x.split("\t") for some in pool.map(part, range(len(pieces))) for x in some]
     names = ("fine", "fault", "endless", "lost", "big", "crash")
     return {int(x[0], 16): {"cases": int(x[1]), "reached": int(x[2]), "all": int(x[3]), "ends": dict(zip(names, map(int, x[5].split(",")))), "unstable": int(x[6]), "why": int(x[7], 16), "left": x[8], "stuck": x[9], "full": x[10] if len(x) > 10 else ""} for x in rows}
 
@@ -353,14 +371,20 @@ def calls_file(known: dict[int, dict], ported: dict[int, str]) -> str:
     return "\n".join([*out, f"        _ => &[{usual}],", "    }", "}", ""])
 
 
-def _run(f: dict, module: str) -> str:
+def _run(f: dict, module: str, test: bool = False) -> str:
     """Call the port with its arguments from a list of 32-bit values."""
     k, given = 0, []
     for p in f["arguments"]:
         given.append(f"a[{k}] as u64 | (a[{k + 1}] as u64) << 32" if len(p) == 2 else f"a[{k}]")
         k += len(p)
     call = f"crate::{module}::{f['name']}(m{''.join(', ' + x for x in given)})"
-    return f"{call} as u64" if f["result"] else f"{{ {call}; 0 }}"
+    kept = "".join(f"m.kept[{x[1:]}] = a[{k + i}]; " for i, x in enumerate(_takes(f))) if test else ""
+    return f"{{ {kept}{call} as u64 }}" if f["result"] and kept else f"{call} as u64" if f["result"] else f"{{ {kept}{call}; 0 }}"
+
+
+def _takes(f: dict) -> list[str]:
+    """Registers from r4 on that this function takes something in: only code that was written by hand does. In the order of the recorder."""
+    return sorted(f.get("takes", ()), key=lambda x: int(x[1:]))[:20 - sum(map(len, f["arguments"]))]
 
 
 def _memory(f: dict) -> str:
@@ -393,7 +417,7 @@ def rust_test(name: str, crate: str, module: str, rom: Path, base: int, mine: li
     for f in mine:
         r = done[f["address"]]
         rows += ["", f"/// {r['cases']} sets of inputs reach {100 * r['reached'] // max(1, r['all'])}% of it.", "#[test]", f"fn {f['name']}() {{",
-                 f"    check().run(\"{f['name']}\", 0x{f['address']:08x}, {f['result']}, |m, a| {_run(f, 'this_card').replace('crate::', '')});", "}"]
+                 f"    check().run(\"{f['name']}\", 0x{f['address']:08x}, {f['result']}, |m, a| {_run(f, 'this_card', True).replace('crate::', '')});", "}"]
     return "\n".join(rows) + "\n"
 
 
@@ -402,32 +426,73 @@ def from_rom(data: dict, c: dict) -> bool:
     return bool(c.get("recovered")) and Path(data["source"]).suffix.lower() in (".gba", ".agb") and Path(data["root"], "memory.tsv").is_file()
 
 
-def build(dest: Path, data: dict, c: dict, project: Path, kept: Path, name: str, module: str) -> dict:
-    """Make the records, the test and the stub of one card in `kept`, and the shared files in the project. Returns {"compared", "not_compared", ...}."""
-    from pipeline import compare
+def _whole(dest: Path, data: dict) -> tuple:
+    """What all cards of a ROM share: (its functions, the ROM, where it lies in memory, the snapshot, the exact instructions)."""
     known = functions(Path(data["root"]))
     rom, base = Path(data["source"]).resolve(strict=True), roms.gba(Path(data["source"]).read_bytes()).base
     snapshots = sorted((dest / "snapshot").glob("*.ewram.bin"))
     snapshot = str(snapshots[-1])[:-10] if snapshots else ""
+    program = _exact(Path(data["root"]))
     if "hidden" not in data:
-        data["hidden"] = _survey(rom, base, known, snapshot)
+        found = {str(a): bits for a, bits in lift.overlooked(program, known).items()} if program else {}
+        for a, bits in found.items():
+            _reveal(known[int(a)], bits)
+        for a, bits in _survey(rom, base, known, snapshot).items():
+            found[a] = found.get(a, 0) | bits
+        data["hidden"] = found
     for a, bits in data["hidden"].items():
         _reveal(known[int(a)], bits)
-    program = _exact(Path(data["root"]))
     if program:
         if "answers" not in data:
             data["answers"] = {str(a): x for a, x in lift.answers(program, known).items()}
         program.tells = {int(a): set(x) for a, x in data["answers"].items()}
         for a, x in program.tells.items():
             known[a]["gives"] = sorted(x)
+        for a, x in program.leaves.items():  # also when it left them as they were: a caller that is written by hand looks at them
+            if a in known:
+                known[a]["gives"] = sorted({*known[a].get("gives", ()), *x})
+        for a, x in program.wants.items():
+            if a in known and not any(s[0] == "s" for p in known[a]["arguments"] for s in p):
+                known[a]["takes"] = sorted(x)
+    return known, rom, base, snapshot, program
+
+
+def build(dest: Path, data: dict, c: dict, project: Path, kept: Path, name: str, module: str) -> dict:
+    """Make the records, the test and the stub of one card in `kept`. Returns {"compared", "not_compared", ...}."""
+    whole = known, rom, base, snapshot, _ = _whole(dest, data)
+    with tempfile.TemporaryDirectory(prefix="rom2rust-records-") as tmp:
+        todo = [f["address"] for f in known.values() if f["name"] in set(c["defines"]) and not _odd(f)]
+        return _write(c, project, kept, name, module, whole, record(rom, base, known, todo, Path(tmp), snapshot) if todo else {}, Path(tmp))
+
+
+def several(dest: Path, data: dict, todo: list[dict], project: Path, over=lambda: False) -> dict[str, dict]:
+    """The same for many cards: the recorders get the functions of all of them at once, so the processor is never idle between two cards. Nothing in the project changes."""
+    from pipeline import cards
+    whole = known, rom, base, snapshot, _ = _whole(dest, data)
+    names, made = {n for c in todo for n in c["defines"]}, {}
+    with tempfile.TemporaryDirectory(prefix="rom2rust-records-") as tmp:
+        done = record(rom, base, known, [a for a, f in known.items() if f["name"] in names and not _odd(f)], Path(tmp), snapshot, over=over)
+        for c in todo:
+            if over():
+                break
+            kept, name = dest.resolve() / cards.DATA / "compare" / c["id"], cards._test_name(c["id"])
+            kept.mkdir(parents=True, exist_ok=True)
+            try:
+                made[c["id"]] = _write(c, project, kept, name, "port_" + re.sub(r"\W", "_", c["id"]), whole, done, Path(tmp)) | {"whole": {x: data[x] for x in ("hidden", "answers") if x in data}}
+            except (RuntimeError, OSError, KeyError) as e:  # on its own it says what is wrong
+                print(f"{c['id']}: {type(e).__name__}: {e}", file=sys.stderr)
+    return made
+
+
+def _write(c: dict, project: Path, kept: Path, name: str, module: str, whole: tuple, done: dict[int, dict], records: Path) -> dict:
+    """The files of one card, from the records of its functions."""
+    from pipeline import compare
+    known, rom, base, _, program = whole
     mine = [f for f in known.values() if f["name"] in set(c["defines"])]
     apart = {f["name"]: odd for f in mine if (odd := _odd(f))}
-    with tempfile.TemporaryDirectory(prefix="rom2rust-records-") as tmp:
-        todo = [f["address"] for f in mine if f["name"] not in apart]
-        done = record(rom, base, known, todo, Path(tmp), snapshot) if todo else {}
-        good = [f for f in mine if f["name"] not in apart and done[f["address"]]["cases"]]
-        apart |= {f["name"]: _failed(f, done[f["address"]]) for f in mine if f["name"] not in apart and f not in good}
-        body = b"".join(struct.pack("<II", f["address"], len(x)) + x for f in good for x in [Path(tmp, f"{f['address']:08x}.rec").read_bytes()])
+    good = [f for f in mine if f["name"] not in apart and done[f["address"]]["cases"]]
+    apart |= {f["name"]: _failed(f, done[f["address"]]) for f in mine if f["name"] not in apart and f not in good}
+    body = b"".join(struct.pack("<II", f["address"], len(x)) + x for f in good for x in [(records / f"{f['address']:08x}.rec").read_bytes()])
     if good:
         crate = re.search(r'^\s*name\s*=\s*"([^"]+)"', (project / "Cargo.toml").read_text("utf-8"), re.M)[1].replace("-", "_")
         (kept / (name + ".rec")).write_bytes(body)
@@ -435,9 +500,6 @@ def build(dest: Path, data: dict, c: dict, project: Path, kept: Path, name: str,
         (kept / "stub.rs").write_text(stub(c["id"], mine, known), "utf-8", newline="\n")
         (kept / "code.json").write_text(json.dumps({f["name"]: [f["address"], _memory(f) + f["c"], "rom"] for f in mine}), "utf-8")
         (kept / "drafts.json").write_text(json.dumps(drafts(program, mine, known, lift.reader(rom.read_bytes(), base)), indent=1), "utf-8")
-        shutil.copyfile(common.ROOT / "rom_files/gba.rs", project / "src/gba.rs")
-        # The same guide as the local models get, for whoever ports a card by hand.
-        (project / "src/GUIDE.md").write_text("# How to port a function of the ROM\n\n" + SYSTEM[SYSTEM.index("How the Rust project works:"):SYSTEM.index("\n- Answer with one")] + "\n", "utf-8", newline="\n")
     reached = [done[f["address"]] for f in good]
     return {"compared": [f["name"] for f in good], "not_compared": apart, "must": {}, "exports": {f["name"]: f["name"] for f in good}, "kit": compare.KIT, "ask": compare.ASK, "rom": True, "addresses": [f["address"] for f in good],
             "coverage": 100 * sum(r["reached"] for r in reached) // max(1, sum(r["all"] for r in reached)) if good else None,
@@ -468,6 +530,14 @@ def drafts(program, mine: list[dict], known: dict[int, dict], constants) -> dict
         except lift.Unsupported as e:
             why[f["name"]] = str(e)
     return {"written": written, "why": why}
+
+
+def shared_files(project: Path) -> None:
+    """The console's memory, and the same guide as the local models get, for whoever ports a card by hand. Only what changed is written: cargo goes by the time of a file."""
+    guide = "# How to port a function of the ROM\n\n" + SYSTEM[SYSTEM.index("How the Rust project works:"):SYSTEM.index("\n- Answer with one")] + "\n"
+    for file, text in ((project / "src/gba.rs", (common.ROOT / "rom_files/gba.rs").read_bytes()), (project / "src/GUIDE.md", guide.encode())):
+        if not file.is_file() or file.read_bytes() != text:
+            file.write_bytes(text)
 
 
 def _survey(rom: Path, base: int, known: dict[int, dict], snapshot: str) -> dict[str, int]:

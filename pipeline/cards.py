@@ -337,7 +337,7 @@ def split(source: Path, dest: Path | None = None, budget: int = BUDGET) -> Path:
     status = {c["id"]: old[was[k]] for c in cards if (k := c["sha256"] + c["file"]) in was and was[k] in old}
     was_data = _load(dest)[0] if (dest / DATA / "cards.json").is_file() else {}
     flags, prepare = was_data.get("flags", []), was_data.get("prepare")
-    (dest / DATA / "cards.json").write_text(json.dumps({"root": str(root), "source": str(source), "budget": budget, "flags": flags, **({"prepare": prepare} if prepare else {}), "cards": cards}, indent=1), "utf-8")
+    _write_whole(dest / DATA / "cards.json", json.dumps({"root": str(root), "source": str(source), "budget": budget, "flags": flags, **({"prepare": prepare} if prepare else {}), "cards": cards}, indent=1))
     (dest / "START-HERE.md").write_text(f"Run this to see the next card, and again after each one:\n\nrom2rust work \"{dest}\"\n\n"
         "Do not port from memory or read the whole source. A card counts only when its `done` command prints Done.\n", "utf-8")
     _save(dest, status)
@@ -358,10 +358,15 @@ def _load(dest: Path) -> tuple[dict, dict]:
     return json.loads((dest / DATA / "cards.json").read_text("utf-8")), status
 
 
+def _write_whole(file: Path, text: str) -> None:
+    """Others read these files during a run: they must find the old one or the new one, never half of it."""
+    tmp = file.with_name(file.name + ".tmp")
+    tmp.write_text(text, "utf-8")
+    os.replace(tmp, file)
+
+
 def _save(dest: Path, status: dict) -> None:
-    tmp = dest / DATA / "status.json.tmp"
-    tmp.write_text(json.dumps(status, indent=1), "utf-8")
-    os.replace(tmp, dest / DATA / "status.json")
+    _write_whole(dest / DATA / "status.json", json.dumps(status, indent=1))
     try:
         draw_map(dest)  # from the first `split` on, so every project starts with its map
     except OSError:  # open in another program: the next change writes it again
@@ -488,7 +493,7 @@ def changed(dest: Path) -> str:
             status.pop(c["id"], None)
             again.append(c["id"])
     if again:
-        (dest / DATA / "cards.json").write_text(json.dumps(data, indent=1), "utf-8")
+        _write_whole(dest / DATA / "cards.json", json.dumps(data, indent=1))
         _save(dest, status)
     return (f"{len(again)} cards are open again: {', '.join(again)}" if again else "No card's original changed.") + "".join(f"\nLeft alone, it has more or fewer lines than before: {x}. That needs a new `rom2rust split`." for x in moved)
 
@@ -893,7 +898,7 @@ def _generate(dest: Path, data: dict, c: dict, project: Path, clang: Path, made:
     job = kit_job(dest, data, c, project, clang)
     module, kept = job["module"], Path(job["dll"]).parent
     if rom_calls.from_rom(data, c):
-        return _generate_rom(dest, data, c, project, kept, name, module)
+        return _generate_rom(dest, data, c, project, kept, name, module, made)
     for made in ((made, None) if made else (None,)):
         made = made or make_kit(job)
         try:
@@ -923,7 +928,7 @@ def _generate(dest: Path, data: dict, c: dict, project: Path, clang: Path, made:
     data.setdefault("generated", {})[cid] = {"project": str(project), **made["entry"]}
     ported = {a: ("port_" + re.sub(r"\W", "_", k), f) for k, v in data["generated"].items() if v["project"] == str(project) for a, f in v.get("exports", {}).items()}
     kit.join_ports(project / "src/c_calls.rs", ported)
-    (dest / DATA / "cards.json").write_text(json.dumps(data, indent=1), "utf-8")
+    _write_whole(dest / DATA / "cards.json", json.dumps(data, indent=1))
     _restore(dest, cid, project)
     out = [f"The comparison is written and ready: {len(made['entry']['compared'])} function(s), {kit.CASES} random inputs each.", f"Write only the Rust bodies in {stub}", "The C types are in src/c_types.rs. Do not write or edit a test for this card."]
     if (dest / DATA / "aside" / (module + ".rs")).is_file():
@@ -931,24 +936,26 @@ def _generate(dest: Path, data: dict, c: dict, project: Path, clang: Path, made:
     return "\n".join(out) + f'\nThen: rom2rust work "{dest}" done {cid}\nUse that command for every test run. It compiles, tests, and lists every function that differs, with the original C beside your port.'
 
 
-def _generate_rom(dest: Path, data: dict, c: dict, project: Path, kept: Path, name: str, module: str) -> str | None:
+def _generate_rom(dest: Path, data: dict, c: dict, project: Path, kept: Path, name: str, module: str, made: dict | None = None) -> str | None:
     """The same for a card that was recovered from a GBA ROM: the ROM's own functions are the original."""
     try:
-        made = rom_calls.build(dest, data, c, project, kept, name, module)
+        made = dict(made) if made else rom_calls.build(dest, data, c, project, kept, name, module)
     except (RuntimeError, OSError, KeyError, subprocess.TimeoutExpired) as e:
         data.setdefault("why_manual", {})[c["id"]] = f"{type(e).__name__}: {e}"[:600]
         return None
+    data |= made.pop("whole", {})  # found out once for the whole ROM
     data.setdefault("why_manual", {})[c["id"]] = "; ".join(f"{k}: {v}" for k, v in made["not_compared"].items())
     if not made["compared"]:
         return None
     _modules(project, ("gba", "rom_calls", module))
+    rom_calls.shared_files(project)
     file = project / "src" / (module + ".rs")
     if not file.is_file():
         shutil.copy(kept / "stub.rs", file)
     data.setdefault("original", {})[c["id"]] = "generated"
     data.setdefault("generated", {})[c["id"]] = made | {"project": str(project)}
     rom_calls.write_calls(data, project)
-    (dest / DATA / "cards.json").write_text(json.dumps(data, indent=1), "utf-8")
+    _write_whole(dest / DATA / "cards.json", json.dumps(data, indent=1))
     _restore(dest, c["id"], project)
     low = "".join(f"\nNo input was found that reaches all of {n}: only {k}% of it is compared." for n, k in made["low"].items())
     return (f"The comparison with the ROM is ready: {len(made['compared'])} function(s), {made['coverage']}% of their code is reached.{low}\nWrite only the Rust bodies in {file}\n"
@@ -1027,7 +1034,7 @@ def carry(dest: Path, project: Path, extra: list[str]) -> str:
         data["prepare"] = prepare
     if extra:
         data["flags"] = extra
-    (dest / DATA / "cards.json").write_text(json.dumps(data, indent=1), "utf-8")
+    _write_whole(dest / DATA / "cards.json", json.dumps(data, indent=1))
     if rom_data.from_rom(data):
         began = datetime.datetime.now()
         for cid, entry in (made := rom_data.carry(data, project)).items():
@@ -1166,7 +1173,7 @@ def original(dest: Path, cid: str, project: Path, extra: list[str], made: dict |
         return made
     if not from_rom and c["language"] in ("c", None) and Path(c["file"]).suffix in (".h", ".c") and not data["why_manual"][cid]:  # its macros looked like functions, but the compiler found none
         c["kind"] = "types"
-        (dest / DATA / "cards.json").write_text(json.dumps(data, indent=1), "utf-8")
+        _write_whole(dest / DATA / "cards.json", json.dumps(data, indent=1))
         if status.pop(cid, None):
             _save(dest, status)
         return f"This card has no functions, so there is nothing to port. The pipeline writes its types and constants where a card needs them.\nTake the next card now: rom2rust work \"{dest}\" next"
@@ -1187,7 +1194,7 @@ def original(dest: Path, cid: str, project: Path, extra: list[str], made: dict |
         obj = lib
     tried = data.setdefault("original", {})
     tried[cid] = "ready" if p.returncode == 0 else "failed"
-    (dest / DATA / "cards.json").write_text(json.dumps(data, indent=1), "utf-8")
+    _write_whole(dest / DATA / "cards.json", json.dumps(data, indent=1))
     if p.returncode:
         errors = "\n".join([x for x in p.stdout.splitlines() if "error" in x][:4])
         if why := data["why_manual"].get(cid):  # the plain build is only the second way, and has no prepare step: its errors would mislead
@@ -1530,7 +1537,7 @@ def _divide(dest: Path, cid: str, left: dict) -> dict[str, bool]:
         if parts.get(card["id"]):
             _blocked(status, card["id"], _why_not({k: v for k, v in left.items() if k in card["defines"]}))
             _note(dest, card["id"], status[card["id"]], {})
-    (dest / DATA / "cards.json").write_text(json.dumps(data, indent=1), "utf-8")
+    _write_whole(dest / DATA / "cards.json", json.dumps(data, indent=1))
     _save(dest, status)
     shutil.rmtree(dest / DATA / "compare" / cid, ignore_errors=True)
     return parts
@@ -1576,7 +1583,9 @@ def _set_aside(dest: Path, data: dict, cid: str, project: Path) -> None:
         lib.write_text(re.sub(rf"^\s*pub mod {module};\n", "", text, flags=re.M), "utf-8", newline="\n")
     if (calls := project / "src/c_calls.rs").is_file():
         kit.part_ports(calls, module, made.get("exports", {}))
-    (dest / DATA / "cards.json").write_text(json.dumps(data, indent=1), "utf-8")
+    if made.get("rom"):
+        rom_calls.write_calls(data, project)  # it must not name a file that is gone
+    _write_whole(dest / DATA / "cards.json", json.dumps(data, indent=1))
 
 
 def work(args: list[str]) -> str:

@@ -3,12 +3,14 @@
 1. follow: from the code through all tables to every piece of data that is used.
 2. watch: the emulator plays by itself and notes what the game does with each piece.
 3. unpack: functions of the game that read pieces are tried on them. One that turns them into bigger, complete blocks is the game's unpacker, and then it unpacks all others.
-4. name: pieces nobody saw in use get the kind of those that stand in the same place of the same sort of table.
+4. name: pieces nobody saw in use get the kind of those that stand in the same place of the same sort of table, begin the same or look the same. What a function only reads
+   gets its kind from that function: the notes of the music never reach the speaker, but the sound program reads them.
 5. cards: the whole ROM behind the code is cut into ranges. A range that nobody understands is a card too: "unknown"."""
 import bisect
 import collections
 import functools
 import json
+import math
 import random
 import re
 import shutil
@@ -219,8 +221,144 @@ def _text(b: bytes) -> bool:
     return len(b) >= 4 and sum(32 <= c < 127 or c in (0, 9, 10, 13) for c in b) >= len(b) * .97 and sum(chr(c).isalpha() or c == 32 for c in b) >= len(b) * .6
 
 
-def name(r: Rom, pieces: list[int], packed: dict[int, dict], seen) -> dict[int, tuple[str, str]]:
-    """{first: (kind, how it is known)}"""
+def _readers(seen, pieces: list[int], ends: dict, packed, known: dict[int, dict]) -> dict[int, collections.Counter]:
+    """{piece: {function: how many bytes of it that one read}}"""
+    spans = sorted((int(a, 16), int(b, 16) + 9, at) for at, f in known.items() for a, b in (x.split("-") for x in f["ranges"].split(",")))  # the processor is up to 8 bytes ahead
+    low, out = [x[0] for x in spans], collections.defaultdict(collections.Counter)
+    def owner(pc):
+        k = bisect.bisect_right(low, pc) - 1
+        return spans[k][2] if k >= 0 and pc < spans[k][1] else None
+    owners = functools.lru_cache(None)(owner)
+    for a, b, _, who in seen:
+        i = bisect.bisect_right(pieces, a) - 1
+        if i >= 0 and pieces[i] not in packed and a < ends[pieces[i]]:
+            for f in {owners(pc) for pc in who} - {None}:
+                out[pieces[i]][f] += b - a
+    return out
+
+
+def _sound_code(kinds: dict[int, str], reads: dict, known: dict[int, dict]) -> set[int]:
+    """The functions of the sound program: what mixes the samples, and what only works with that. One of them reads the notes, which never reach the speaker themselves."""
+    names = {f["name"]: a for a, f in known.items()}
+    calls = {a: {names[n] for n in re.findall(r"\bFUN_\w+", f["c"]) if n in names} - {a} for a, f in known.items()}
+    callers, by = collections.defaultdict(set), collections.defaultdict(collections.Counter)
+    for a, x in calls.items():
+        for b in x:
+            callers[b].add(a)
+    for p, c in reads.items():
+        for f, n in c.items():
+            by[f][kinds.get(p)] += n
+    out = {f for f, c in by.items() if c["sound"] > 256 and c["sound"] * 2 > c.total()}
+    for _ in range(6):
+        up = {a for a, x in calls.items() if x & out and len(x & out) * 3 >= len(x)}
+        if (more := out | up | {a for a, x in callers.items() if x <= out | up}) == out:
+            break
+        out = more
+    return out
+
+
+def _likeness(b: bytes) -> list[float]:
+    """Numbers that differ between pictures, maps and the like."""
+    size, b = len(b), b[:4096]
+    n, c = len(b), collections.Counter(b)
+    same = lambda d: 2 * sum(map(int.__eq__, b, b[d:])) / max(1, n - d)
+    return [math.log2(size) / 4, 2 * c[0] / n, -sum(v / n * math.log2(v / n) for v in c.values()) / 3, *(same(d) for d in (1, 2, 4, 8, 32)),
+            2 * sum(v for x, v in c.items() if x >> 4 == x & 15) / n, 2 * sum(v for x, v in c.items() if x < 32) / n, math.log2(len(set(b[1::2])) or 1) / 4, size % 64 == 0, size % 32 == 0]
+
+
+def _wave(b: bytes) -> bool:
+    """Sound that was recorded: each number is close to the one before it."""
+    s = [x - 256 if x > 127 else x for x in b[:8192]]
+    mean = sum(s) / len(s)
+    s = [x - mean for x in s]
+    return len(s) >= 512 and sum(map(float.__mul__, s, s[1:])) > .75 * sum(x * x for x in s) > 0
+
+
+class _Guess:
+    """What nobody saw in use, from what is known of others. Every rule only fills in what is still open, and says why. "values" are what the program calculates with."""
+    OPEN = ("unknown", "table", None)
+
+    def __init__(self, r: Rom, pieces: list[int], packed: dict, ends: dict, out: dict):
+        self.r, self.pieces, self.packed, self.ends, self.out = r, [p for p in pieces if p >= _behind(r)], packed, ends, out
+        self.at = collections.defaultdict(list)
+        every = set(pieces)
+        for i, x in enumerate(r.words):
+            if x in every:
+                self.at[x].append(i)
+
+    def kind(self, p):
+        return self.out[p][0] if p in self.out else None
+
+    def put(self, found: dict[int, str], why: str) -> int:
+        self.out.update({p: (k, why) for p, k in found.items()})
+        return len(found)
+
+    def alike(self) -> int:
+        """Records of the same sort often begin with the same four bytes."""
+        groups, found = collections.defaultdict(list), {}
+        for p in self.pieces:
+            if p not in self.packed and self.ends[p] - p >= 8 and len(set(head := self.r.bytes(p, p + 4))) > 1 and sum(map(bool, head)) > 1:
+                groups[head].append(p)
+        for group in groups.values():
+            c = collections.Counter(k for p in group if (k := self.kind(p)) not in self.OPEN)
+            if c.total() >= 2 and c.most_common(1)[0][1] * 10 >= c.total() * 9:
+                found |= {p: c.most_common(1)[0][0] for p in group if self.kind(p) in (None, "unknown")}
+        return self.put(found, "begins like others that are known")
+
+    def rows(self, kind: str, sure: set) -> int:
+        """Pointers side by side: when one leads to this kind and none surely to another, all do."""
+        found, i, words = {}, 0, self.r.words
+        while i < len(words):
+            first = i
+            while i < len(words) and words[i] in self.at and words[i] not in self.packed:
+                i += 1
+            row = words[first:i]
+            if len(row) > 1 and any(p in sure and self.kind(p) == kind for p in row) and all(p not in sure or self.kind(p) == kind for p in row):
+                found |= {p: kind for p in row if p not in sure}
+            i += 1
+        return self.put(found, "stands in a row with others that were read")
+
+    def columns(self) -> int:
+        """Tables have rows of the same length: what is above and below a pointer is of its kind."""
+        found, words = {}, self.r.words
+        for p in self.pieces:
+            if self.kind(p) != "unknown":
+                continue
+            best = 0, ""
+            for i in self.at[p][:12]:
+                for step in range(1, 25):
+                    c = collections.Counter(k for d in (-6, -5, -4, -3, -2, -1, 1, 2, 3, 4, 5, 6) if 0 <= (j := i + d * step) < len(words) and (x := words[j]) in self.at and x != p
+                                            and (x in self.packed) == (p in self.packed) and (k := self.kind(x)) not in self.OPEN)
+                    if c.total() >= 2 and (n := c.most_common(1)[0])[1] >= (1 if c.total() < 4 else .8) * c.total() and n[1] > best[0]:
+                        best = n[1], n[0]
+            if best[1]:
+                found[p] = best[1]
+        return self.put(found, "stands in the same column of a table as others that are known")
+
+    def looks(self) -> int:
+        """Unpacked blocks are whole pictures or maps, which can be told apart by their contents."""
+        groups, chance = collections.defaultdict(list), random.Random(1)
+        for p in self.pieces:
+            if p in self.packed and self.kind(p) not in (*self.OPEN, "text", "copied") and len(self.packed[p]["data"]) >= 64:
+                groups[self.kind(p)].append(p)
+        known = [(_likeness(self.packed[p]["data"]), k) for k, x in groups.items() for p in chance.sample(x, min(150, len(x)))]
+        found = {}
+        for p in self.pieces if len(known) >= 50 else ():
+            if p in self.packed and self.kind(p) == "unknown" and len(self.packed[p]["data"]) >= 64:
+                mine = _likeness(self.packed[p]["data"])
+                near = sorted((sum((x - y) ** 2 for x, y in zip(mine, other)), k) for other, k in known)[:9]
+                kind, n = collections.Counter(k for _, k in near).most_common(1)[0]
+                if n >= 8 and near[4][0] < 1:
+                    found[p] = kind
+        return self.put(found, "looks like others that are known")
+
+    def between(self) -> int:
+        found = {p: k for a, p, b in zip(self.pieces, self.pieces[1:], self.pieces[2:]) if self.kind(p) == "unknown" and (k := self.kind(a)) == self.kind(b) and k not in self.OPEN}
+        return self.put(found, "lies between two others of this kind")
+
+
+def name(r: Rom, pieces: list[int], packed: dict[int, dict], seen, known: dict[int, dict] | None = None) -> dict[int, tuple[str, str]]:
+    """{first: (kind, how it is known)}. known: the functions, to see which one reads a piece."""
     ends = dict(zip(pieces, [*pieces[1:], r.end]))
     votes, who = {p: collections.Counter() for p in pieces}, collections.defaultdict(collections.Counter)
     for a, b, use, readers in seen:
@@ -263,8 +401,14 @@ def name(r: Rom, pieces: list[int], packed: dict[int, dict], seen) -> dict[int, 
     for p in pieces:
         if p not in out and ends[p] - p >= 64 and sum(who[p].values()) * 8 >= min(ends[p] - p, 2048) and sure(learned[pc := who[p].most_common(1)[0][0]], 256):
             out[p] = learned[pc].most_common(1)[0][0], "read by the same instruction as others that were seen"
+    # What never reaches the screen or the speaker itself can still have been read: by the sound program, or as values to calculate with.
+    guess, reads = _Guess(r, pieces, packed, ends, out), _readers(seen, pieces, ends, packed, known or {})
+    sound = _sound_code({p: x[0] for p, x in out.items()}, reads, known or {})
+    guess.put({p: "sound" if c.most_common(1)[0][0] in sound else "values" for p in guess.pieces if p not in out and (c := reads.get(p)) and ends[p] - p >= 16 and c.total() * 8 >= min(ends[p] - p, 256)}, "read by the program")
+    guess.rows("sound", set(out))
+    guess.alike()
     for p in pieces:
-        for k in set(keys(p)) if votes[p] or p in out else ():
+        for k in set(keys(p)) if (votes[p] or p in out) and out.get(p, ("",))[0] != "values" else ():
             for kind, n in ({out[p][0]: ends[p] - p} if p in out else votes[p]).items():
                 learned[k][kind] += min(n, 1024)
     for p in pieces:
@@ -289,7 +433,15 @@ def name(r: Rom, pieces: list[int], packed: dict[int, dict], seen) -> dict[int, 
     for before, p, after in zip(raw, raw[1:], raw[2:]):
         if out[p][0] in ("unknown", "table") and out[before][0] == out[after][0] == "sound" and ends[before] == p and ends[p] == after:
             out[p] = "sound", "lies between parts of a sound"
-    return out
+    guess.put({p: "sound" for p in guess.pieces if p not in packed and out[p][0] == "unknown" and _wave(r.bytes(p, ends[p]))}, "is a recorded sound")
+    for more in (guess.looks, guess.alike):
+        while guess.columns():
+            pass
+        more()
+    while guess.columns():
+        pass
+    guess.between()
+    return {p: ("table", why) if kind == "values" else (kind, why) for p, (kind, why) in out.items()}
 
 
 def cut(r: Rom, pieces: list[int], kinds: dict[int, tuple[str, str]], start: int) -> list[tuple[int, int, str]]:
@@ -422,7 +574,7 @@ def scan(folder: Path, rom: Path, say=print) -> list[tuple[int, int, str]]:
         pieces = sorted(set(pieces))
     else:
         say("The GBA emulator is missing, so nobody can see what the data is for.")
-    kinds = name(r, pieces, packed, seen)
+    kinds = name(r, pieces, packed, seen, known)
     start = _behind(r)
     ranges = cut(r, pieces, kinds, start)
     ends = dict(zip(pieces, [*pieces[1:], r.end]))
