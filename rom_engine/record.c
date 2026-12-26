@@ -107,7 +107,7 @@ static struct Fn* find(u32 address) {
 /* ---- One test case ---- */
 
 enum { ARG, MEM, GIVEN, FILL };  /* an argument, something in memory, what the k-th call gave back, or what it left in a local variable of its caller */
-struct Poke { u8 kind, size, call; u32 at, value; };
+struct Poke { u8 kind, size, call; u32 at, value, more; };  /* more: so many words after it are filled too, each with another number */
 struct Case { u32 id; int flavour, pokes; u32 arg[20]; struct Poke poke[MAX_POKES]; };
 
 /* Values that the tested function saw, so that a new case can change them. */
@@ -127,7 +127,8 @@ static u32 lowest, callSp, calleeLow, run, garbage;
 static u32 turned;         /* the second kind of garbage is the first with every bit turned: its sign and its lowest bit are always others, and those decide most */
 static int given;          /* calls so far */
 static int failed;         /* one of them could not run: its number + 1 */
-static u32 lostAt;         /* a local variable that a call should have filled in */
+static u32 lostAt, lostMore; /* a local variable that a call should have filled in, and how many words after it are needed too */
+static u32 copying;        /* the hardware copies so many bytes from here on */
 static int lostBy;         /* the number of that call */
 static struct { int call; u32 to; } unfilled[256]; /* calls that could not run, and the places on the stack of their caller that they got */
 static int unfilledCount;
@@ -233,6 +234,8 @@ static void looked(int f) {
 		u32 nearest = 0;
 		if (a >= (u32) cpu.gprs[ARM_SP]) for (int i = 0; i < unfilledCount; ++i) if (unfilled[i].to <= a && unfilled[i].to >= nearest) {
 			nearest = unfilled[i].to; lostBy = unfilled[i].call; lostAt = a & ~3u;
+			u32 end = a + copying < SP0 ? a + copying : SP0;
+			lostMore = copying > 4 ? (end - 1 - lostAt) / 4 : 0;
 		}
 	}
 	if (mine || wroteAt[f] == run || readAt[f] == run) return;
@@ -284,7 +287,10 @@ static void dma(int channel) {
 	for (; n && state == FINE; --n) {
 		int hardware = flat(to);
 		if (hardware >= 0 && isHardware(hardware)) { bad(to); return; } /* sound and screen effects: not something to test here */
-		store(to, load(from, size), size);
+		copying = stepFrom == 0 ? n * size : 0;
+		u32 v = load(from, size);
+		copying = 0;
+		store(to, v, size);
 		from += stepFrom == 0 ? size : stepFrom == 1 ? -size : 0;
 		to += stepTo == 0 || stepTo == 3 ? size : stepTo == 1 ? -size : 0;
 	}
@@ -544,6 +550,7 @@ static void call(u32 back) {
 	u32 old[13], more = 0;
 	memcpy(old, cpu.gprs, sizeof(old));
 	if (!inRom(target) && target >> 24 != 2 && target >> 24 != 3) { bad(target); return; }  /* no code can be there */
+	if (f && f->thumb != (cpu.executionMode == MODE_THUMB)) { state = LOST; return; }  /* a random pointer to a function in the wrong mode: it would run nonsense */
 	put32(2); put32(target);
 	putOwn();
 	for (int i = 0; i < count; ++i) {
@@ -581,7 +588,10 @@ static void call(u32 back) {
 		int got = 0;  /* on another way through the function, the k-th call is another one, which does not know this place */
 		for (int j = 0; j < count; ++j) got |= args[j] >= sp && args[j] <= p->at;
 		if (!got) continue;
-		for (int b = 0; b < 4; ++b) change(flat(p->at) + b, (u8) (p->value >> b * 8));
+		for (u32 w = 0; w <= p->more; ++w) {
+			u32 v = w ? mix(p->value, w) : p->value;
+			for (int b = 0; b < 4; ++b) change(flat(p->at) + w * 4 + b, (u8) (v >> b * 8));
+		}
 		if (sources < 256) source[sources++] = *p;
 	}
 	endCall(count, args, top, more4);
@@ -662,7 +672,7 @@ static void play(const struct Case* c, u32 bits) {
 	int stack = flat(SP0 - room);
 	mem = flavour[c->flavour];
 	playing = c;
-	state = FINE; depth = given = failed = unfilledCount = waited = 0; seenAt = 0; faultAt = lostAt = 0; lowest = calleeLow = SP0;
+	state = FINE; depth = given = failed = unfilledCount = waited = 0; seenAt = 0; faultAt = lostAt = lostMore = 0; lowest = calleeLow = SP0;
 	undone = inputCount = ownCount = calleeCount = spiedCount = sources = compares = edgeCount = codeCount = callCount = 0;
 	outSize = headSize = 0;
 	++run; ++stamp;
@@ -707,6 +717,7 @@ static void play(const struct Case* c, u32 bits) {
 				step();
 				continue;
 			}
+			if (hops && !bridge && inRom(pc) && !find(pc)) { state = LOST; break; }  /* a random pointer into the middle of code that jumps on */
 			hops = 0;
 			if (bridge && !find(pc)) { cpu.regs = atBridge; go(bridge, bridgeThumb); }  /* its other end has no name: the bridge is the function */
 			bridge = 0;
@@ -826,7 +837,7 @@ static void playWell(struct Case* c) {
 	play(c, 0);
 	for (int n = 0; n < 24 && ((n < 12 && (state == FAULT || state == ENDLESS || state == BIG)) || (state == LOST && lostAt)); ++n) {
 		if (state == LOST) {  /* a function that was called could not run, and its result is missing: any other will do */
-			struct Poke p = { FILL, 4, (u8) lostBy, lostAt, 0 };
+			struct Poke p = { FILL, 4, (u8) lostBy, lostAt, 0, lostMore };
 			set(c, &p, rnd() % 4 ? number() : pointer());
 			play(c, 0);
 			continue;

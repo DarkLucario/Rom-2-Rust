@@ -395,7 +395,7 @@ impl Gba {
     pub fn call(&mut self, function: impl Word, arguments: &[u32]) -> u64 {
         let a = function.word() & !1;
         if self.test.is_some() {
-            return self.check_call(a, arguments);
+            return self.check_call(a, arguments, false);
         }
         self.pass();
         let Some(f) = (self.ported)(a) else { panic!("The function at 0x{a:08x} is not ported yet.") };
@@ -459,8 +459,12 @@ impl Gba {
         }
         let arguments = &arguments[..list.len().min(20)];
         self.lowest(sp);
+        // Through a pointer all registers are given. Any other call names only those that the function is known to take, and `kept` has the rest.
+        if pointed {
+            self.kept.iter_mut().zip(registers).for_each(|(to, v)| *to = v);
+        }
         if self.test.is_some() {
-            return self.check_call(a, arguments);
+            return self.check_call(a, arguments, pointed);
         }
         self.pass();
         // The end of the function for interrupts, which `serve` does itself. What it calls comes back there through a register.
@@ -468,10 +472,6 @@ impl Gba {
             return (registers[1] as u64) << 32 | registers[0] as u64;
         }
         let Some(f) = (self.ported)(a) else { panic!("The function at 0x{a:08x} is not ported yet.") };
-        // Through a pointer all registers are given. Any other call names only those that the function is known to take, and `kept` has the rest.
-        if pointed {
-            self.kept.iter_mut().zip(registers).for_each(|(to, v)| *to = v);
-        }
         let before = std::mem::replace(&mut self.sp, sp);
         self.back = None;
         let r = f(self, arguments);
@@ -483,7 +483,7 @@ impl Gba {
     pub fn bios(&mut self, number: impl Word, arguments: &[u32]) -> [u32; 3] {
         let n = number.word();
         if self.test.is_some() {
-            let r = self.check_call(n, arguments);
+            let r = self.check_call(n, arguments, false);
             return [r as u32, (r >> 32) as u32, self.test.as_ref().unwrap().r3];
         }
         let a = |i: usize| arguments.get(i).copied().unwrap_or(0);
@@ -740,7 +740,8 @@ impl Gba {
         }
     }
 
-    fn check_call(&mut self, a: u32, arguments: &[u32]) -> u64 {
+    /// pointed: called through a pointer, with all registers.
+    fn check_call(&mut self, a: u32, arguments: &[u32], pointed: bool) -> u64 {
         let list = |x: &[u32]| x.iter().map(|v| format!("0x{v:x}")).collect::<Vec<_>>().join(", ");
         self.expected(2, &format!("calls {}({})", Gba::name(a), list(arguments)));
         let t = self.test.as_mut().unwrap();
@@ -758,7 +759,9 @@ impl Gba {
         let more: Vec<usize> = (4..12).filter(|r| counts >> (16 + r) & 1 != 0).collect();
         let usual = want.len() - more.len();
         for (i, (w, r)) in want.split_off(usual).into_iter().zip(more).enumerate() {
-            if counts >> (usual + i) & 1 != 0 && !self.equal(w, self.kept[r]) {
+            // A random pointer can lead to such a function. Then a register that the port never set (0) is what its own caller left there, and says nothing.
+            let unset = pointed && self.kept[r] == 0;
+            if counts >> (usual + i) & 1 != 0 && !unset && !self.equal(w, self.kept[r]) {
                 self.wrong(format!("The port calls {} with 0x{:x} in register r{r}, the original with 0x{w:x}.", Gba::name(a), self.kept[r]));
             }
         }

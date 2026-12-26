@@ -152,6 +152,10 @@ class Split(unittest.TestCase):
     def test_progress_says_what_was_only_self_tested(self):
         self.game(); s.split(self.r,self.w); ids=[c['id'] for c in s._load(self.w)[0]['cards'] if c['kind']=='logic']
         s._save(self.w,{ids[0]:{'state':'done','proven':True},ids[1]:{'state':'done','proven':False}}); self.assertIn('1/2 done (matches the original), 1 not fully compared',s.progress(self.w))
+    def test_the_map_names_the_program(self):
+        for root, source, name in (("w/cards/recovered", "w/rom/Some Game II.gba", "Some Game II"), ("w/Game-Rust/source", "w/Game-Rust/source", "Game-Rust"), ("w/tool", "w/tool", "tool"), ("w/v1.2", "w/v1.2", "v1.2")):
+            self.assertEqual(s._title({"root": root, "source": source}), name)
+
     def test_report_and_map_come_from_the_log(self):
         self.game(); s.split(self.r,self.w); a,b=[c['id'] for c in s._load(self.w)[0]['cards'] if c['kind']=='logic'][:2]
         done={'state':'done','proven':True}; s._note(self.w,a,done,{}); s._save(self.w,{a:done}); s.block(self.w,b,'no "way" </script>')

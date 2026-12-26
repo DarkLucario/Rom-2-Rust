@@ -594,6 +594,14 @@ class Now:
             pass
 
 
+def _title(data: dict) -> str:
+    """What is being ported: the folder with the source, or the program's own file when its code was recovered from that."""
+    root, source = Path(data["root"]), Path(data.get("source") or data["root"])
+    if source != root and source.suffix:
+        return source.stem
+    return root.parent.name if root.name.lower() in ("source", "src") else root.name
+
+
 def draw_map(dest: Path) -> Path:
     """PROGRESS.html: one square per card, grouped by part of the program. The page reloads the data by itself."""
     data, status = _load(dest)
@@ -602,7 +610,7 @@ def draw_map(dest: Path) -> Path:
     state = {k: {"s": {"partial": "part"}.get(v["state"], v["state"]), "why": v.get("reason") or v.get("part", "")}
              for k, v in status.items() if v.get("state") in ("done", "blocked", "partial")}
     following = pick(data, status)
-    out = {"at": datetime.datetime.now().astimezone().isoformat(), "name": Path(data["root"]).parent.name if Path(data["root"]).name.lower() in ("source", "src") else Path(data["root"]).name,
+    out = {"at": datetime.datetime.now().astimezone().isoformat(), "name": _title(data),
            "next": following and following["id"], "status": state, "log": _log(dest)[-12:][::-1],
            "cards": [[c["id"], c["file"], c["kind"], areas[c["id"]], c["tokens"]] for c in cards]}
     tmp = dest / DATA / "progress.js.tmp"

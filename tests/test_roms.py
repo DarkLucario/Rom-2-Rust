@@ -36,7 +36,15 @@ N __attribute__((target("arm"))) u32 arm_mix(u32 a, u32 b) { for (u32 i = 0; i <
 N static void leaf_a(void) { score = 0x12345; }
 N __attribute__((target("arm"))) static void leaf_b(void) { state ^= 0x5A5A5; }
 void (*const table[])(void) = { leaf_a, leaf_b };
-int game_main(void) { for (;;) { u32 r = next_random(); table[r & 1](); add_score(arm_mix(r, 5)); *(volatile u16 *)0x04000000 = 0x403; } }
+void (*volatile kept)(void);
+N __attribute__((used)) static void leaf_c(void) { score ^= 0x54321; }
+/* Its address stands nowhere: it is counted from the instruction that makes it. */
+N void relative(void) { void (*f)(void); asm volatile("ldr %0,3f\\n2: add %0,pc\\n b 4f\\n .balign 4\\n3: .long leaf_c - 2b - 4\\n4:" : "=l"(f)); kept = f; kept(); }
+/* A number, and then bytes that would be good code. The address of one of these is odd, like that of a Thumb function. */
+const u16 numbers[] __attribute__((aligned(4))) = { 42, 0, 0x2000, 0x4770 };
+N void add_byte(const volatile unsigned char *p) { score += *p; }
+N void read_numbers(void) { const volatile unsigned char *p = (const unsigned char *)numbers; asm volatile("" : "+l"(p)); score += *(const volatile u32 *)p; add_byte(p + 5); }
+int game_main(void) { for (;;) { relative(); read_numbers(); u32 r = next_random(); table[r & 1](); add_score(arm_mix(r, 5)); *(volatile u16 *)0x04000000 = 0x403; } }
 """
 
 
@@ -215,6 +223,19 @@ class Reading(unittest.TestCase):
         called = roms.arm_functions([("-", 0x08000000, bytes(data))], {"-": ["-"]})
         self.assertEqual({x[1] for x in roms._offset_tables(bytes(data), 0x08000000, called)}, {0x08000000 + t for t in at})
 
+    def test_a_table_with_one_function_beside_another_table(self):
+        # Legacy of Goku II has nine of these. The same number alone somewhere else is no table.
+        code = b"".join(struct.pack("<HHHH", 0xB500, 0xF7FF, 0xFFFD, 0xBD00) for _ in range(3)) + struct.pack("<HHHH", 0x4770, 0, 0x4770, 0)
+        data = bytearray(0x1000)
+        data[0x200:0x200 + len(code)] = code
+        at, table = [0x200, 0x208, 0x210], lambda own, to: b"".join(struct.pack("<I", (t + 1 - own) & 0xFFFFFFFF) for t in to)
+        data[0x300:0x314] = struct.pack("<5I", 0x08000800, 0x0800080C, 0x08000810, 0x08000900, 0x08000904)
+        data[0x800:0x810] = table(0x800, at) + table(0x80C, [0x218])
+        data[0x900:0x904] = table(0x900, [0x21C])
+        found = {x[1] for x in roms._offset_tables(bytes(data), 0x08000000, {("-", 0x08000000 + t, "T") for t in at})}
+        self.assertIn(0x08000218, found)
+        self.assertNotIn(0x0800021C, found)
+
     def test_a_function_of_a_table_after_a_loop_and_a_filler(self):
         # Three known functions, and one that starts after `b` to its own start and two empty bytes. What stands far before it looks like the load of a constant there.
         code = b"".join(struct.pack("<HHHH", 0xB500, 0xF7FF, 0xFFFD, 0xBD00) for _ in range(3)) + struct.pack("<HHHH", 0x4801, 0x46C0, 0xE7FC, 0) + struct.pack("<HHHH", 0x6881, 0x3101, 0x4770, 0)
@@ -284,9 +305,10 @@ class Recovering(unittest.TestCase):
         cls.t.cleanup()
 
     def arm(self, file, names):
-        for name in ("next_random", "add_score", "arm_mix", "leaf_a", "leaf_b", "game_main"):
+        for name in ("next_random", "add_score", "arm_mix", "leaf_a", "leaf_b", "leaf_c", "game_main"):
             self.assertIn(f"{names[name]:08x}", self.found[file], name)
         f = self.found[file]
+        self.assertNotIn(f"{names['numbers'] + 4:08x}", f, "data")
         self.assertIn("0x41c64e6d", f[f"{names['next_random']:08x}"], "a constant is shown as its value")
         self.assertIn("99999", f[f"{names['add_score']:08x}"].replace("0x1869f", "99999"))
         self.assertIn("0x12345", f[f"{names['leaf_a']:08x}"])

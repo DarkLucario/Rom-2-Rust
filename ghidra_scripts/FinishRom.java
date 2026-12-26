@@ -24,6 +24,14 @@ public class FinishRom extends GhidraScript {
         if (loaded) return true;
         CodeUnit before = listing.getDefinedCodeUnitBefore(at);
         if (before == null || !before.getAddress().hasSameAddressSpace(at) || at.subtract(before.getMaxAddress()) > 4) return false;
+        if (before instanceof Instruction && at.subtract(before.getMaxAddress()) == 3) { // two bytes in between that are no filler are its real first instruction, such as `push {r4}`
+            try {
+                short gap = getShort(at.subtract(2));
+                if (gap != 0 && gap != 0x46c0) return false;
+            } catch (ghidra.program.model.mem.MemoryAccessException e) {
+                return false;
+            }
+        }
         if (before instanceof Instruction) return !((Instruction) before).hasFallthrough();
         return currentProgram.getReferenceManager().hasReferencesTo(before.getAddress());
     }
@@ -54,6 +62,22 @@ public class FinishRom extends GhidraScript {
                 }
             }
         }
+        // An address that is counted from the instruction itself stands nowhere as a number: ldr r3,[constant]; add r3,pc.
+        for (Instruction i : currentProgram.getListing().getInstructions(true)) {
+            if (i.getLength() != 2 || (i.getShort(0) & 0xff78) != 0x4478) continue;
+            int register = i.getShort(0) & 7;
+            Instruction load = i.getPrevious();
+            for (int n = 0; n < 8 && load != null && !(load.getLength() == 2 && (load.getShort(0) & 0xff00) == (0x4800 | register << 8)); n++) load = load.getPrevious();
+            if (load == null || load.getLength() != 2 || (load.getShort(0) & 0xff00) != (0x4800 | register << 8)) continue;
+            try {
+                long constant = (load.getAddress().getOffset() + 4 & ~3L) + (load.getShort(0) & 0xff) * 4;
+                long to = getInt(i.getAddress().getNewAddress(constant)) + i.getAddress().getOffset() + 4 & 0xffffffffL;
+                MemoryBlock block = (to & 1) == 0 ? null : currentProgram.getMemory().getBlock(i.getAddress().getNewAddress(to));
+                if (block != null && block.isInitialized() && block.isExecute()) targets.put(i.getAddress().getNewAddress(to - 1), true);
+            } catch (ghidra.program.model.mem.MemoryAccessException e) {
+                continue;
+            }
+        }
         int made = 0;
         for (boolean more = true; more && !monitor.isCancelled();) { // each one found can be the end that the next one follows
             more = false;
@@ -78,8 +102,11 @@ public class FinishRom extends GhidraScript {
     public void run() throws Exception {
         if (!currentProgram.getLanguageID().getIdAsString().startsWith("ARM")) return;
         markConstants();
-        int made = pointedFunctions();
-        if (made > 0) analyzeChanges(currentProgram);
+        int made = 0;
+        for (int round = 0, more; round < 5 && (more = pointedFunctions()) > 0; round++) { // only after the analysis is it known what the new code uses, and so where the next function can start
+            made += more;
+            analyzeChanges(currentProgram);
+        }
         println("POINTED " + made + " more functions, CONSTANTS " + markConstants() + ", ENDLESS " + withoutEnd() + " removed");
         println("PADDING " + withoutPadding() + " starts moved");
         println("JOINED " + joinLongJumps() + " functions, SEPARATED " + separateEntries() + ", SHOWN " + showRegisterCalls() + " calls through a register, " + describeBios() + " of the BIOS");

@@ -25,8 +25,8 @@ CASES = 3000
 TARGET = ["--target=x86_64-pc-windows-gnu", "-mno-ms-bitfields", "-fms-extensions", "-fms-compatibility", "-fms-compatibility-version=19.40", "-D_M_X64=100", "-D_M_AMD64=100", "-D_WIN64", "-fno-auto-import",
           "-Wno-error=incompatible-function-pointer-types", "-Wno-error=int-conversion", "-Wno-error=implicit-function-declaration", "-Wno-error=implicit-int"]  # GCC only warns about these
 STEPS = re.compile(r"\(\*const\s*\[\d*\]\)\(")  # the type of a constant list of functions
-KIT = 32  # raise this when a comparison made before must be made again
-ASK = 37  # raise this when the stubs tell more than before: what the local models could not do gets another turn
+KIT = 34  # raise this when a comparison made before must be made again
+ASK = 39  # raise this when the stubs tell more than before: what the local models could not do gets another turn
 # Memory that a console has at fixed addresses. The marker file in the source tells which console it is.
 CONSOLES = {"include/gba/io_reg.h": {"IO_REGS": (0x4000000, 0x400, "REG_..."), "PALETTE_RAM": (0x5000000, 0x400, "PLTT"), "VIDEO_RAM": (0x6000000, 0x18000, "VRAM"),
                                      "SPRITE_RAM": (0x7000000, 0x400, "OAM"), "SAVE_RAM": (0xE000000, 0x10000, "the save chip"), "CART_PORT": (0x80000C0, 0x10, "GPIO_PORT"),

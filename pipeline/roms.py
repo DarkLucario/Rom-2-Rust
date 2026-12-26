@@ -189,6 +189,7 @@ def _offset_tables(data: bytes, base: int, called: set) -> set:
 
     found, row = set(), []
     tables = sorted({w - base >> 2 for i, w in enumerate(words) if w % 4 == 0 and base <= w < base + len(words) * 4 and (base + i * 4) >> 12 in pages})
+    good, short = set(), []  # the first and last place of the tables that were believed, and the tables with a single function
     for first, after in zip(tables, [*tables[1:], len(words)]):
         # A table may begin with a number or two, and pure virtual functions leave gaps. The next one often follows directly.
         row, empty = [], 0
@@ -198,7 +199,13 @@ def _offset_tables(data: bytes, base: int, called: set) -> set:
                 empty = 0
             elif (empty := empty + 1) > 2:
                 break
-        found |= take(row, True)
+        more = take(row, True)
+        found |= more
+        if more:
+            good |= {first, after}
+        elif len(row) == after - first == 1 and begins(row[0]):
+            short.append((first, after, row[0]))
+    found |= {("-", base + at, "T") for first, after, at in short if first in good or after in good}  # one number alone can be chance, but not directly beside a table
     row = []
     for i, w in enumerate(words):
         if (at := target(base + i * 4, w)) is not None:

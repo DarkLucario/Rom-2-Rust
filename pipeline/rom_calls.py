@@ -283,7 +283,7 @@ def _odd(f: dict) -> str:
     return ""
 
 
-RECORDER = 2  # raise this when record.c can run functions that it could not run before: the ROM cards that were set aside for that get another turn
+RECORDER = 4  # raise this when record.c can run functions that it could not run before: the ROM cards that were set aside for that get another turn
 
 
 def _line(f: dict, wanted: bool) -> str:

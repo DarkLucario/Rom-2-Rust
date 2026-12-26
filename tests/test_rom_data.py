@@ -4,7 +4,10 @@ import random
 import struct
 import sys
 import tempfile
+import subprocess
 import unittest
+from unittest.mock import patch
+from types import SimpleNamespace
 from pathlib import Path
 from unittest import mock
 
@@ -177,6 +180,88 @@ class Sorting(unittest.TestCase):
         g.numbers()
         self.assertEqual([g.kind(a) for a in at], ["table", "table", "unknown", "table"])
 
+    def guess(self, r, at, packed=None, out=None):
+        with mock.patch.object(rom_data, "_behind", lambda r: at[0]):
+            return rom_data._Guess(r, at, packed or {}, dict(zip(at, [*at[1:], r.end])), {a: ("unknown", "") for a in at} | (out or {}))
+
+    def test_a_line_of_speech_behind_a_short_head(self):
+        line = b"GUARD: Halt!\x0bWho goes there?"
+        self.assertEqual([rom_data._line(b) for b in (b"\5\0\1\x2d" + line + b"\0\0", b"\5\0\3\x2d\1\2\3\x08\2\x0c\x11\0" + line + b"\0", line, b"\5\0\1\x2d" + line + b"\xe2\xe3" + line + b"\0")], [True, True, False, False])
+
+    def test_addresses_in_the_working_memory_are_no_dots(self):
+        self.assertEqual([rom_data._memory(x) for x in (0x03001120, 0x0201C000, 0x02020202, 0x02000200, 0x03009000, 0x03001121)], [True, True, False, False, False, False])
+        rest = random.Random(1).randbytes(64)
+        for words, kind in ((struct.pack("<8I", 0x03001120, 0x0300389C, 0x02011000, 5, 0x03000E90, 0, 0x03002080, 1) * 3, "table"), (bytes([2] * 28 + [0x4C, 0x4B, 0x4C, 0x4B]) * 3, "unknown")):
+            r = self.rom(struct.pack("<4I", 0x08000110, 0x08000170, 0, 0) + words + rest, "P\tLOAD\tr:20:4\tc:80000f0:4\n")
+            self.assertEqual(rom_data.name(r, [0x08000100, 0x08000110, 0x08000170], {}, [])[0x08000110][0], kind)
+
+    def test_a_table_says_how_long_a_sound_is(self):
+        for wrong, kind in ((0, "sound"), (1, "unknown")):
+            size, at = [1000, 700, 1300, 900], [0x08000100]
+            at.append(0x08000100 + 48)
+            for n in size[:-1]:
+                at.append(at[-1] + n)
+            rows = b"".join(struct.pack("<3I", a, 0, 16000 << 16 | n + wrong) for a, n in zip(at[1:], size))
+            g = self.guess(r := self.rom(rows + random.Random(4).randbytes(sum(size)), "P\tLOAD\tr:20:4\tc:80000f0:4\n"), at)
+            g.described()
+            self.assertEqual({g.kind(a) for a in at[1:]}, {kind})
+            self.assertEqual(g.kind(at[0]), "unknown")
+
+    def test_a_record_has_the_size_of_its_picture(self):
+        # 16 x 16 dots in two pieces, and a record whose width does not fit the shape that the console is told.
+        at = [0x08000100, 0x08000118, 0x08000118 + 100, 0x08000118 + 256]
+        rows = struct.pack("<4B2I", 8, 8, 16, 16, 0x40002000, at[1]) + struct.pack("<4B2I", 8, 8, 16, 32, 0x40002000, at[3])
+        g = self.guess(self.rom(rows + random.Random(4).randbytes(768), "P\tLOAD\tr:20:4\tc:80000f0:4\n"), at, out={at[1]: ("sound", "looks like others that are known")})
+        g.described()
+        self.assertEqual([g.kind(a) for a in at], ["unknown", "sprites", "sprites", "unknown"])
+
+    def test_lists_that_turn_each_byte_into_another(self):
+        rand, at = random.Random(4), [0x08000100, *(0x08000110 + i * 256 for i in range(3))]
+        for first, kind in ((0, "table"), (7, "unknown")):
+            lists = b"".join(bytes([first, *(rand.randint(1, 255) for _ in range(255))]) for _ in range(3))
+            g = self.guess(self.rom(struct.pack("<4I", *at[1:], 0) + lists, "P\tLOAD\tr:20:4\tc:80000f0:4\n"), at)
+            g.described()
+            self.assertEqual({g.kind(a) for a in at[1:]}, {kind})
+
+    def test_a_row_of_small_packed_pictures(self):
+        rand, at = random.Random(4), [0x08000100, *(0x08000114 + i * 8 for i in range(5))]
+        r = self.rom(struct.pack("<5I", *at[1:]) + bytes(40), "P\tLOAD\tr:20:4\tc:80000f0:4\n")
+        dots = lambda: bytes(rand.randint(10, 20) for _ in range(144))
+        grid = lambda: bytes(x for _ in range(72) for x in (rand.randint(10, 20), rand.randint(0, 3)))
+        for made, kind in ((dots, "tiles"), (grid, "unknown")):
+            g = self.guess(r, at, {a: {"data": made(), "end": a + 8, "how": 0} for a in at[1:]})
+            g.beside()
+            self.assertEqual({g.kind(a) for a in at[1:]}, {kind})
+
+    def test_speech_is_unpacked_whoever_speaks(self):
+        # 40 lines of 40 speakers: too few of each to prove anything, but all can be read. One has an address before its text, as three others do, and one unpacks to noise.
+        rand = random.Random(6)
+        words = "the of and you will never find our seven golden stones before that monster wakes again my friend".split()
+        said = lambda: (" ".join(rand.sample(words, 12)) + ".").encode()
+        pack = lambda b: b"".join(bytes((1, c ^ 0x80)) for c in b) + b"\0"
+        def play(rom, calls):
+            out = []
+            for _, to, p, *_ in calls:
+                i, data = p - 0x08000000, b""
+                while i + 1 < len(r.rom) and r.rom[i] and len(data) < 0x4000:
+                    data, i = data + bytes([r.rom[i + 1] ^ 0x80]) * r.rom[i], i + 2
+                out.append({"ok": True, "read": (p, 0x08000000 + i + 1), "at": 0, "whole": True, "data": data})
+            return out
+        pad = lambda b: b.ljust(-(-len(b) // 4) * 4, b"\0")
+        plain = [pad(struct.pack("<HBB", i + 1, 2, i + 1) + pack(said())) for i in range(40)]
+        far = [pad(struct.pack("<HBBI", i + 1, 4, i + 1, 0x08000100) + pack(said())) for i in range(4)]
+        noise = pad(struct.pack("<HBB", 3, 2, 90) + pack(rand.randbytes(60)))
+        parts, at, where = [*plain, *far, noise], [], 0x08000100 + 4 * 45
+        for b in parts:
+            at.append(where)
+            where += len(b)
+        r = self.rom(struct.pack("<45I", *at) + b"".join(parts), "P\tLOAD\tr:20:4\tc:80000f0:4\n")
+        how, packed = [{"function": 0x08000011, "order": 0, "skip": 8, "size": 1, "shift": 0, "same": {0: 1}}], {}
+        with mock.patch.object(rom_data, "call", play), mock.patch.object(rom_data, "_behind", lambda r: 0x08000100):
+            rom_data.unsized(r, Path("none"), packed, how)
+        self.assertEqual(set(packed), set(at[:44]))
+        self.assertEqual({how[packed[p]["how"]]["skip"] for p in at[40:44]}, {8})
+
     def test_one_stray_mark_decides_nothing(self):
         r = self.rom(random.Random(3).randbytes(0x1000), "P\tLOAD\tr:20:4\tc:80000f0:4\n")
         self.assertEqual(rom_data.name(r, [0x08000100], {}, [(0x08000200, 0x08000204, rom_data.READ | rom_data.SOUND, {0x08000010})])[0x08000100][0], "unknown")
@@ -198,6 +283,26 @@ int game_main(void) {
 
 @unittest.skipUnless(common.EMULATORS[".gba"].is_file(), "needs the GBA emulator")
 class Watching(unittest.TestCase):
+    def test_an_unpacker_is_believed_when_only_some_blocks_say_their_size(self):
+        # Legacy of Goku II: 15 of 24 blocks begin with 1 and their size, the others are of a kind without a size.
+        def found(sized):
+            r = SimpleNamespace(end=0x08010000, word=lambda a: 1 if a % 0x100 == 0 else 100 + (a >> 8 & 255) if a % 0x100 == 4 and (a >> 8 & 255) < sized else 0xABCD0000 + a)
+            answer = lambda c: {"ok": True, "read": (c[2], c[2] + 40), "at": 0, "whole": True, "data": bytes([c[2] >> 8 & 255]) * (100 + (c[2] >> 8 & 255))} if c[2] % 0x100 == 8 else {"ok": False, "read": (0, 0), "at": 0, "whole": False, "data": b""}
+            pieces = [0x08000000 + i * 0x100 for i in range(24)]
+            with patch.object(rom_data, "call", lambda _, calls: [answer(c) for c in calls]):
+                return [(u["function"], u["skip"], u["size"], u["same"], u["worked"]) for u in rom_data.unpackers(r, None, pieces, [(p, p + 4, rom_data.MEMORY, {0x03000000}) for p in pieces], {0x03000000: {"thumb": False}})]
+        self.assertEqual(found(15), [(0x03000000, 8, 1, {0: 1}, 15)])
+        self.assertEqual(found(5), [], "a few can be chance")
+
+    def test_a_function_that_stops_the_emulator_does_not_stop_the_search(self):
+        def one(rom, calls, limit=300):
+            if calls[0][0] == 2:
+                raise subprocess.TimeoutExpired("gba-headless", limit)
+            return [{"ok": True, "at": c[1]} for c in calls]
+        with patch.object(rom_data, "_call", one):
+            rows = rom_data.call(Path("x"), [(1, 5, 0, 0, 0, 9), (2, 6, 0, 0, 0, 9), (1, 7, 0, 0, 0, 9)])
+        self.assertEqual([(x["ok"], x["at"]) for x in rows], [(True, 5), (False, 0), (True, 7)])
+
     def test_the_unpacker_of_an_unknown_game_is_found(self):
         r, blocks, text = random.Random(4), [], ""
         for i in range(12):

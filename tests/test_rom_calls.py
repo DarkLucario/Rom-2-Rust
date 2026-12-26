@@ -253,6 +253,21 @@ class RomCalls(unittest.TestCase):
         got = self.small(code, [self.one(0x08004000, 0x08004011, arguments=()), self.one(0x08004012, 0x08004013), ])
         self.assertGreater(got["cases"], 0, got)
 
+    def test_a_whole_buffer_that_a_failed_call_should_have_filled(self):
+        # The same with 256 bytes, which the hardware then copies to the screen's memory: far too many to make them up one number at a time.
+        # push {lr}; sub sp,#256; mov r0,sp; bl endless; ldr r1,=0x040000D4; mov r0,sp; str r0,[r1]; mov r0,#6; lsl r0,#24; str r0,[r1,#4]; ldr r0,=0x84000040; str r0,[r1,#8]; add sp,#256; pop {pc}
+        code = struct.pack("<16H2I", 0xB500, 0xB0C0, 0x4668, 0xF000, 0xF80A, 0x4905, 0x4668, 0x6008, 0x2006, 0x0600, 0x6048, 0x4803, 0x6088, 0xB040, 0xBD00, 0xE7FE, 0x040000D4, 0x84000040)
+        got = self.small(code, [self.one(0x08004000, 0x0800401D, arguments=(), result=0), self.one(0x0800401E, 0x0800401F)])
+        self.assertGreater(got["cases"], 0, got)
+        self.assertEqual((got["mark"], got["reached"]), (b"ROM1", got["all"]))
+
+    def test_a_known_function_in_the_wrong_mode(self):
+        # push {lr}; ldr r1,[pc,#8]; bl helper; pop {pc}. helper: bx r1. The address of a Thumb function without its lowest bit would run it as ARM code.
+        for lowest in (1, 0):
+            code = struct.pack("<6HI4H", 0xB500, 0x4902, 0xF000, 0xF804, 0xBD00, 0x46C0, 0x08004014 + lowest, 0x4708, 0x46C0, 0x4770, 0x46C0)
+            got = self.small(code, [self.one(0x08004000, 0x08004009), self.one(0x08004010, 0x08004011), self.one(0x08004014, 0x08004015)])
+            self.assertEqual(got["cases"] > 0, bool(lowest), got)
+
     def test_a_failed_call_that_never_got_the_place(self):
         # The same, but the call gets the number 1 and not the place on the stack. What is read there is a mistake of the program, and no result of the call.
         code = struct.pack("<10H", 0xB500, 0xB081, 0x2001, 0xF000, 0xF804, 0x9800, 0x3001, 0xB001, 0xBD00, 0x46C0)[:18] + struct.pack("<H", 0xE7FE) * 2
