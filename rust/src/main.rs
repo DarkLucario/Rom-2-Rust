@@ -1,1 +1,25 @@
-fn main() {}
+//! rom2rust COMMAND: does what it can by itself, and passes the rest on to the Python version. ROM2RUST_PYTHON=1 passes on everything.
+use std::ffi::OsString;
+use std::path::Path;
+
+use rom2rust::common::{self, Res};
+use rom2rust::leash;
+
+/// None: this command, or this number of arguments, is not for the Rust version. The Python version also shows the help.
+fn command(_root: &Path, _args: &[OsString]) -> Option<Res<u32>> {
+    None
+}
+
+fn main() {
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let done = common::root().and_then(|root| {
+        let forced = std::env::var_os("ROM2RUST_PYTHON").is_some_and(|x| !x.is_empty());
+        let own = if forced { None } else { command(&root, &args) };
+        own.unwrap_or_else(|| leash::pass_on(&root, &args))
+    });
+    let code = done.unwrap_or_else(|problem| {
+        println!("Check failed: {}", problem.chars().take(2500).collect::<String>());
+        1
+    });
+    std::process::exit(code as i32)
+}
