@@ -1,0 +1,86 @@
+{
+  "game @Small Game": [
+    0,
+    "Made PLACE\\Small Game\n\nYour game goes in src/game.rs. It starts as a small demo that uses everything. README.md explains each part.\nIn that folder:\n  cargo test             test on this PC\n  .\\build.ps1            build the APK\n  rom2rust swarm FOLDER   look for crashes: many games at once, with random buttons\n  .\\build.ps1 -Install   build it, then start it on the connected device\n",
+    ""
+  ],
+  "split @game @work": [
+    0,
+    "types     0/1 done (matches the original), about 327 tokens of source\nplatform  0/1 done (matches the original), about 699 tokens of source\nWork folder: PLACE\\work\nProgress map for the user (updates itself): PLACE\\work\\PROGRESS.html\n",
+    ""
+  ],
+  "console @Small Game": [
+    1,
+    "Check failed: This needs a project whose C the pipeline has ported (src/c_calls.rs is missing). Do its cards first: rom2rust run\n",
+    ""
+  ],
+  "run @work @Small Game --models none": [
+    0,
+    "TIME  Run: without a model\nTIME  include-gba-io-reg-h-001\nTIME    This works for cards from a C source file or a GBA ROM.\nTIME    blocked, N min\nTIME  game-c-001\nTIME    Written without a model: 5 of 5 functions. 5 of the card's 5 match now\nTIME    Done: game-c-001, all of it matches the original.\nTIME    done, N min\nTIME  No cards are left. This run: 1 done, 1 set aside, N hours.\nEvery card had its turn. When none is set aside any more, the last step of the pipeline is to test the whole program: see \"The last step\" in the README.\ntypes     0/1 done (matches the original), 1 blocked, about 327 tokens of source\nplatform  1/1 done (matches the original), about 699 tokens of source\n",
+    ""
+  ],
+  "console @Small Game (2)": [
+    1,
+    "Check failed: The tables, texts and pictures of the game are not in the project yet. First: rom2rust work WORK_FOLDER data \"PLACE\\Small Game\"\n",
+    ""
+  ],
+  "work @work data @Small Game": [
+    0,
+    "Data: 0 cards done, all their bytes and pointers match the original. 0 are not in this version of the program. 0 not done. (N s)\nThe tables are in src/c_data.rs. Call c_data::connect() once when the program starts.\ntypes     0/1 done (matches the original), 1 blocked, about 327 tokens of source\nplatform  1/1 done (matches the original), about 699 tokens of source\n",
+    ""
+  ],
+  "console @Small Game (3)": [
+    0,
+    "Written: src/gba_links.rs. Check it once: it holds what belongs to this game.\n3 functions of the console are led to src/gba/.\n1 ports changed: copies are done when they start, and time passes in loops that wait.\nWritten: src/game.rs, the app: controller and touch, picture, save file.\nThen look for crashes in the whole game: rom2rust swarm PLACE\\Small Game\n",
+    ""
+  ],
+  "files Small Game": {
+    ".cargo/config.toml": "ddceb0f8e9ed",
+    ".gitignore": "a packed file as it is",
+    "Cargo.lock": "62b5e2103168",
+    "Cargo.toml": "4f49ac277198",
+    "README.md": "a packed file as it is",
+    "android/AndroidManifest.xml": "879f9a305a0c",
+    "android/java/rom2rust/game/GameActivity.java": "10cb47c74bfd",
+    "android/java/rom2rust/input/GamepadBridge.java": "3d8fe62159ac",
+    "build.ps1": "a packed file as it is",
+    "examples/swarm.rs": "cdf3c4f06181",
+    "original/game_c.proof": "0f4ce5453d6c",
+    "src/base/aaudio.rs": "9cc92d44acb6",
+    "src/base/android.rs": "cb48e0f502a7",
+    "src/base/clock.rs": "2133ad41e48e",
+    "src/base/font.rs": "59408f6a73f3",
+    "src/base/gl.rs": "9cf48d5e7c7e",
+    "src/base/menu.rs": "768a90e92eda",
+    "src/base/mod.rs": "d0278a8c4c86",
+    "src/base/saves.rs": "561b50cff376",
+    "src/base/screen.rs": "0c865ecfbc4c",
+    "src/base/sound.rs": "4cbd8f50882d",
+    "src/base/touch.rs": "166bec14e301",
+    "src/c_calls.rs": "f8c0b127a138",
+    "src/c_data.rs": "5aafbe9c8d6f",
+    "src/c_globals.rs": "b66dc0054329",
+    "src/c_types.rs": "56345e3052cd",
+    "src/data/game_c.bin": "092e3c0bd519",
+    "src/game.rs": "029963863569",
+    "src/gamepad.rs": "951cbbb9da44",
+    "src/gamepad_android.rs": "c6b49cda0375",
+    "src/gba/cable.rs": "a packed file as it is",
+    "src/gba/mod.rs": "a packed file as it is",
+    "src/gba/nowhere.rs": "a packed file as it is",
+    "src/gba/picture.rs": "a packed file as it is",
+    "src/gba/sound.rs": "a packed file as it is",
+    "src/gba/states.rs": "a packed file as it is",
+    "src/gba_links.rs": "4f0c5fcedec9",
+    "src/lib.rs": "5570f103258e",
+    "src/port_game_c_001.rs": "020d3a246920",
+    "src/wide.rs": "c38c8b287e95",
+    "tests/original_data.rs": "da6450c76b0e",
+    "tests/original_game_c_001.rs": "1a72aa59ebb2"
+  },
+  "console @Small Game (4)": [
+    0,
+    "3 functions of the console are led to src/gba/.\n0 ports changed: copies are done when they start, and time passes in loops that wait.\nThen look for crashes in the whole game: rom2rust swarm PLACE\\Small Game\n",
+    ""
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "swarm @ 20 500 3 6": [
+    1,
+    "4 x lib.rs:2\n   crash c0000005: writing, after: 30 battle with X\n   lib.rs:2 < lib.rs:7\n   again: PLACE\\target\\play\\examples\\play.exe roam 9 500   (seeds 9, 10, 17, 18)\n\n3 x examples\\play.rs:29:32\n   thread 'main' (N) panicked at examples\\play.rs:29:32:, after: 12 to Town slow\n   examples\\play.rs:29:32 < planted\n   again: PLACE\\target\\play\\examples\\play.exe roam 3 500   (seeds 3, 11, 19)\n\n3 x the game hangs in frame 5\n   the game hangs in frame 5, after: 12 to Town slow\n   \n   again: PLACE\\target\\play\\examples\\play.exe roam 5 500   (seeds 5, 13, 21)\n\n3 x crash later\n   crash later, after: 12 to Town 10\n   \n   again: FAST=10 PLACE\\target\\play\\examples\\play.exe roam 6 500   (seeds 6, 14, 22)\n\nNull pointers used without harm: lib.rs:7\n\n20 games of 500 frames: 13 crashed, 4 fine, 3 stuck\n",
+    ""
+  ],
+  "swarm @ 4": [
+    0,
+    "4 games of 30000 frames: 4 fine\n",
+    ""
+  ],
+  "swarm @": [
+    1,
+    "Check failed: The project does not build:\n   Compiling toy v0.1.0 (PLACE)\nerror[E0425]: cannot find function `nothing` in this scope\n --> examples\\play.rs:1:13\n  |\n1 | fn main() { nothing() }\n  |             ^^^^^^^ not found in this scope\n\nFor more information about this error, try `rustc --explain E0425`.\nerror: could not compile `toy` (example \"play\") due to 1 previous error\n\n",
+    ""
+  ],
+  "swarm @ (2)": [
+    1,
+    "Check failed: There is no examples/swarm.rs in that project. Copy it from game_base/ in the pipeline.\n",
+    ""
+  ]
+}

@@ -1,0 +1,49 @@
+{
+  "split @src @cards": [
+    0,
+    "logic     0/2 done (matches the original), about 43 tokens of source\nplatform  0/1 done (matches the original), about 27 tokens of source\ndata      0/1 done (matches the original), about 258 tokens of source\nWork folder: PLACE\\cards\nProgress map for the user (updates itself): PLACE\\cards\\PROGRESS.html\n",
+    ""
+  ],
+  "files cards": {
+    ".rom2rust/cards.json": "d6f5a415d01a",
+    ".rom2rust/progress.js": "a991bf661e00",
+    ".rom2rust/status.json": "44136fa355b3",
+    "PROGRESS.html": "06f497a77d9e",
+    "START-HERE.md": "905459611aa8"
+  },
+  "split @src @src/work": [
+    1,
+    "Check failed: Choose a work folder outside the original source.\n",
+    ""
+  ],
+  "split @EBOOT.BIN @w": [
+    1,
+    "Check failed: There is nothing to split: this PlayStation program is encrypted. The pipeline does not decrypt it.\n",
+    ""
+  ],
+  "work": [
+    1,
+    "Check failed: work FOLDER [show ID | done ID -- CHECK | block ID REASON | data RUST_PROJECT | report | aside | changed | map]\n",
+    ""
+  ],
+  "work @nowhere": [
+    1,
+    "Check failed: No cards in PLACE\\nowhere. Run: rom2rust split PATH\n",
+    ""
+  ],
+  "work @cards nonsense": [
+    1,
+    "Check failed: work FOLDER [show ID | done ID -- CHECK | block ID REASON | report | aside | changed | map]\n",
+    ""
+  ],
+  "work @cards show no-such-card": [
+    1,
+    "Check failed: No card called no-such-card\n",
+    ""
+  ],
+  "work @cards block": [
+    1,
+    "Check failed: work FOLDER [show ID | done ID -- CHECK | block ID REASON | report | aside | changed | map]\n",
+    ""
+  ]
+}

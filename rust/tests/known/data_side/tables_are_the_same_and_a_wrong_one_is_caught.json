@@ -1,0 +1,368 @@
+{
+  "round 0": [
+    {
+      "cards": {
+        "items-1": {
+          "ok": true,
+          "bytes": 7,
+          "seen": true,
+          "tables": [
+            "sIcon",
+            "sUnused"
+          ],
+          "why": ""
+        },
+        "items-2": {
+          "ok": true,
+          "bytes": 132,
+          "seen": true,
+          "tables": [
+            "gCounter",
+            "gInside",
+            "gItems"
+          ],
+          "why": ""
+        },
+        "potions-1": {
+          "ok": true,
+          "bytes": 120,
+          "seen": true,
+          "tables": [
+            "gItems"
+          ],
+          "why": ""
+        },
+        "potions-2": {
+          "ok": true,
+          "bytes": 120,
+          "seen": true,
+          "tables": [
+            "gItems"
+          ],
+          "why": ""
+        }
+      },
+      "bytes": 154,
+      "links": 7,
+      "file": true,
+      "outside": [
+        "Heal",
+        "sRoom"
+      ],
+      "numbers": {}
+    },
+    {
+      "cards": {
+        "heal-1": {
+          "ok": true,
+          "bytes": 8,
+          "seen": true,
+          "tables": [
+            "sRates"
+          ],
+          "why": ""
+        },
+        "heal-2": {
+          "ok": true,
+          "bytes": 16,
+          "seen": true,
+          "tables": [
+            "Heal.sWords"
+          ],
+          "why": ""
+        }
+      },
+      "bytes": 30,
+      "links": 2,
+      "file": true,
+      "outside": [],
+      "numbers": {}
+    },
+    {
+      "cards": {
+        "never-1": {
+          "ok": true,
+          "bytes": 0,
+          "seen": false,
+          "tables": [],
+          "why": ""
+        },
+        "never-2": {
+          "ok": false,
+          "bytes": 0,
+          "seen": true,
+          "tables": [],
+          "why": "it also holds 1 function(s)"
+        }
+      },
+      "bytes": 0,
+      "links": 0,
+      "file": false,
+      "outside": [],
+      "numbers": {}
+    },
+    {
+      "cards": {},
+      "bytes": 8,
+      "links": 0,
+      "file": true,
+      "outside": [],
+      "numbers": {}
+    },
+    {
+      "cards": {
+        "numbers": {
+          "ok": true,
+          "bytes": 0,
+          "seen": false,
+          "why": ""
+        }
+      },
+      "bytes": 2,
+      "links": 0,
+      "file": true,
+      "outside": [],
+      "numbers": {
+        "SPEED": 7
+      }
+    },
+    {
+      "later": "nobody gives a number for SPEED"
+    }
+  ],
+  "files of round 0": {
+    "data_numbers_s.bin": "191a71d60bb1",
+    "data_numbers_s.proof": "b758164670fa",
+    "src_heal_c.bin": "0e1a0c215cbb",
+    "src_heal_c.proof": "b1df78ad02de",
+    "src_items_c.bin": "1186f8486d23",
+    "src_items_c.proof": "78793b9972a8",
+    "src_other_c.bin": "b54d2297046f",
+    "src_other_c.proof": "52da58f2aa0f"
+  },
+  "round 1": [
+    {
+      "cards": {
+        "items-1": {
+          "ok": true,
+          "bytes": 7,
+          "seen": true,
+          "tables": [
+            "sIcon",
+            "sUnused"
+          ],
+          "why": ""
+        },
+        "items-2": {
+          "ok": true,
+          "bytes": 132,
+          "seen": true,
+          "tables": [
+            "gCounter",
+            "gInside",
+            "gItems"
+          ],
+          "why": ""
+        },
+        "potions-1": {
+          "ok": true,
+          "bytes": 120,
+          "seen": true,
+          "tables": [
+            "gItems"
+          ],
+          "why": ""
+        },
+        "potions-2": {
+          "ok": true,
+          "bytes": 120,
+          "seen": true,
+          "tables": [
+            "gItems"
+          ],
+          "why": ""
+        }
+      },
+      "bytes": 154,
+      "links": 7,
+      "file": true,
+      "outside": [
+        "Heal",
+        "sRoom"
+      ],
+      "numbers": {}
+    },
+    {
+      "cards": {
+        "heal-1": {
+          "ok": true,
+          "bytes": 8,
+          "seen": true,
+          "tables": [
+            "sRates"
+          ],
+          "why": ""
+        },
+        "heal-2": {
+          "ok": true,
+          "bytes": 16,
+          "seen": true,
+          "tables": [
+            "Heal.sWords"
+          ],
+          "why": ""
+        }
+      },
+      "bytes": 30,
+      "links": 2,
+      "file": true,
+      "outside": [],
+      "numbers": {}
+    },
+    {
+      "cards": {
+        "never-1": {
+          "ok": true,
+          "bytes": 0,
+          "seen": false,
+          "tables": [],
+          "why": ""
+        },
+        "never-2": {
+          "ok": false,
+          "bytes": 0,
+          "seen": true,
+          "tables": [],
+          "why": "it also holds 1 function(s)"
+        }
+      },
+      "bytes": 0,
+      "links": 0,
+      "file": false,
+      "outside": [],
+      "numbers": {}
+    },
+    {
+      "cards": {},
+      "bytes": 8,
+      "links": 0,
+      "file": true,
+      "outside": [],
+      "numbers": {}
+    },
+    {
+      "cards": {
+        "numbers": {
+          "ok": true,
+          "bytes": 0,
+          "seen": false,
+          "why": ""
+        }
+      },
+      "bytes": 2,
+      "links": 0,
+      "file": true,
+      "outside": [],
+      "numbers": {
+        "SPEED": 7
+      }
+    },
+    {
+      "cards": {
+        "piece": {
+          "ok": true,
+          "bytes": 5,
+          "seen": true,
+          "why": ""
+        },
+        "script": {
+          "ok": true,
+          "bytes": 4,
+          "seen": true,
+          "why": ""
+        }
+      },
+      "bytes": 9,
+      "links": 2,
+      "file": true,
+      "outside": [
+        "Heal"
+      ],
+      "numbers": {
+        "SPEED": 7
+      }
+    }
+  ],
+  "files of round 1": {
+    "data_numbers_s.bin": "191a71d60bb1",
+    "data_numbers_s.proof": "b758164670fa",
+    "data_script_s.bin": "b9cf9dce9630",
+    "data_script_s.proof": "50555a87018c",
+    "src_heal_c.bin": "0e1a0c215cbb",
+    "src_heal_c.proof": "b1df78ad02de",
+    "src_items_c.bin": "1186f8486d23",
+    "src_items_c.proof": "78793b9972a8",
+    "src_other_c.bin": "b54d2297046f",
+    "src_other_c.proof": "52da58f2aa0f"
+  },
+  "installed, ports false": [
+    [
+      "data_numbers_s",
+      "data_script_s",
+      "src_heal_c",
+      "src_items_c",
+      "src_other_c"
+    ],
+    [
+      "Heal",
+      "Heal",
+      "sRoom"
+    ]
+  ],
+  "the project, ports false": {
+    "Cargo.toml": "23073d86419e",
+    "original/data_numbers_s.proof": "b758164670fa",
+    "original/data_script_s.proof": "50555a87018c",
+    "original/src_heal_c.proof": "b1df78ad02de",
+    "original/src_items_c.proof": "78793b9972a8",
+    "original/src_other_c.proof": "52da58f2aa0f",
+    "src/c_data.rs": "38c9b92e90d9",
+    "src/data/data_numbers_s.bin": "191a71d60bb1",
+    "src/data/data_script_s.bin": "b9cf9dce9630",
+    "src/data/src_heal_c.bin": "0e1a0c215cbb",
+    "src/data/src_items_c.bin": "1186f8486d23",
+    "src/data/src_other_c.bin": "b54d2297046f",
+    "src/lib.rs": "e74e551804b7",
+    "tests/original_data.rs": "f1133c047a3f"
+  },
+  "installed, ports true": [
+    [
+      "data_numbers_s",
+      "data_script_s",
+      "src_heal_c",
+      "src_items_c",
+      "src_other_c"
+    ],
+    []
+  ],
+  "the project, ports true": {
+    "Cargo.toml": "23073d86419e",
+    "original/data_numbers_s.proof": "b758164670fa",
+    "original/data_script_s.proof": "50555a87018c",
+    "original/src_heal_c.proof": "b1df78ad02de",
+    "original/src_items_c.proof": "78793b9972a8",
+    "original/src_other_c.proof": "52da58f2aa0f",
+    "src/c_calls.rs": "057a5f5c6fc2",
+    "src/c_data.rs": "0d610bc1706b",
+    "src/c_globals.rs": "2fcdd4028fe6",
+    "src/data/data_numbers_s.bin": "191a71d60bb1",
+    "src/data/data_script_s.bin": "b9cf9dce9630",
+    "src/data/src_heal_c.bin": "0e1a0c215cbb",
+    "src/data/src_items_c.bin": "1186f8486d23",
+    "src/data/src_other_c.bin": "b54d2297046f",
+    "src/lib.rs": "e74e551804b7",
+    "src/port_src_a_c_001.rs": "0bd87425d486",
+    "src/port_src_heal_c_001.rs": "7550dfa953d6",
+    "tests/original_data.rs": "f1133c047a3f"
+  }
+}

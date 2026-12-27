@@ -1,0 +1,159 @@
+{
+  "widescreen @port": [
+    1,
+    "Check failed: Name the original platform at the end of the command. Choose one of: apk, exe, elf, macho, swf, wasm, gamecube, wii, switch, 3ds, nds, gba, gbc, n64, snes, nes, ps1, ps2, psp, dreamcast, saturn, genesis, ps3, xbox, generic\n",
+    ""
+  ],
+  "widescreen @port gameboy": [
+    1,
+    "Check failed: No such folder or platform: gameboy. A program file must go through rom2rust split first; then give its work folder.\n",
+    ""
+  ],
+  "widescreen @port gba psp": [
+    1,
+    "Check failed: Give at most one source or work folder and one platform.\n",
+    ""
+  ],
+  "widescreen @port gba": [
+    0,
+    "Added: src/wide.rs\nWrote: WIDESCREEN.md. Add the source or work folder to the command to also list the places to change.\nIn src/lib.rs add:  pub mod wide;\nNext: read WIDESCREEN.md and follow its steps. Then run: cargo test\n",
+    ""
+  ],
+  "widescreen @port @src gba": [
+    0,
+    "Already there: src/wide.rs\nWrote: WIDESCREEN.md, with 4 files of the original to look at\nIn src/lib.rs add:  pub mod wide;\nNext: read WIDESCREEN.md and follow its steps. Then run: cargo test\n",
+    ""
+  ],
+  "files ": {
+    "port/Cargo.toml": "dc13adf8db83",
+    "port/WIDESCREEN.md": "cbfdf8dbb71c",
+    "port/src/lib.rs": "9cdbe6e5302a",
+    "port/src/wide.rs": "c38c8b287e95",
+    "src/AndroidManifest.xml": "a7595fc61c4b",
+    "src/Main.as": "7111a546c5c5",
+    "src/a.c": "9a3532730910",
+    "src/camera.c": "8bb8d73260d7",
+    "src/deep/r.c": "405874adc5eb",
+    "src/none.c": "ff272c291f93",
+    "src/tools/skipped.as": "48e2e69bca69"
+  },
+  "widescreen @port @src n64": [
+    0,
+    "Already there: src/wide.rs\nWrote: WIDESCREEN.md, with 4 files of the original to look at\nIn src/lib.rs add:  pub mod wide;\nNext: read WIDESCREEN.md and follow its steps. Then run: cargo test\n",
+    ""
+  ],
+  "files  (2)": {
+    "port/Cargo.toml": "dc13adf8db83",
+    "port/WIDESCREEN.md": "b492b9af16ca",
+    "port/src/lib.rs": "9cdbe6e5302a",
+    "port/src/wide.rs": "c38c8b287e95",
+    "src/AndroidManifest.xml": "a7595fc61c4b",
+    "src/Main.as": "7111a546c5c5",
+    "src/a.c": "9a3532730910",
+    "src/camera.c": "8bb8d73260d7",
+    "src/deep/r.c": "405874adc5eb",
+    "src/none.c": "ff272c291f93",
+    "src/tools/skipped.as": "48e2e69bca69"
+  },
+  "widescreen @port apk @src": [
+    0,
+    "Already there: src/wide.rs\nWrote: WIDESCREEN.md, with 4 files of the original to look at\nIn src/lib.rs add:  pub mod wide;\nNext: read WIDESCREEN.md and follow its steps. Then run: cargo test\n",
+    ""
+  ],
+  "files  (3)": {
+    "port/Cargo.toml": "dc13adf8db83",
+    "port/WIDESCREEN.md": "a7d38f96022b",
+    "port/src/lib.rs": "9cdbe6e5302a",
+    "port/src/wide.rs": "c38c8b287e95",
+    "src/AndroidManifest.xml": "a7595fc61c4b",
+    "src/Main.as": "7111a546c5c5",
+    "src/a.c": "9a3532730910",
+    "src/camera.c": "8bb8d73260d7",
+    "src/deep/r.c": "405874adc5eb",
+    "src/none.c": "ff272c291f93",
+    "src/tools/skipped.as": "48e2e69bca69"
+  },
+  "widescreen @port gba (2)": [
+    0,
+    "Already there: src/wide.rs\nKept WIDESCREEN.md with its ticks. Rename it to get a new one.\nIn src/lib.rs add:  pub mod wide;\nNext: read WIDESCREEN.md and follow its steps. Then run: cargo test\n",
+    ""
+  ],
+  "widescreen @port nds": [
+    0,
+    "Already there: src/wide.rs\nKept WIDESCREEN.md with its ticks. Rename it to get a new one.\nIn src/lib.rs add:  pub mod wide;\nNext: read WIDESCREEN.md and follow its steps. Then run: cargo test\n",
+    ""
+  ],
+  "widescreen @port psp": [
+    0,
+    "Already there: src/wide.rs\nKept WIDESCREEN.md with its ticks. Rename it to get a new one.\nIn src/lib.rs add:  pub mod wide;\nNext: read WIDESCREEN.md and follow its steps. Then run: cargo test\n",
+    ""
+  ],
+  "widescreen @port swf": [
+    0,
+    "Already there: src/wide.rs\nKept WIDESCREEN.md with its ticks. Rename it to get a new one.\nIn src/lib.rs add:  pub mod wide;\nNext: read WIDESCREEN.md and follow its steps. Then run: cargo test\n",
+    ""
+  ],
+  "widescreen @port ps1": [
+    0,
+    "Already there: src/wide.rs\nKept WIDESCREEN.md with its ticks. Rename it to get a new one.\nIn src/lib.rs add:  pub mod wide;\nNext: read WIDESCREEN.md and follow its steps. Then run: cargo test\n",
+    ""
+  ],
+  "widescreen @port windows": [
+    1,
+    "Check failed: No such folder or platform: windows. A program file must go through rom2rust split first; then give its work folder.\n",
+    ""
+  ],
+  "split @src @work": [
+    0,
+    "logic     0/4 done (matches the original), about 130 tokens of source\nWork folder: PLACE\\work\nProgress map for the user (updates itself): PLACE\\work\\PROGRESS.html\n",
+    ""
+  ],
+  "widescreen @port @work": [
+    0,
+    "Already there: src/wide.rs\nWrote: WIDESCREEN.md, with 4 files of the original to look at\nIn src/lib.rs add:  pub mod wide;\nNext: read WIDESCREEN.md and follow its steps. Then run: cargo test\n",
+    ""
+  ],
+  "files  (4)": {
+    "port/Cargo.toml": "dc13adf8db83",
+    "port/WIDESCREEN.md": "cbfdf8dbb71c",
+    "port/port.toml": "81d7ec7ccf7f",
+    "port/src/lib.rs": "9cdbe6e5302a",
+    "port/src/wide.rs": "c38c8b287e95",
+    "src/AndroidManifest.xml": "a7595fc61c4b",
+    "src/Main.as": "7111a546c5c5",
+    "src/a.c": "9a3532730910",
+    "src/camera.c": "8bb8d73260d7",
+    "src/deep/r.c": "405874adc5eb",
+    "src/none.c": "ff272c291f93",
+    "src/tools/skipped.as": "48e2e69bca69",
+    "work/.rom2rust/cards.json": "a334231da443",
+    "work/.rom2rust/progress.js": "2e931fbf963a",
+    "work/.rom2rust/status.json": "44136fa355b3",
+    "work/PROGRESS.html": "06f497a77d9e",
+    "work/START-HERE.md": "a65053aa06cc"
+  },
+  "widescreen @port (2)": [
+    0,
+    "Kept your own version: src/wide.rs\nKept WIDESCREEN.md with its ticks. Rename it to get a new one.\nIn src/lib.rs add:  pub mod wide;\nNext: read WIDESCREEN.md and follow its steps. Then run: cargo test\n",
+    ""
+  ],
+  "files  (5)": {
+    "port/Cargo.toml": "dc13adf8db83",
+    "port/WIDESCREEN.md": "0ffa57ad683f",
+    "port/port.toml": "81d7ec7ccf7f",
+    "port/src/lib.rs": "9cdbe6e5302a",
+    "port/src/wide.rs": "3fd30542fe3f",
+    "src/AndroidManifest.xml": "a7595fc61c4b",
+    "src/Main.as": "7111a546c5c5",
+    "src/a.c": "9a3532730910",
+    "src/camera.c": "8bb8d73260d7",
+    "src/deep/r.c": "405874adc5eb",
+    "src/none.c": "ff272c291f93",
+    "src/tools/skipped.as": "48e2e69bca69",
+    "work/.rom2rust/cards.json": "a334231da443",
+    "work/.rom2rust/progress.js": "2e931fbf963a",
+    "work/.rom2rust/status.json": "44136fa355b3",
+    "work/PROGRESS.html": "06f497a77d9e",
+    "work/START-HERE.md": "a65053aa06cc"
+  }
+}

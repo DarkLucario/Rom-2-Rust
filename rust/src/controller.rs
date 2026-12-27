@@ -3,6 +3,7 @@ use std::fs;
 use std::path::Path;
 
 use crate::common::{Res, rust_project};
+use crate::packed;
 
 const FILES: [(&str, &str); 3] = [
     ("gamepad.rs", "src/gamepad.rs"),
@@ -36,6 +37,7 @@ pub fn add(from: &Path, project: &Path, to: &str) -> Res<String> {
 
 pub fn install(root: &Path, project: &Path) -> Res<String> {
     let project = rust_project(project)?;
-    let said: Vec<String> = FILES.iter().map(|(name, to)| add(&root.join("controller_files").join(name), &project, to)).collect::<Res<_>>()?;
+    let files = packed::folder(root)?;
+    let said: Vec<String> = FILES.iter().map(|(name, to)| add(&files.join("controller_files").join(name), &project, to)).collect::<Res<_>>()?;
     Ok(said.join("\n") + NEXT)
 }

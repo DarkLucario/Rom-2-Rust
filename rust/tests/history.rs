@@ -1,7 +1,8 @@
-//! Snapshots of a project folder: the same history as in Python, and never in a repository of somebody else.
+//! Snapshots of a project folder: never in a repository of somebody else.
 mod both;
 use both::*;
 use rom2rust::history;
+use serde_json::json;
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -26,40 +27,18 @@ fn on(folder: &Path) -> [&OsStr; 3] {
     ["history".as_ref(), folder.as_os_str(), "on".as_ref()]
 }
 
-/// Without what differs each time: snapshot numbers, dates, sizes and the folder.
-fn steady(text: &str, folder: &Path) -> String {
-    let text = text.replace(folder.to_str().unwrap(), "PLACE");
-    let mut out = String::new();
-    for line in text.lines() {
-        let cut = line.len() > 9 && line.as_bytes()[..7].iter().all(u8::is_ascii_hexdigit) && &line[7..9] == "  ";
-        for c in if cut { &line[7..] } else { line }.chars() {
-            let c = if c.is_ascii_digit() { '#' } else { c };
-            if c != '#' || !out.ends_with('#') {
-                out.push(c);
-            }
-        }
-        out.push('\n');
-    }
-    out
-}
-
 #[test]
 fn on_and_show() {
     let t = tempfile::tempdir().unwrap();
-    let (a, b) = (project(&t, "new"), project(&t, "old"));
-    let (x, y) = (rust(&on(&a), &[]), python(&on(&b), &[]));
-    assert!(!x.err.contains("passed on"));
-    assert_eq!((x.code, steady(&x.out, &a)), (y.code, steady(&y.out, &b)));
+    let a = project(&t, "new");
+    let x = same(&on(&a), &[]);
     assert!(x.code == 0 && x.out.contains("has a history now. It stays on this PC.") && x.out.contains("Start of the history"), "{x:?}");
     for args in [&["config", "--local", "--list"][..], &["ls-tree", "-r", "HEAD"], &["log", "--format=%an %ae %s"], &["status", "--porcelain"], &["remote"]] {
-        assert_eq!(git(&a, args), git(&b, args), "{args:?}");
+        known(&args.join(" "), &json!(git(&a, args)));
     }
-    assert_eq!(fs::read(a.join(".gitignore")).unwrap(), fs::read(b.join(".gitignore")).unwrap());
-    // each reads what the other made
-    for folder in [&a, &b] {
-        assert_eq!(same(&["history".as_ref(), folder.as_os_str()], &[]).code, 0);
-        assert_eq!(same(&["history".as_ref(), folder.join("src").as_os_str()], &[]).code, 0);
-    }
+    known(".gitignore", &json!(fs::read_to_string(a.join(".gitignore")).unwrap()));
+    assert_eq!(same(&["history".as_ref(), a.as_os_str()], &[]).code, 0);
+    assert_eq!(same(&["history".as_ref(), a.join("src").as_os_str()], &[]).code, 0);
 }
 
 #[test]
@@ -105,7 +84,7 @@ fn no_history() {
     assert!(same(&["history".as_ref(), a.as_os_str()], &[]).out.contains(" has no history. Start one with: rom2rust history \""));
     let gone = a.join("gone");
     let said = rust(&["history".as_ref(), gone.as_os_str()], &[]);
-    assert!(said.code == 1 && said.out.starts_with("Check failed: ") && !said.err.contains("passed on"));
+    assert!(said.code == 1 && said.out.starts_with("Check failed: "));
 }
 
 #[test]

@@ -1,4 +1,4 @@
-//! rom2rust: turns any program into Rust, one checked piece at a time. What is not here yet is in pipeline/, in Python.
+//! rom2rust: turns any program into Rust, one checked piece at a time.
 #![allow(clippy::type_complexity, clippy::some_filter, clippy::double_ended_iterator_last)]
 pub mod ast;
 pub mod batch;
@@ -29,6 +29,7 @@ pub mod lift;
 pub mod listing;
 pub mod memory;
 pub mod models;
+pub mod packed;
 pub mod platforms;
 pub mod port;
 pub mod real;

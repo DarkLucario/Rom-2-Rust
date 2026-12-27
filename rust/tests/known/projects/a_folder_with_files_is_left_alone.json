@@ -1,0 +1,10 @@
+{
+  "game TEMP\\new\\game": [
+    1,
+    "Check failed: That folder is not empty. Choose a new one.\n",
+    ""
+  ],
+  "files of game game": {
+    "game/mine.txt": "2d711642b726"
+  }
+}

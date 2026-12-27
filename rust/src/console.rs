@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use regex::{Captures, Regex};
 
 use crate::common::{Res, any_text, file_name, rust_project, stem, toml_text, write_plain};
+use crate::packed;
 use crate::source::re;
 use crate::stubs::{HEADS, TO_32};
 
@@ -199,10 +200,11 @@ fn has_module(lib: &str, name: &str) -> bool {
 
 /// The console around the port of a ROM. There is nothing to lead: such a port keeps all memory where the original has it, and asks `gba.rs` for everything.
 fn around_rom(root: &Path, project: &Path) -> Res<String> {
-    let (src, base) = (project.join("src"), root.join("console_base"));
+    let files = packed::folder(root)?;
+    let (src, base) = (project.join("src"), files.join("console_base"));
     let cargo = any_text(&project.join("Cargo.toml"))?;
     let name = toml_text(&cargo, "lib", "name").or_else(|| Some(toml_text(&cargo, "package", "name")?.replace('-', "_"))).ok_or("The project has no name in its Cargo.toml.")?;
-    for (to, from) in [("gba.rs", root.join("rom_files").join("gba.rs")), ("console/mod.rs", base.join("rom").join("mod.rs")), ("console/picture.rs", base.join("gba").join("picture.rs")), ("console/sound.rs", base.join("gba").join("sound.rs")), ("bin/headless.rs", base.join("rom").join("headless.rs"))] {
+    for (to, from) in [("gba.rs", files.join("rom_files").join("gba.rs")), ("console/mod.rs", base.join("rom").join("mod.rs")), ("console/picture.rs", base.join("gba").join("picture.rs")), ("console/sound.rs", base.join("gba").join("sound.rs")), ("bin/headless.rs", base.join("rom").join("headless.rs"))] {
         let (to, mut text) = (src.join(to), any_text(&from)?);
         if file_name(&from) == "headless.rs" {
             text = text.replace("use port::", &format!("use {name}::"));
@@ -231,7 +233,8 @@ pub fn install(root: &Path, project: &Path) -> Res<String> {
     re!(VARIABLE, r"(?m)^pub static (\w+): Global<");
     re!(MODULE, r"(?m)^(?:pub )?mod ");
     let project = rust_project(project)?;
-    let (src, base) = (project.join("src"), root.join("console_base"));
+    let files = packed::folder(root)?;
+    let (src, base) = (project.join("src"), files.join("console_base"));
     let calls = src.join("c_calls.rs");
     if !calls.is_file() {
         if src.join("rom_calls.rs").is_file() {
@@ -311,7 +314,7 @@ pub fn install(root: &Path, project: &Path) -> Res<String> {
     let app = src.join("game.rs");
     if !src.join("base").join("mod.rs").is_file() {
         todo.push("for the Android app, make a project with `rom2rust game` and port into that".into());
-    } else if !app.is_file() || any_text(&app)? == any_text(&root.join("game_base").join("src").join("game.rs"))? {
+    } else if !app.is_file() || any_text(&app)? == any_text(&files.join("game_base").join("src").join("game.rs"))? {
         write_plain(&app, &any_text(&base.join("game.rs"))?)?;
         said.push("Written: src/game.rs, the app: controller and touch, picture, save file.".into());
     }

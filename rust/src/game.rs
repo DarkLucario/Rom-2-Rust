@@ -3,7 +3,7 @@ use std::fs;
 use std::path::Path;
 
 use crate::common::{Res, read_text, resolve_new};
-use crate::controller;
+use crate::{controller, packed};
 
 pub fn create(root: &Path, folder: &Path) -> Res<String> {
     let folder = resolve_new(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
@@ -17,7 +17,7 @@ pub fn create(root: &Path, folder: &Path) -> Res<String> {
         return Err("The folder name becomes the app's name, so it must start with a letter.".into());
     }
     let title = name.replace('"', "").replace('&', "and").replace(['<', '>'], "");
-    copy(&root.join("game_base"), &folder)?;
+    copy(&packed::folder(root)?.join("game_base"), &folder)?;
 
     let package = ("name = \"game-base\"", format!("name = \"{}\"", words.join("-")));
     let changes = [
@@ -42,7 +42,7 @@ pub fn create(root: &Path, folder: &Path) -> Res<String> {
         fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
     }
     controller::install(root, &folder)?;
-    controller::add(&root.join("widescreen_files").join("wide.rs"), &folder, "src/wide.rs")?;
+    controller::add(&packed::folder(root)?.join("widescreen_files").join("wide.rs"), &folder, "src/wide.rs")?;
     Ok(format!(
         r"Made {}
 

@@ -12,7 +12,7 @@ use crate::bytes::hex;
 use crate::cards::{DATA, load, needs, progress, save, strs, text, write_whole};
 use crate::common::{Res, any_text, ending, head, inside, resolve, resolve_new, stem, tail, write_text};
 use crate::source::re;
-use crate::{cmd, common, intake, json as plain, leash, relatives, rom_data, roms, sources};
+use crate::{cmd, common, intake, json as plain, leash, packed, relatives, rom_data, roms, sources};
 
 /// Tokens of original source for each card.
 pub const BUDGET: u64 = 5000;
@@ -403,7 +403,7 @@ fn processors_ready(ghidra: &Path) {
 }
 
 /// A line of the plan for Ghidra, with the function's name when a related ROM has told it. Parts that share their addresses stay as they are.
-fn named(line: &str, known: &std::collections::BTreeMap<u64, String>) -> String {
+pub fn named(line: &str, known: &std::collections::BTreeMap<u64, String>) -> String {
     let mut parts: Vec<&str> = line.split('\t').collect();
     if parts[0] == "code" && parts.get(1) == Some(&"-") && parts.get(4) == Some(&"-") {
         parts[4] = u64::from_str_radix(parts[2].trim_start_matches("0x"), 16).ok().and_then(|at| known.get(&at)).map_or("-", |x| x);
@@ -447,7 +447,7 @@ pub fn decompile(binary: &Path, out: &Path, minutes: u64) -> Res<PathBuf> {
             notes.push(format!("{} functions have their names from the symbols of this ROM, or of a related one. `rom2rust identify` found them.", known.len()));
         }
     }
-    let mut cmd: Vec<OsString> = cmd![ghidra, tmp, "split", "-import", binary, "-scriptPath", root.join("ghidra_scripts")];
+    let mut cmd: Vec<OsString> = cmd![ghidra, tmp, "split", "-import", binary, "-scriptPath", packed::folder(&root)?.join("ghidra_scripts")];
     cmd.extend(before.into_iter().chain(after).map(OsString::from));
     cmd.extend(cmd!["-postScript", "ExportPseudoC.java", &target]);
     cmd.extend(is_rom.then(|| "rom".into()));

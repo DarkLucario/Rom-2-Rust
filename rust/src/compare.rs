@@ -495,7 +495,7 @@ pub fn base(job: &Job, unit: &Path) -> Res<Vec<OsString>> {
 }
 
 fn engine() -> Res<PathBuf> {
-    Ok(crate::common::root()?.join("compare_engine"))
+    Ok(crate::packed::folder(&crate::common::root()?)?.join("compare_engine"))
 }
 
 pub fn unit_of(job: &Job) -> PathBuf {

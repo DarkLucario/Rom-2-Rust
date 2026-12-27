@@ -1,13 +1,13 @@
-//! rom2rust COMMAND: does what it can by itself, and passes the rest on to the Python version. ROM2RUST_PYTHON=1 passes on everything.
+//! rom2rust COMMAND: this file only reads the command line.
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use rom2rust::common::{self, Res};
-use rom2rust::{batch, bench, compare, console, controller, doctor, emulate, events, finish, flame, game, history, intake, leash, platforms, qa, record, relatives, runner, split, start_page, swarm, translate, widescreen};
+use rom2rust::{batch, bench, compare, console, controller, doctor, emulate, events, finish, flame, game, history, intake, platforms, qa, record, relatives, runner, split, start_page, swarm, translate, widescreen};
 
 type Work<'a> = Box<dyn FnOnce() -> Res<u32> + 'a>;
 
-/// None: this command, or this number of arguments, is not for the Rust version. The Python version also shows the help.
+/// None: there is no such command, or not with this number of arguments.
 fn command<'a>(root: &'a Path, args: &'a [OsString], paths: &'a [PathBuf]) -> Option<Work<'a>> {
     Some(match (args.first().map_or("home", |a| a.to_str().unwrap_or_default()), paths) {
         ("bench", [base, rust]) => Box::new(|| bench::compare(base, rust)),
@@ -43,7 +43,7 @@ fn command<'a>(root: &'a Path, args: &'a [OsString], paths: &'a [PathBuf]) -> Op
             let more: Vec<String> = args[2..].iter().map(|x| x.to_string_lossy().into_owned()).collect();
             Box::new(move || widescreen::prepare(root, project, &more).map(say))
         }
-        ("platforms", _) => Box::new(|| platforms::list(root).map(|()| 0)),
+        ("platforms", _) => Box::new(|| platforms::list().map(|()| 0)),
         ("doctor", _) => Box::new(|| doctor::show(root)),
         (name @ ("home" | "report"), _) => {
             let show = name == "home";
@@ -79,10 +79,12 @@ fn main() {
     if args.first().is_some_and(|a| a == "--kits") { // a helper process that writes comparisons
         std::process::exit(if batch::kits_here(&args[1..]).is_ok() { 0 } else { 1 });
     }
+    let paths: Vec<PathBuf> = args.iter().skip(1).map(PathBuf::from).collect();
     let done = common::root().and_then(|root| {
-        let forced = std::env::var_os("ROM2RUST_PYTHON").is_some_and(|x| !x.is_empty());
-        let paths: Vec<PathBuf> = args.iter().skip(1).map(PathBuf::from).collect();
-        let Some(work) = command(&root, &args, &paths).filter(|_| !forced) else { return leash::pass_on(&root, &args) };
+        let Some(work) = command(&root, &args, &paths) else {
+            eprintln!("{}", start_page::HELP.trim_end());
+            return Ok(1);
+        };
         let part = record::nested();
         let name = args.first().map_or("home".into(), |a| a.to_string_lossy());
         let done = flame::command(&name, &paths, &flame::output(&root), work);

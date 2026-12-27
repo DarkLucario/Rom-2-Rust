@@ -1,29 +1,19 @@
-//! The start page, the measurements and emulate: the same as in Python, and each reads what the other wrote.
+//! The start page, the measurements and emulate: what they say is known.
 mod both;
 use both::*;
 use rom2rust::{emulate, flame};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::Write;
-use std::path::Path;
-use std::process::Command;
 
 /// A folder that stands in for the pipeline's own, so that nothing is written there.
 fn root() -> tempfile::TempDir {
-    let t = tempfile::tempdir().unwrap();
-    fs::copy(repo().join("platforms.json"), t.path().join("platforms.json")).unwrap();
-    t
+    tempfile::tempdir().unwrap()
 }
 
 fn at(t: &tempfile::TempDir) -> [(&str, &OsStr); 1] {
     [("ROM2RUST_ROOT", t.path().as_os_str())]
-}
-
-fn ask(code: &str, args: &[&Path]) -> String {
-    let done = Command::new("python").args(["-I", "-X", "utf8", "-c", &format!("import sys; sys.path[:0]=[{:?}, {:?}]\nfrom pathlib import Path\n{code}", repo(), repo().join("headless/common"))]).args(args).output().unwrap();
-    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
-    String::from_utf8(done.stdout).unwrap().replace("\r\n", "\n")
 }
 
 fn numbers(page: &str) -> Value {
@@ -32,43 +22,24 @@ fn numbers(page: &str) -> Value {
     v
 }
 
-/// 1 and 1.0 are the same.
-fn alike(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::Number(x), Value::Number(y)) => x.as_f64() == y.as_f64(),
-        (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(x, y)| alike(x, y)),
-        (Value::Object(x), Value::Object(y)) => x.len() == y.len() && x.iter().all(|(k, x)| y.get(k).is_some_and(|y| alike(x, y))),
-        _ => a == b,
-    }
-}
-
 #[test]
-fn both_read_what_the_other_measured() {
+fn what_was_measured() {
     let t = root();
     same(&["platforms".as_ref()], &at(&t));
     let store = t.path().join("output/flame");
-    fs::write(store.join("disk.json"), ask("from pipeline import flame; import json\nprint(json.dumps({'at': 'x', 'places': [], 'sizes': [[list(k), v] for k, v in flame.disk([Path(sys.argv[1])]).items()]}))", &[&repo().join("rust/src")])).unwrap();
+    fs::write(store.join("disk.json"), r#"{"at": "x", "places": [], "sizes": [[["output", "a.rs"], 1500000], [["output", "b", "c.bin"], 700], [["target", "x.dll"], 90000000]]}"#).unwrap();
     let left = store.join("now-1-1");
     fs::create_dir(&left).unwrap();
     fs::write(left.join("sums.json"), r#"{"since":"2020-01-01","commands":3,"time":[[["rom2rust run","batch: kits","cargo test","rustc é"],2.5],[["rom2rust run","waiting"],1]],"moved":[[["rom2rust run","cargo build"],[5,1000000]]]}"#).unwrap();
-    let old = ask("from pipeline import flame\nprint(flame.show(Path(sys.argv[1])))", &[&store]);
-    let (new, old) = (numbers(&flame::show(&store)), numbers(&old));
-    assert!(alike(&new, &old), "{new}\n{old}");
-    assert_eq!(new["commands"], 5);
+    let new = numbers(&flame::show(&store));
+    known("sizes", &new["disk"]);
+    known("names of the numbers", &json!(new.as_object().unwrap().keys().collect::<Vec<_>>()));
+    assert_eq!(new["commands"], 4);
     assert_eq!(new["since"], "2020-01-01");
     // what was left over is added to the total by the next command
     rust(&["platforms".as_ref()], &at(&t));
     let total: Value = serde_json::from_str(&fs::read_to_string(store.join("total.json")).unwrap()).unwrap();
-    assert!(total["commands"] == 6 && !left.exists());
-}
-
-#[test]
-fn the_same_files_on_the_drive() {
-    let place = repo().join("rust/target/debug/build");
-    let old: Value = serde_json::from_str(&ask("from pipeline import flame; import json\nprint(json.dumps(sorted([list(k), v] for k, v in flame.disk([Path(sys.argv[1])]).items())))", &[&place])).unwrap();
-    let mut new: Vec<_> = flame::disk(&[place]).into_iter().collect();
-    new.sort();
-    assert_eq!(serde_json::to_value(&new).unwrap(), old);
+    assert!(total["commands"] == 5 && !left.exists());
 }
 
 #[test]
@@ -87,12 +58,10 @@ fn the_start_page() {
         let (a, b) = text.split_at(at);
         format!("{a}{}", &b[b.find("\"since\"").unwrap()..]) // without the time
     };
-    let steady = |text: String| { let i = text.find("<p>20").unwrap(); format!("{}{}", &text[..i], &text[i + 19..]) };
-    let a = rust(&["report".as_ref()], &at(&t));
-    let new = steady(read());
-    let b = python(&["report".as_ref()], &at(&t));
-    assert_eq!(a, b);
-    assert!(new == steady(read()), "the pages differ");
+    rust(&["report".as_ref()], &at(&t));
+    let new = read();
+    assert!(new.find("Two&#x27;s").unwrap() < new.find("One &lt;1&gt;").unwrap(), "the newest first");
+    assert!(new.contains("GBA &amp; co") && new.contains("/a%20b\"") && new.contains("<td>Ghidra</td>") && new.ends_with("</article></html>"));
     assert!(new.contains("Two&#x27;s") && new.contains("rom2rust COMMAND"));
 }
 
@@ -100,18 +69,20 @@ fn the_start_page() {
 fn the_emulator_gets_everything() {
     let t = tempfile::tempdir().unwrap();
     let rom = t.path().join("test.gba"); // made here: there are no ROM files in the project
-    ask("import checks\nif checks.NDK: Path(sys.argv[1]).write_bytes(checks.link(Path(sys.argv[2]), Path(sys.argv[3]), 0x08000000, '--target=armv4t-none-eabi').ljust(0x100000, b'\\0'))", &[&rom, t.path(), &repo().join("headless/gba/tests/cartridge.c")]);
-    if !rom.is_file() || !repo().join("headless/gba/gba-headless.exe").is_file() {
-        return;
+    if !repo().join("headless/gba/gba-headless.exe").is_file() {
+        return println!("gba-headless is not built");
     }
+    fs::write(t.path().join("a.ld"), "SECTIONS { . = 0x8000000; .all : { *(.start) *(.text*) *(.rodata*) } /DISCARD/ : { *(.ARM*) *(.comment) } }").unwrap();
+    roms::run("clang", &["-marm", "-O2", "-ffreestanding", "-fno-builtin", "--target=armv4t-none-eabi", "-c", repo().join("headless/gba/tests/cartridge.c").to_str().unwrap(), "-o", "a.o"], t.path());
+    roms::run("ld.lld", &["-T", "a.ld", "-e", "start", "a.o", "-o", "a.elf"], t.path());
+    roms::run("llvm-objcopy", &["-O", "binary", "a.elf", "a.bin"], t.path());
+    fs::write(&rom, roms::fill(fs::read(t.path().join("a.bin")).unwrap(), 0x100000, 0)).unwrap();
     fs::write(t.path().join("keys.txt"), "5 A+UP\n").unwrap();
-    let play = |out: &Path, run: fn(&[&OsStr], Env) -> Said| run(&["emulate".as_ref(), rom.as_ref(), "--frames".as_ref(), "20".as_ref(), "--at".as_ref(), "20".as_ref(), "--input".as_ref(), t.path().join("keys.txt").as_ref(), "--out".as_ref(), out.as_ref()], &[]);
-    let (new, old) = (t.path().join("new"), t.path().join("old"));
-    let (a, b) = (play(&new, rust), play(&old, python));
-    assert!(!a.err.contains("passed on"));
-    assert_eq!((a.code, a.out.replace("new", "old")), (0, b.out));
-    same_files(&new, &old);
+    let new = t.path().join("new");
+    assert_eq!(same(&["emulate".as_ref(), rom.as_ref(), "--frames".as_ref(), "20".as_ref(), "--at".as_ref(), "20".as_ref(), "--input".as_ref(), t.path().join("keys.txt").as_ref(), "--out".as_ref(), new.as_ref()], &[]).code, 0);
     assert!(new.join("000020.png").is_file());
+    let names: Vec<String> = files(&new).iter().map(|x| x.0.to_string_lossy().into_owned()).collect();
+    known("what it writes", &json!(names));
     assert_eq!(same(&["emulate".as_ref(), "missing.gba".as_ref(), "--frames".as_ref(), "5".as_ref(), "--out".as_ref(), new.as_ref()], &[]).code, 1);
 }
 
@@ -158,9 +129,7 @@ fn the_disc_says_which_playstation() {
     for (name, data, console) in files {
         let file = t.path().join(name);
         fs::write(&file, data).unwrap();
-        let old = ask("from pipeline import emulate\nprint(emulate.emulator_for(Path(sys.argv[1])))", &[&file]);
         let new = emulate::emulator_for(&repo(), &file).unwrap();
-        assert_eq!(new.to_str().unwrap(), old.trim(), "{name}");
         assert!(new.ends_with(format!("{console}-headless.exe")), "{name}");
     }
 }

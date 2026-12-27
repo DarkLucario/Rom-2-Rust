@@ -85,7 +85,7 @@ fn samples(raw: &[u8]) -> Vec<f64> {
 }
 
 /// The commands change nothing when they run a second time.
-fn twice(p: &Pair, port: &str) {
+fn twice(p: &Project, port: &str) {
     let before = files(&p.at(port).join("src"));
     assert_eq!(p.go(&["console", &format!("@{port}")]).code, 0);
     assert!(before == files(&p.at(port).join("src")), "a second time changes something");
@@ -96,7 +96,7 @@ fn from_c() {
     if !repo().join("headless/gba/gba-headless.exe").is_file() {
         return println!("gba-headless is not built");
     }
-    let p = Pair::new();
+    let p = Project::new();
     p.write("game/include/gba/io_reg.h", HEAD);
     p.write("game/game.c", GAME);
     for args in [&["game", "@Small Game"][..], &["split", "@game", "@work"]] {
@@ -144,11 +144,9 @@ fn from_a_rom_without_source() {
     if !repo().join("headless/gba/gba-headless.exe").is_file() {
         return println!("gba-headless is not built");
     }
-    let p = Pair::new();
+    let p = Project::new();
     let folder = p.at("");
     rom(&folder);
-    std::fs::create_dir_all(p.place("old")).unwrap();
-    std::fs::copy(folder.join("game.gba"), p.place("old").join("game.gba")).unwrap();
     p.write("port/src/lib.rs", "");
     p.write("port/Cargo.toml", "[package]\nname = \"small-game\"\nversion = \"0.1.0\"\nedition = \"2024\"\n");
     assert_eq!(p.go(&["split", "@game.gba", "@work"]).code, 0);
@@ -180,7 +178,7 @@ void far(void) { if (sprite->x >= 0xF0) hide(); }
 
 #[test]
 fn places_for_widescreen() {
-    let p = Pair::new();
+    let p = Project::new();
     p.write("port/Cargo.toml", "[package]\nname = \"port\"\nversion = \"0.1.0\"");
     p.write("port/src/lib.rs", "pub mod a;\n");
     p.write("src/a.c", C);
@@ -194,9 +192,7 @@ fn places_for_widescreen() {
         assert_eq!(p.go(wrong).code, 1);
     }
     let note = |args: &[&str]| {
-        for which in ["new", "old"] {
-            let _ = std::fs::remove_file(p.place(which).join("port/WIDESCREEN.md"));
-        }
+        let _ = std::fs::remove_file(p.place().join("port/WIDESCREEN.md"));
         assert_eq!(p.go(args).code, 0);
         p.same_files("");
         p.read("port/WIDESCREEN.md")

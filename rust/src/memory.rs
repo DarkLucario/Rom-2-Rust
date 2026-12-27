@@ -28,12 +28,11 @@ use serde_json::{Map, Value};
 
 use crate::common::{Res, commas, ending, file_name, tools, write_plain};
 use crate::leash::{self, Out, Program};
-use crate::relatives;
+use crate::{packed, relatives};
 use crate::source::re;
 
 /// The port's side. The two %s are the places and the sizes.
 const PORT: &str = include_str!("../texts/memory_port.txt");
-const PLACES: &str = include_str!("../../rom_files/places.json");
 
 /// What qa.json wants to follow: with a star or not, the variable, "->", "." or nothing, and the field.
 struct Part<'a> { star: bool, c: &'a str, arrow: &'a str, field: &'a str }
@@ -98,7 +97,7 @@ type Place = (String, usize);
 /// Where each name is in the original, and where that is known from.
 pub fn places(root: &Path, rom: &Path, wants: &Map<String, Value>) -> Res<(IndexMap<String, Place>, String)> {
     let Some(file) = relatives::symbols_of(rom) else {
-        let (sha, all): (_, Value) = (relatives::study(root, rom)?.sha1, serde_json::from_str(PLACES).map_err(|e| format!("rom_files/places.json: {e}"))?);
+        let (sha, all): (_, Value) = (relatives::study(root, rom)?.sha1, serde_json::from_str(packed::text("rom_files/places.json")?).map_err(|e| format!("rom_files/places.json: {e}"))?);
         let game = all["games"].as_array().into_iter().flatten().find(|g| g["sha1"].as_array().is_some_and(|x| x.iter().any(|x| x == sha.as_str())));
         return Ok(game.map_or_else(|| (IndexMap::new(), "There are no symbols next to the ROM, and it is not one of the games in rom_files/places.json.".into()),
             |g| (wants.iter().filter_map(|(n, w)| Some((n.clone(), (g["places"].get(w.as_str()?)?.as_str()?.to_owned(), 0)))).collect(), "rom_files/places.json".into())));
@@ -295,7 +294,7 @@ mod tests {
 
     #[test]
     fn places_of_a_known_game() {
-        let all: Value = serde_json::from_str(PLACES).unwrap();
+        let all: Value = serde_json::from_str(packed::text("rom_files/places.json").unwrap()).unwrap();
         let game = all["games"].as_array().unwrap().iter().find(|g| g["sha1"].as_array().unwrap().contains(&json!("f3ae088181bf583e55daf962a92bb46f4f1d07b7"))).unwrap();
         assert_eq!(game["places"]["gSaveBlock1Ptr->money"], "03005D8C+490");
     }

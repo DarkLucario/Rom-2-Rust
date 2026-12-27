@@ -1,10 +1,12 @@
-//! Runs a command with the Rust version and with the Python version, and compares what they say and write.
+//! Runs a command and compares what it says and writes with the known answers in tests/known. The first of these are those of the Python version that this program replaced.
+//! After a wanted change: ROM2RUST_SAVE=1 cargo test writes them again, and `git diff rust/tests/known` shows what became different.
 #![allow(dead_code)]
+pub mod roms;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 #[derive(PartialEq, Debug)]
 pub struct Said {
@@ -21,9 +23,7 @@ pub fn repo() -> PathBuf {
 }
 
 pub fn exe() -> Command {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_rom2rust"));
-    c.env_remove("ROM2RUST_PYTHON").env("ROM2RUST_TRACE", "1");
-    c
+    Command::new(env!("CARGO_BIN_EXE_rom2rust"))
 }
 
 fn said(mut c: Command, args: &[&OsStr], env: Env) -> Said {
@@ -36,22 +36,61 @@ pub fn rust(args: &[&OsStr], env: Env) -> Said {
     said(exe(), args, env)
 }
 
-fn python_exe() -> Command {
-    let mut c = Command::new("python");
-    c.args(["-I", "-X", "utf8"]).arg(repo().join("rom2rust.py"));
-    c
-}
-
-pub fn python(args: &[&OsStr], env: Env) -> Said {
-    said(python_exe(), args, env)
-}
-
-/// Both say the same, and the Rust version did the work itself.
+/// What it says is a known answer.
 pub fn same(args: &[&OsStr], env: Env) -> Said {
-    let (new, old) = (rust(args, env), python(args, env));
-    assert!(!new.err.contains("passed on"), "{args:?} was passed on to Python");
-    assert_eq!(new, old, "{args:?}: Rust is left, Python is right");
-    new
+    let said = rust(args, env);
+    let words: Vec<String> = args.iter().map(|x| steady(&x.to_string_lossy())).collect();
+    known(&words.join(" "), &json!([said.code, steady(&said.out), steady(&said.err)]));
+    said
+}
+
+fn digest(text: &str) -> String {
+    use sha2::Digest;
+    rom2rust::bytes::hex(&sha2::Sha256::digest(text))[..12].to_owned()
+}
+
+/// Fails when this is not the known answer. `what` is its name within the test. A long answer is kept as a short sum.
+pub fn known(what: &str, new: &Value) {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    thread_local!(static SEEN: std::cell::RefCell<std::collections::HashMap<String, usize>> = Default::default());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let test = std::thread::current().name().expect("a thread needs the name of its test").replace("::", "-");
+    assert_ne!(test, "main", "the known answers have the name of the test's thread: use more than one");
+    let times = SEEN.with_borrow_mut(|x| { let n = x.entry(what.to_owned()).or_default(); *n += 1; *n });
+    let what = if times > 1 { format!("{what} ({times})") } else { what.to_owned() };
+    let text = new.to_string();
+    let new = if text.len() > 6000 { json!(digest(&text)) } else { new.clone() };
+    let file = repo().join("rust/tests/known").join(env!("CARGO_CRATE_NAME")).join(format!("{test}.json"));
+    let mut all: serde_json::Map<String, Value> = std::fs::read(&file).map(|x| serde_json::from_slice(&x).unwrap()).unwrap_or_default();
+    if std::env::var_os("ROM2RUST_SAVE").is_some() {
+        all.insert(what, new);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, serde_json::to_string_pretty(&all).unwrap() + "\n").unwrap();
+        return;
+    }
+    let old = all.get(&what).unwrap_or_else(|| panic!("{} has no answer for {what}", file.display()));
+    if let Some(wrong) = differs(&what, &new, old) {
+        let kept = std::env::temp_dir().join("rom2rust-other-answer.txt");
+        std::fs::write(&kept, &text).unwrap();
+        panic!("{wrong}\nThe whole answer: {}", kept.display());
+    }
+}
+
+/// Without what is different on each PC and each time: folders, times and numbers of snapshots and processes.
+pub fn steady(text: &str) -> String {
+    use std::sync::LazyLock;
+    static FOLDERS: LazyLock<Vec<(regex::Regex, &str)>> = LazyLock::new(|| {
+        let way = |p: &Path| regex::escape(&p.to_string_lossy().replace('\\', "/")).replace('/', r"[\\/]+");
+        let temp = [std::env::temp_dir(), rom2rust::common::resolve(&std::env::temp_dir()).unwrap()].map(|x| way(&x)).join("|");
+        let home = PathBuf::from(std::env::var_os("USERPROFILE").unwrap());
+        [(format!(r"(?i)(?:{temp})[\\/]*\.tmp\w{{6}}"), "TEMP"), (format!(r"(?i){}(?:[\\/]+output[\\/]+files[\\/]+[0-9a-f]{{12}})?", way(&repo())), "REPO"), (format!("(?i){}", way(&home)), "HOME")].map(|(a, b)| (regex::Regex::new(&a).unwrap(), b)).into()
+    });
+    static OTHER: LazyLock<Vec<(regex::Regex, &str)>> = LazyLock::new(|| {
+        [(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d)?(\.\d+)?([+-]\d\d:\d\d)?", "TIME"), (r"(?m)^\d\d-\d\d \d\d:\d\d", "TIME"), (r"(?m)^[0-9a-f]{7}  TIME", "SNAPSHOT  TIME"), (r"count: \d+, size: [\d.]+", "count"),
+            (r"rom2rust-\w+", "TEMP"), (r"(?m)^ +(Blocking waiting for|Locking) .*\n", ""), (r"thread 'main' \(\d+\)", "thread 'main' (N)"), (r"finished in [\d.]+s", "finished"), (r"\b[\d.]+ min\b", "N min"), (r"\b\d+ s\b", "N s"),
+            (r"\b[\d.]+ hours\b", "N hours"), (r#""(at|seconds|pid)": ?[\d.e-]+"#, "\"$1\":N")].map(|(a, b)| (regex::Regex::new(a).unwrap(), b)).into()
+    });
+    FOLDERS.iter().chain(OTHER.iter()).fold(text.replace("\r\n", "\n"), |text, (find, put)| find.replace_all(&text, *put).into_owned())
 }
 
 /// Every file below the folder, with its content.
@@ -135,25 +174,24 @@ pub fn copy(from: &Path, to: &Path) {
     }
 }
 
-/// The same project twice, one for each version. In a command, a word that starts with @ is a place in it.
-pub struct Pair {
+/// A project in a folder of its own. In a command, a word that starts with @ is a place in it.
+pub struct Project {
     pub t: tempfile::TempDir,
 }
 
-impl Pair {
-    pub fn new() -> Pair {
-        let pair = Pair { t: tempfile::tempdir().unwrap() };
-        ["new", "old"].iter().for_each(|w| std::fs::create_dir_all(pair.place(w)).unwrap());
-        pair
+impl Project {
+    pub fn new() -> Project {
+        let project = Project { t: tempfile::tempdir().unwrap() };
+        std::fs::create_dir_all(project.place()).unwrap();
+        project
     }
 
-    pub fn place(&self, which: &str) -> PathBuf {
-        rom2rust::common::resolve(self.t.path()).unwrap().join(which).join("Game")
+    pub fn place(&self) -> PathBuf {
+        rom2rust::common::resolve(self.t.path()).unwrap().join("new").join("Game")
     }
 
-    /// The place of the Rust version.
     pub fn at(&self, file: &str) -> PathBuf {
-        file.split('/').fold(self.place("new"), |p, x| p.join(x))
+        file.split('/').fold(self.place(), |p, x| p.join(x))
     }
 
     pub fn read(&self, file: &str) -> String {
@@ -169,96 +207,69 @@ impl Pair {
     }
 
     pub fn change(&self, file: &str, f: impl Fn(String) -> String) {
-        for which in ["new", "old"] {
-            let file = self.place(which).join(file);
-            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-            std::fs::write(&file, f(std::fs::read_to_string(&file).unwrap_or_default())).unwrap();
-        }
+        let file = self.place().join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, f(std::fs::read_to_string(&file).unwrap_or_default())).unwrap();
     }
 
     pub fn crate_at(&self, name: &str) {
-        for which in ["new", "old"] {
-            assert!(Command::new("cargo").args(["new", "--lib", "--vcs", "none"]).arg(self.place(which).join(name)).output().unwrap().status.success());
-        }
+        assert!(Command::new("cargo").args(["new", "--lib", "--vcs", "none"]).arg(self.place().join(name)).output().unwrap().status.success());
     }
 
-    /// Without times, places and snapshot numbers.
-    pub fn plain(&self, text: &str, which: &str) -> String {
-        let place = self.place(which).to_str().unwrap().to_owned();
-        let mut text = text.replace("\r\n", "\n").replace(&place.replace('\\', "\\\\"), "PLACE").replace(&place, "PLACE").replace(&place.replace('\\', "/"), "PLACE");
-        for (find, put) in [(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d)?(\.\d+)?([+-]\d\d:\d\d)?", "TIME"), (r"(?m)^\d\d-\d\d \d\d:\d\d", "TIME"), (r"(?m)^[0-9a-f]{7}  TIME", "SNAPSHOT  TIME"), (r"count: \d+, size: [\d.]+", "count"),
-            (r"rom2rust-\w+", "TEMP"), (r"(?m)^(TIME +)(?:Value|Runtime|Key|OS)Error: ", "$1"), (r"(?m)^ +(Blocking waiting for|Locking) .*\n", ""), (r"(`?)(?:rust/src/events\.rs(`?) in the pipeline|pipeline/events\.py(`?))", "EVENTS"), (r"(?m)^# Test of the whole program, .*", "# TEST"), (r"thread 'main' \(\d+\)", "thread 'main' (N)"), (r"finished in [\d.]+s", "finished"), (r"\b[\d.]+ min\b", "N min"), (r"\b\d+ s\b", "N s"), (r"\b[\d.]+ hours\b", "N hours"), (r#""(at|seconds|pid)": ?[\d.e-]+"#, "\"$1\":N")] {
-            text = regex::Regex::new(find).unwrap().replace_all(&text, put).into_owned();
-        }
-        // Python writes these lines in another order each time.
-        let odd = |x: &&str| x.starts_with("// The console's memory at");
-        let mut sorted: Vec<String> = text.lines().filter(odd).map(str::to_owned).collect();
-        sorted.sort();
-        if sorted.len() > 1 {
-            let mut next = sorted.iter();
-            text = text.split('\n').map(|x| if odd(&x) { next.next().unwrap().as_str() } else { x }).collect::<Vec<_>>().join("\n");
-        }
-        text
+    /// Without times and places.
+    pub fn plain(&self, text: &str) -> String {
+        let place = self.place().to_str().unwrap().to_owned();
+        steady(&text.replace(&place.replace('\\', "\\\\"), "PLACE").replace(&place, "PLACE").replace(&place.replace('\\', "/"), "PLACE"))
     }
 
-    fn command(&self, which: &str, folder: Option<&str>, args: &[&str], env: Env) -> Said {
-        let args: Vec<std::ffi::OsString> = args.iter().map(|a| a.strip_prefix('@').map_or((*a).into(), |x| x.split('/').fold(self.place(which), |p, x| p.join(x)).into())).collect();
+    fn command(&self, folder: Option<&str>, words: &[&str], env: Env) -> Said {
+        let args: Vec<std::ffi::OsString> = words.iter().map(|a| a.strip_prefix('@').map_or((*a).into(), |x| x.split('/').fold(self.place(), |p, x| p.join(x)).into())).collect();
         let args: Vec<&OsStr> = args.iter().map(|x| x.as_os_str()).collect();
-        let mut c = if which == "new" { exe() } else { python_exe() };
+        let mut c = exe();
         if let Some(folder) = folder {
-            c.current_dir(self.place(which).join(folder));
+            c.current_dir(self.place().join(folder));
         }
         let mut done = said(c, &args, env);
-        assert!(!done.err.contains("passed on"), "{args:?} was passed on to Python");
-        (done.out, done.err) = (self.plain(&done.out, which), self.plain(&done.err, which));
+        (done.out, done.err) = (self.plain(&done.out), self.plain(&done.err));
+        known(&words.join(" "), &json!([done.code, done.out, done.err]));
         done
     }
 
-    /// Both versions at the same moment. They have to say the same.
+    /// It has to say what it is known to say.
     pub fn go(&self, args: &[&str]) -> Said {
         self.go_in(None, args)
     }
 
     /// Started in this folder of the project.
     pub fn go_in(&self, folder: Option<&str>, args: &[&str]) -> Said {
-        let (new, old) = std::thread::scope(|s| {
-            let old = s.spawn(|| self.command("old", folder, args, &[]));
-            (self.command("new", folder, args, &[]), old.join().unwrap())
-        });
-        assert_eq!(new, old, "{args:?}: Rust is left, Python is right");
-        new
+        self.command(folder, args, &[])
     }
 
-    /// The same, one after the other, each with a made-up model of its own. Also gives the questions, which have to be the same.
-    pub fn ask(&self, args: &[&str], answer: impl Fn(&Value, usize) -> String + Send + Sync + Copy + 'static) -> (Said, Vec<Value>) {
-        let [new, old] = ["new", "old"].map(|which| {
-            let server = Server::new(answer);
-            let said = self.command(which, None, args, &[("ROM2RUST_MODELS", server.address.as_ref())]);
-            let asked = server.asked.lock().unwrap().iter().map(|x| self.plain(&x.to_string(), which)).collect::<Vec<_>>();
-            (said, asked)
-        });
-        assert_eq!(new.0, old.0, "{args:?}: Rust is left, Python is right");
-        assert_eq!(new.1.len(), old.1.len(), "another number of questions");
-        for (a, b) in new.1.iter().zip(&old.1) {
-            assert!(a == b, "another question:\n new {a}\n old {b}");
-        }
-        (new.0, new.1.iter().map(|x| serde_json::from_str(x).unwrap()).collect())
+    /// The same with a made-up model. Also gives the questions, which are known too.
+    pub fn ask(&self, args: &[&str], answer: impl Fn(&Value, usize) -> String + Send + Sync + 'static) -> (Said, Vec<Value>) {
+        let server = Server::new(answer);
+        let said = self.command(None, args, &[("ROM2RUST_MODELS", server.address.as_ref())]);
+        let asked: Vec<String> = server.asked.lock().unwrap().iter().map(|x| self.plain(&x.to_string())).collect();
+        known("questions", &asked.iter().map(|x| digest(x)).collect());
+        (said, asked.iter().map(|x| serde_json::from_str(x).unwrap()).collect())
     }
 
-    /// The same files with the same text, without what programs build.
+    /// The files are known, without what programs build.
     pub fn same_files(&self, folder: &str) {
-        let all = |which: &str| -> Vec<(PathBuf, Vec<u8>)> {
-            let odd = |p: &Path| p.components().any(|x| ["target", ".git", "flame", ".rom2rust-history"].iter().any(|o| x.as_os_str() == *o)) || p.extension().is_some_and(|x| ["dll", "exp", "lib", "obj", "pdb"].iter().any(|o| x == *o));
-            files(&self.place(which).join(folder)).into_iter().filter(|x| !odd(&x.0)).collect()
-        };
-        let (new, old) = (all("new"), all("old"));
-        assert_eq!(new.iter().map(|x| &x.0).collect::<Vec<_>>(), old.iter().map(|x| &x.0).collect::<Vec<_>>());
-        for (a, b) in new.iter().zip(&old).filter(|(a, b)| a.1 != b.1) {
-            let [x, y] = [(a, "new"), (b, "old")].map(|(x, w)| self.plain(&String::from_utf8_lossy(&x.1), w));
-            let other = x.lines().zip(y.lines()).find(|(p, q)| p != q);
-            assert!(x == y, "{} differs:\n{other:?}", a.0.display());
-        }
+        let odd = |p: &Path| p.components().any(|x| ["target", ".git", "flame", ".rom2rust-history"].iter().any(|o| x.as_os_str() == *o)) || p.extension().is_some_and(|x| ["dll", "exp", "lib", "obj", "pdb"].iter().any(|o| x == *o));
+        known_files(&format!("files {folder}"), &self.place().join(folder), |p| !odd(p), |text| self.plain(text));
     }
+}
+
+/// The names of the files below a folder and what is in them, as known.
+pub fn known_files(what: &str, folder: &Path, choose: impl Fn(&Path) -> bool, plain: impl Fn(&str) -> String) {
+    let all: serde_json::Map<String, Value> = files(folder).into_iter().filter(|x| choose(&x.0)).map(|(name, data)| {
+        let packed = ["console_base/gba", "game_base/src", "game_base"].iter().any(|x| name.file_name().and_then(|n| std::fs::read(repo().join(x).join(n)).ok()).is_some_and(|x| x == data));
+        let mark = if packed { "a packed file as it is".into() } else { digest(&plain(&String::from_utf8_lossy(&data))) };
+        (name.to_string_lossy().replace('\\', "/"), json!(mark))
+    }).collect();
+    let text = Value::Object(all.clone()).to_string();
+    if text.len() < 6000 { known(what, &all.into()) } else { all.iter().collect::<Vec<_>>().chunks(100).for_each(|x| known(what, &x.iter().map(|(k, v)| format!("{k} {}", v.as_str().unwrap())).collect())) }
 }
 
 type Answer = Box<dyn Fn(&Value, usize) -> String + Send + Sync>;
@@ -300,14 +311,14 @@ fn serve(mut stream: std::net::TcpStream, answer: &Answer, all: &std::sync::Mute
     let mut body = vec![0; length];
     read.read_exact(&mut body)?;
     let said = if head.starts_with("GET") {
-        let models = ["Quick", "Slow"].map(|x| serde_json::json!({"id": x, "status": {"value": "loaded", "args": []}}));
-        serde_json::json!({"data": models})
+        let models = ["Quick", "Slow"].map(|x| json!({"id": x, "status": {"value": "loaded", "args": []}}));
+        json!({"data": models})
     } else {
         let question: Value = serde_json::from_slice(&body).unwrap();
         let before = { let mut all = all.lock().unwrap(); all.push(question.clone()); all.len() - 1 };
         let text = answer(&question, before);
         let cut = text.strip_suffix("CUT OFF"); // as if it had reached the limit
-        serde_json::json!({"choices": [{"message": {"content": cut.unwrap_or(&text)}, "finish_reason": if cut.is_some() { "length" } else { "stop" }}]})
+        json!({"choices": [{"message": {"content": cut.unwrap_or(&text)}, "finish_reason": if cut.is_some() { "length" } else { "stop" }}]})
     };
     let said = said.to_string();
     write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{said}", said.len())

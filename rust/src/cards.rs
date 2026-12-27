@@ -463,7 +463,7 @@ pub fn draw_map(dest: &Path) -> Res<PathBuf> {
     let tmp = dest.join(DATA).join("progress.js.tmp");
     write_text(&tmp, &format!("show({})\n", python::compact(&out).replace("</", "<\\/")))?;
     replace(&tmp, &dest.join(DATA).join("progress.js"))?;
-    let (page, own) = (dest.join("PROGRESS.html"), include_str!("../../pipeline/progress.html").replace("<!--FEATURES-->", &features::page()).replace("<!--FLAME-->", &flame::page("")));
+    let (page, own) = (dest.join("PROGRESS.html"), include_str!("../texts/progress.html").replace("<!--FEATURES-->", &features::page()).replace("<!--FLAME-->", &flame::page("")));
     if std::fs::read(&page).ok().as_deref() != Some(own.as_bytes()) {
         common::write_plain(&page, &own)?;
     }

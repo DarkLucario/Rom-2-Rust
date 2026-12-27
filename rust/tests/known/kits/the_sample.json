@@ -1,0 +1,274 @@
+{
+  "game-h-001 why": "",
+  "game-h-001 entry": {
+    "compared": [
+      "clamp"
+    ],
+    "not_compared": {},
+    "must": {},
+    "exports": {
+      "game__clamp": "clamp"
+    },
+    "kit": 34,
+    "ask": 39,
+    "rules": "e3b0c44298fc1c14",
+    "coverage": 100
+  },
+  "game-h-001 test": "// Written by the pipeline: runs the ORIGINAL C and your Rust on the same random inputs and compares every byte.\n// Do not edit: it is written again before every check. When something differs, fix the Rust in src/port_game_h_001.rs.\n#![allow(non_snake_case, non_camel_case_types, unused)]\nuse ::toy_game::{c_calls, c_globals, c_types, port_game_h_001 as code};\nuse std::ffi::{c_char, c_int, c_void, CStr};\nuse std::sync::{Mutex, PoisonError};\nuse std::panic::{catch_unwind, AssertUnwindSafe};\nunsafe extern \"system\" {\n    fn LoadLibraryA(name: *const c_char) -> *mut c_void;\n    fn GetProcAddress(library: *mut c_void, name: *const c_char) -> *mut c_void;\n}\ntype Port = unsafe extern \"C\" fn(*mut c_void, *mut c_void) -> c_int;\nfn original(name: &CStr) -> *mut c_void {\n    unsafe {\n        let library = LoadLibraryA(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/original/original_game_h_001.dll\\0\").as_ptr().cast());\n        assert!(!library.is_null(), \"original/original_game_h_001.dll is missing. Run the rom2rust original command for this card again.\");\n        let found = GetProcAddress(library, name.as_ptr());\n        assert!(!found.is_null());\n        found\n    }\n}\nstatic ONE_AT_A_TIME: Mutex<()> = Mutex::new(()); // the original keeps its globals in one place\nfn connect() {\n    let global: unsafe extern \"C\" fn(c_int) -> *mut c_void = unsafe { std::mem::transmute(original(c\"rom2rust_global\")) };\n    let fake: unsafe extern \"C\" fn(c_int) -> *mut c_void = unsafe { std::mem::transmute(original(c\"rom2rust_fake\")) };\n    let named: unsafe extern \"C\" fn(c_int) -> *mut c_void = unsafe { std::mem::transmute(original(c\"rom2rust_named_at\")) };\n    let pair: unsafe extern \"C\" fn(usize, *mut c_void) = unsafe { std::mem::transmute(original(c\"rom2rust_pair\")) };\n    unsafe {\n        c_calls::connect(\"\", std::ptr::null_mut()); // from now on this is a test\n\n    }\n}\nfn compare(which: c_int, cases: c_int, port: Port) {\n    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);\n    connect();\n    let mut report = vec![0u8; 3000];\n    let run: unsafe extern \"C\" fn(c_int, c_int, Port, *mut u8, c_int, *mut c_int) -> c_int = unsafe { std::mem::transmute(original(c\"rom2rust_run\")) };\n    let compared = unsafe { run(which, cases, port, report.as_mut_ptr(), 3000, std::ptr::null_mut()) };\n    let text = CStr::from_bytes_until_nul(&report).unwrap().to_string_lossy();\n    assert!(compared >= 0, \"{text}\");\n    assert!(compared >= 60, \"too few inputs were compared: {compared}\");\n    println!(\"{compared} inputs compared, all the same\");\n}\n#[test]\nfn clamp() {\n    #[repr(C)]\n    #[derive(Clone, Copy)]\n    struct Args { v: i32, a: i32, b: i32, }\n    unsafe extern \"C\" fn call(args: *mut c_void, ret: *mut c_void) -> c_int {\n        let done = catch_unwind(AssertUnwindSafe(|| unsafe {\n            let a = *(args as *const Args);\n            let v: i32 = code::clamp(a.v, a.a, a.b);\n            (ret as *mut i32).write_unaligned(v);\n        }));\n        done.is_err() as c_int\n    }\n    compare(0, 3000, call);\n}\n",
+  "game-h-001 items": {
+    "c_types.rs": {
+      "c_at": "/// Item `i` of a list as C finds it: also past the end, where Rust would stop.\npub unsafe fn c_at<T, const N: usize>(list: *const [T; N], i: usize) -> *mut T { (list as *mut T).wrapping_add(i) }"
+    },
+    "c_globals.rs": {},
+    "c_calls.rs": {
+      "to_32": "/// The original keeps some pointers in 32 bits. Here they have 64. Every 16 MB of our memory that such a pointer leads to gets a number of its own, 0x10 to 0xFF,\n/// which takes the place of the upper bits, so two places never look the same. In a test the original only cuts them off, so there these two only convert.\nstatic PLACES: [std::sync::atomic::AtomicUsize; 256] = [const { std::sync::atomic::AtomicUsize::new(0) }; 256];\npub fn testing() -> bool { !STAND_INS.read().unwrap().is_empty() }\nconst OWN: usize = 0xE000_0000;\n/// For a saved state.\npub fn places() -> &'static [std::sync::atomic::AtomicUsize; 256] { &PLACES }\npub fn to_32<T>(p: *const T) -> u32 {\n    use std::sync::atomic::Ordering::*;\n    let at = p as usize;\n    if at <= u32::MAX as usize || testing() { return at as u32; }\n    // The program itself is at another place each time it runs, so a number that is in a saved state counts from its beginning.\n    let (begin, long) = crate::c_globals::program();\n    if at.wrapping_sub(begin) < long && long < OWN { return (OWN + at - begin) as u32; }\n    let place = at >> 24;\n    let mut i = 0x10;\n    while i < OWN >> 24 {\n        let there = PLACES[i].load(Acquire);\n        if there == place { return (i << 24 | at & 0xFF_FFFF) as u32; }\n        if there == 0 {\n            // The next one too, because the program may go on from here.\n            if PLACES[i].compare_exchange(0, place, AcqRel, Acquire).is_ok() { let _ = PLACES[i + 1].compare_exchange(0, place + 1, AcqRel, Acquire); }\n            continue;\n        }\n        i += 1;\n    }\n    panic!(\"too many places in memory for 32-bit addresses\")\n}\npub fn from_32<T>(v: usize) -> *mut T {\n    let low = v as u32 as usize;\n    if low >> 12 == 0 || testing() { return v as *mut T; }\n    if low >= OWN { let (begin, long) = crate::c_globals::program(); if low - OWN < long { return (begin + low - OWN) as *mut T; } }\n    match PLACES[low >> 24].load(std::sync::atomic::Ordering::Acquire) { 0 => v as *mut T, place => (place << 24 | low & 0xFF_FFFF) as *mut T }\n}",
+      "is_it": "/// Is this place the function `name`, which is at `own` here? In a test, a table of the original holds the place of the original function.\npub fn is_it(place: usize, name: &str, own: usize) -> bool { place == own || stand_in(name) == Some(place) || stand_in(&format!(\"={name}\")) == Some(place) }",
+      "theirs": "/// The function `name`, which is at `own` here, for a function that a test runs in the original. In the real program there is only this one.\npub fn theirs(name: &str, own: usize) -> usize { stand_in(name).or_else(|| stand_in(&format!(\"={name}\"))).unwrap_or(own) }"
+    }
+  },
+  "game-h-001 stub": "//! Port of game.h. The original C of each function stands above it. Translate exactly that C, one function after the other, and replace\n//! one todo! line at a time. Never write this file again as a whole, never work from a function's name, and never make up a constant:\n//! every constant the C uses is listed below. Keep each name, argument and return type: the comparison calls them.\n//! You may add your own safe functions and call them from these.\n//!\n//! C rules that Rust does not share:\n//! - u8, i8, u16, i16 and bit fields become i32 BEFORE any maths, comparison or shift. Write (x as i32), so a - b can be negative.\n//! - Only u32 and u64 maths is unsigned, and it wraps: use wrapping_add, wrapping_sub, wrapping_mul.\n//! - (u32)(x << n) >> m is a shift without sign: ((x << n) as u32 >> m) as i32.\n//! - Assigning to a smaller type cuts it: use `as`.\n//! - A function pointer is a usize here. Store one with `Name as usize`. Call one with\n//!   std::mem::transmute::<usize, unsafe extern \"C-unwind\" fn(u8)>(address)(argument), with its real argument types.\n//! - &gArray[i] is only an address in C, even when i is one past the end. Write (gArray.get() as *mut Item).add(i as usize), never [i].\n#![allow(non_snake_case, non_camel_case_types, unsafe_op_in_unsafe_fn, unused)]\nuse crate::{c_calls::*, c_globals::*, c_types::*};\n\n// Constants of the original, worked out by the compiler. Do not change them.\nconst CALM: i32 = 0;\nconst ANGRY: i32 = 5;\nconst WILD: i32 = 6;\n\n// The original, line 10:\n//   static inline int clamp(int v, int a, int b) { return v < a ? a : v > b ? b : v; }\npub unsafe extern \"C-unwind\" fn clamp(v: i32, a: i32, b: i32) -> i32 {\n    todo!(\"port clamp\")\n}",
+  "game-h-001 code": {
+    "clamp": [
+      10,
+      "static inline int clamp(int v, int a, int b) { return v < a ? a : v > b ? b : v; }"
+    ]
+  },
+  "game-h-001 drafts": {
+    "written": {
+      "clamp": "    if v < a { a } else { if v > b { b } else { v } }"
+    },
+    "why": {}
+  },
+  "src-game-c-001 why": "",
+  "src-game-c-001 entry": {
+    "compared": [
+      "Hurt",
+      "Buy",
+      "Mid",
+      "Next",
+      "Top",
+      "Mix",
+      "Forever",
+      "Counter",
+      "Hook",
+      "Fanfare",
+      "Keep",
+      "Show",
+      "Think",
+      "Log",
+      "Idle",
+      "StepDefault",
+      "Twice",
+      "Shout",
+      "Toll",
+      "EndA",
+      "EndB",
+      "Leave",
+      "Own",
+      "Wall",
+      "Whisper",
+      "Pack",
+      "Step"
+    ],
+    "not_compared": {},
+    "must": {},
+    "exports": {
+      "Hurt": "Hurt",
+      "Buy": "Buy",
+      "Mid": "Mid",
+      "Next": "Next",
+      "Top": "Top",
+      "Mix": "Mix",
+      "Forever": "Forever",
+      "Counter": "Counter",
+      "Hook": "Hook",
+      "Fanfare": "Fanfare",
+      "Keep": "Keep",
+      "Show": "Show",
+      "Think": "Think",
+      "Log": "Log",
+      "Idle": "Idle",
+      "StepDefault": "StepDefault",
+      "Twice": "Twice",
+      "Shout": "Shout",
+      "Toll": "Toll",
+      "EndA": "EndA",
+      "EndB": "EndB",
+      "Leave": "Leave",
+      "Own": "Own",
+      "Wall": "Wall",
+      "Whisper": "Whisper",
+      "Pack": "Pack",
+      "Step": "Step"
+    },
+    "kit": 34,
+    "ask": 39,
+    "rules": "e3b0c44298fc1c14",
+    "coverage": 100
+  },
+  "src-game-c-001 test": "b2d364f02400",
+  "src-game-c-001 items": "5188bcff577d",
+  "src-game-c-001 stub": "6fda61653ef9",
+  "src-game-c-001 code": {
+    "Hurt": [
+      4,
+      "int Hurt(int id, int by) {\n    Actor *a = &gActors[id];\n    if (a->flags & 1) return 0;\n    a->hp = clamp(a->hp - by, 0, 200);\n    if (a->hp == 0) { a->mood = WILD; Play(12, a); gCount++; }\n    return a->hp;\n}"
+    ],
+    "Buy": [
+      11,
+      "int Buy(int item) { if (item > 99 || gMoney < gPrices[item]) return -1; gMoney -= gPrices[item]; return Roll(6) + gMoney; }"
+    ],
+    "Mid": [
+      12,
+      "struct Pos Mid(struct Pos a, struct Pos b) { struct Pos r = { (a.x + b.x) / 2, (a.y + b.y) / 2 }; return r; }"
+    ],
+    "Next": [
+      13,
+      "u32 Next(void) { sSeed = sSeed * 1103515245 + 24691; return sSeed >> 16; }"
+    ],
+    "Top": [
+      14,
+      "u8 Top(struct Box *b) { b->tail++; return b->part[3]; }"
+    ],
+    "Mix": [
+      15,
+      "float Mix(float a, float b, float t) { return a + (b - a) * t; }"
+    ],
+    "Forever": [
+      16,
+      "u32 Forever(u32 n) { while (n != 1) n = n % 2 ? n : n / 2; return n; }"
+    ],
+    "Counter": [
+      17,
+      "int Counter(void) { static int n; return ++n; }"
+    ],
+    "Hook": [
+      18,
+      "void Hook(Actor *a) { a->think = (void (*)(void))Next; }"
+    ],
+    "Fanfare": [
+      22,
+      "void Fanfare(void) { gMoney = START_HP; Play(SONG_WIN, &sBoss); }"
+    ],
+    "Keep": [
+      23,
+      "void Keep(Actor *a, void (*f)(void)) { a->pos.x = (s32)(u32)f; }"
+    ],
+    "Show": [
+      24,
+      "void Show(int n) { struct Pos p; p.x = n; p.y = 3; Send(&p); }"
+    ],
+    "Think": [
+      25,
+      "void Think(Actor *a) { if (a->hp > 9) a->think(); }"
+    ],
+    "Log": [
+      26,
+      "void Log(int n) { Print(\"hp %d of %s\", n, \"Boss\"); }"
+    ],
+    "Idle": [
+      27,
+      "void Idle(void) {}"
+    ],
+    "StepDefault": [
+      28,
+      "u32 StepDefault(u32 n) { return n * 3 + gCount; }"
+    ],
+    "Twice": [
+      30,
+      "u32 Twice(u32 n) { return Step(Step(n)); }"
+    ],
+    "Shout": [
+      33,
+      "void Shout(u32 n) { Say(sWords[n & 1]); }"
+    ],
+    "Toll": [
+      35,
+      "void Toll(u32 n) { Note(sFees[n & 1], \"toll\"); }"
+    ],
+    "EndA": [
+      36,
+      "void EndA(void) { gMoney = 5; Play(7, 0); }"
+    ],
+    "EndB": [
+      37,
+      "void EndB(void) { gMoney = 5; Play(7, 0); }"
+    ],
+    "Leave": [
+      38,
+      "void Leave(Actor *a) { a->think = a->hp > 7 ? EndA : EndB; }"
+    ],
+    "Own": [
+      42,
+      "int Own(struct Me *m) {\n#ifdef FIXED   <- YES in this program\n    return SAME(m->self) + m->super;\n#else\n    return 0;\n#endif\n}"
+    ],
+    "Wall": [
+      50,
+      "int Wall(void) { return TILE_BigRoom_Wall; }"
+    ],
+    "Whisper": [
+      51,
+      "void Whisper(void) { static const char sHush[] = {7, 8, 9, (char)0xFF}; Say(sHush); }"
+    ],
+    "Pack": [
+      52,
+      "int Pack(Mixed *m) { m->wide += 3; m->big = m->low; m->sign--; return m->sign + m->plain; }"
+    ],
+    "Step": [
+      28,
+      "u32 StepDefault(u32 n) { return n * 3 + gCount; }"
+    ]
+  },
+  "src-game-c-001 drafts": {
+    "written": {
+      "Hurt": "    let mut a: *mut Actor = (gActors.get() as *mut Actor).wrapping_offset(id as isize);\n    if (*a).flags() as u16 as i32 & 1 != 0 {\n        return 0;\n    }\n    (*a).hp = game__clamp(((*a).hp as i32).wrapping_sub(by), 0, 200) as u8;\n    if (*a).hp == 0 {\n        (*a).mood = WILD;\n        Play(12, a as *const Actor);\n        *gCount.get() = (*gCount.get()).wrapping_add(1);\n    }\n    (*a).hp as i32",
+      "Buy": "    if item > 99 || *gMoney.get() < *(gPrices.get() as *mut [u16; 0] as *mut u16 as *const u16).wrapping_offset(item as isize) as u32 {\n        return -1;\n    }\n    *gMoney.get() = (*gMoney.get()).wrapping_sub(*(gPrices.get() as *mut [u16; 0] as *mut u16 as *const u16).wrapping_offset(item as isize) as u32);\n    (Roll(6) as u32).wrapping_add(*gMoney.get()) as i32",
+      "Mid": "    let mut a = a;\n    let mut b = b;\n    let mut r: Pos = core::mem::zeroed();\n    r.x = a.x.wrapping_add(b.x) / 2;\n    r.y = a.y.wrapping_add(b.y) / 2;\n    r",
+      "Next": "    *sSeed.get() = (*sSeed.get()).wrapping_mul(0x41c64e6d).wrapping_add(0x6073);\n    *sSeed.get() >> 16",
+      "Top": "    *((b as *mut u8).add(Box::tail) as *mut u16) = (*((b as *mut u8).add(Box::tail) as *mut u16)).wrapping_add(1);\n    *((b as *mut u8).add(Box::part) as *mut [u8; 4] as *mut u8).wrapping_add(3)",
+      "Mix": "    a + (b - a) * t",
+      "Forever": "    let mut n = n;\n    while n != 1 {\n        n = if n % 2 != 0 { n } else { n / 2 };\n    }\n    n",
+      "Counter": "    { *Counter__n.get() = (*Counter__n.get()).wrapping_add(1); *Counter__n.get() }",
+      "Hook": "    (*a).think = Next as usize;",
+      "Fanfare": "    *gMoney.get() = 77;\n    Play(SONG_WIN as u16, sBoss.get() as *const Actor);",
+      "Keep": "    (*a).pos.x = to_32(f as *const u8) as i32;",
+      "Show": "    let mut p: Pos = core::mem::zeroed();\n    p.x = n;\n    p.y = 3;\n    Send(&raw mut p as *const Pos);",
+      "Think": "    if (*a).hp > 9 {\n        core::mem::transmute::<usize, unsafe extern \"C-unwind\" fn()>((*a).think)();\n    }",
+      "Log": "    Print__pi4p(c\"hp %d of %s\".as_ptr() as *mut i8 as *const i8, n, c\"Boss\".as_ptr() as *mut i8);",
+      "Idle": "",
+      "StepDefault": "    n.wrapping_mul(3).wrapping_add(*gCount.get())",
+      "Twice": "    Step(Step(n))",
+      "Shout": "    Say(*(sWords.get() as *mut *const i8 as *const *const i8).wrapping_add((n & 1) as usize));",
+      "Toll": "    Note(*(sFees.get() as *mut i32 as *const i32).wrapping_add((n & 1) as usize), c\"toll\".as_ptr() as *mut i8 as *const i8);",
+      "EndA": "    *gMoney.get() = 5;\n    Play(7, core::ptr::null());",
+      "EndB": "    *gMoney.get() = 5;\n    Play(7, core::ptr::null());",
+      "Leave": "    (*a).think = if (*a).hp > 7 { EndA as usize } else { EndB as usize };",
+      "Own": "    (*m).self_() as u8 as i32 + 0 + (*m).super_ as i32",
+      "Wall": "    858",
+      "Whisper": "    Say(Whisper__sHush.get() as *mut i8 as *const i8);",
+      "Pack": "    (*m).set_wide(((*m).wide() as u16 as i32 + 3) as u16 as i32);\n    (*m).set_big((*m).low() as u8 as u32 as i32);\n    (*m).set_sign((*m).sign().wrapping_sub(1));\n    (*m).sign().wrapping_add((*m).plain as i32)",
+      "Step": "    StepDefault(n)"
+    },
+    "why": {}
+  },
+  "joined": {
+    "c_calls.rs": "d9d59e5b6860",
+    "c_globals.rs": "9f56b196de38",
+    "c_types.rs": "97676dcf215e",
+    "port_game_h_001.rs": "025ab3a61036",
+    "port_src_game_c_001.rs": "bc84028f423b"
+  },
+  "what did not fit": [
+    "",
+    "",
+    "",
+    ""
+  ],
+  "parted": {
+    "c_calls.rs": "156a90ffdd1c",
+    "c_globals.rs": "9f56b196de38",
+    "c_types.rs": "97676dcf215e",
+    "port_game_h_001.rs": "025ab3a61036",
+    "port_src_game_c_001.rs": "bc84028f423b"
+  }
+}

@@ -1,6 +1,7 @@
 //! The looks at the whole program: random play, every event, and the last report. A made-up game does everything wrong that a game can do.
 mod both;
 use both::*;
+use serde_json::json;
 use std::process::Command;
 
 const PROFILE: &str = "\n[profile.play]\ninherits = \"release\"\nlto = \"off\"\nopt-level = 0\nstrip = false\ndebug = \"line-tables-only\"\n";
@@ -69,13 +70,11 @@ fn event(round: u32, e: u32, from: u32, long: bool) {
 }
 "#;
 
-fn game(play: &str) -> Pair {
-    let p = Pair::new();
-    for which in ["new", "old"] {
-        let at = p.place(which);
-        std::fs::create_dir_all(&at).unwrap();
-        assert!(Command::new("cargo").args(["init", "--lib", "--vcs", "none", "--name", "toy"]).arg(&at).output().unwrap().status.success());
-    }
+fn game(play: &str) -> Project {
+    let p = Project::new();
+    let at = p.place();
+    std::fs::create_dir_all(&at).unwrap();
+    assert!(Command::new("cargo").args(["init", "--lib", "--vcs", "none", "--name", "toy"]).arg(&at).output().unwrap().status.success());
     p.change("Cargo.toml", |x| x + PROFILE);
     p.write("src/lib.rs", LIB);
     p.write("examples/play.rs", play);
@@ -95,9 +94,7 @@ fn random_play() {
     p.write("examples/play.rs", "fn main() { nothing() }");
     assert!(p.go(&["swarm", "@"]).out.contains("The project does not build"));
     p.change("examples/play.rs", |_| String::new());
-    for which in ["new", "old"] {
-        std::fs::remove_file(p.place(which).join("examples/play.rs")).unwrap();
-    }
+    std::fs::remove_file(p.place().join("examples/play.rs")).unwrap();
     assert!(p.go(&["swarm", "@"]).out.contains("There is no examples/swarm.rs"));
 }
 
@@ -109,8 +106,7 @@ fn every_event() {
     for part in ["(only with answers that the game may never give)", "(not by itself: something before it matters)", "1 events never ended, for example: Event 30", "it ended without a word", "crash after a long time, in event 32", "60 events, 4 rounds"] {
         assert!(said.out.contains(part), "{part}: {}", said.out);
     }
-    let [new, old] = ["new", "old"].map(|w| p.plain(&std::fs::read_to_string(p.place(w).join("target/events.json")).unwrap(), w));
-    assert_eq!(new, old);
+    known("events.json", &json!(p.plain(&std::fs::read_to_string(p.place().join("target/events.json")).unwrap())));
 }
 
 #[test]
@@ -207,13 +203,11 @@ fn the_last_report() {
     let play = PLAY.replacen("fn main() {", &(PORT.to_owned() + "fn main() {"), 1).replacen("Some(\"roam\")", "Some(\"memory\") => memory::sizes(),\n        Some(\"roam\")", 1).replacen("_ => {}\n    }\n    if", "_ => show(a[0].as_ref(), n(1), a.get(3)),\n    }\n    if", 1).replacen("LOST: bool = false", "LOST: bool = true", 1);
     let p = game(&play);
     p.change("Cargo.toml", |x| x.replace("[dependencies]", "[dependencies]\nport = { path = \"port\" }"));
-    for which in ["new", "old"] {
-        std::fs::create_dir_all(p.place(which).join("examples/parts")).unwrap();
-        assert!(Command::new("cargo").args(["new", "--lib", "--vcs", "none", "port"]).current_dir(p.place(which)).output().unwrap().status.success());
-        std::fs::create_dir_all(p.place(which).join("rom")).unwrap();
-        if !rom(&p.place(which).join("rom")) || !repo().join("headless/gba/gba-headless.exe").is_file() {
-            return println!("the ARM compiler or the emulator is not on this PC");
-        }
+    std::fs::create_dir_all(p.place().join("examples/parts")).unwrap();
+    assert!(Command::new("cargo").args(["new", "--lib", "--vcs", "none", "port"]).current_dir(p.place()).output().unwrap().status.success());
+    std::fs::create_dir_all(p.place().join("rom")).unwrap();
+    if !rom(&p.place().join("rom")) || !repo().join("headless/gba/gba-headless.exe").is_file() {
+        return println!("the ARM compiler or the emulator is not on this PC");
     }
     p.write("port/src/lib.rs", GLOBALS);
     p.write("buttons.txt", "# frame buttons\n10 A\n20\n\n40 A\n");

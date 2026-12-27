@@ -1,4 +1,4 @@
-//! bench, platforms and doctor say the same as in Python.
+//! bench, platforms and doctor.
 mod both;
 use both::*;
 use std::ffi::OsStr;
@@ -40,22 +40,19 @@ fn bench_nothing_shared() {
 #[test]
 fn bench_no_file() {
     let args: [&OsStr; 3] = ["bench".as_ref(), "missing-1.json".as_ref(), "missing-2.json".as_ref()];
-    for said in [rust(&args, &[]), python(&args, &[])] {
-        assert_eq!(said.code, 1);
-        assert!(said.out.starts_with("Check failed: "));
-        assert!(!said.err.contains("passed on"));
-    }
+    let said = rust(&args, &[]);
+    assert!(said.code == 1 && said.out.starts_with("Check failed: "));
 }
 
 #[test]
 fn doctor_here() {
-    assert!(same(&["doctor".as_ref()], &[]).out.contains(" | cargo | "));
+    assert!(rust(&["doctor".as_ref()], &[]).out.contains(" | cargo | "));
 }
 
 #[test]
 fn doctor_empty_pc() {
     let t = tempfile::tempdir().unwrap();
-    let said = same(&["doctor".as_ref()], &[("ANDROID_HOME", t.path().as_os_str()), ("ROM2RUST_TOOLS", t.path().as_os_str())]);
+    let said = rust(&["doctor".as_ref()], &[("ANDROID_HOME", t.path().as_os_str()), ("ROM2RUST_TOOLS", t.path().as_os_str())]);
     assert_eq!(said.code, 1);
     assert!(said.out.contains("CHECK | Ghidra | Missing: "));
     assert!(said.out.contains(r"\*\"));
@@ -70,7 +67,7 @@ fn doctor_newest() {
             fs::write(t.path().join("build-tools").join(version).join("aapt.exe"), "").unwrap();
         }
     }
-    let said = same(&["doctor".as_ref()], &[("ANDROID_HOME", t.path().as_os_str())]);
+    let said = rust(&["doctor".as_ref()], &[("ANDROID_HOME", t.path().as_os_str())]);
     assert!(said.out.contains(r"\build-tools\36.0.0\aapt.exe"));
 }
 

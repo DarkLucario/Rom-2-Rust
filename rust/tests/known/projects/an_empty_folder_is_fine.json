@@ -1,0 +1,35 @@
+{
+  "game TEMP\\new\\game": [
+    0,
+    "Made TEMP\\new\\game\n\nYour game goes in src/game.rs. It starts as a small demo that uses everything. README.md explains each part.\nIn that folder:\n  cargo test             test on this PC\n  .\\build.ps1            build the APK\n  rom2rust swarm FOLDER   look for crashes: many games at once, with random buttons\n  .\\build.ps1 -Install   build it, then start it on the connected device\n",
+    ""
+  ],
+  "files of game game": {
+    "game/.cargo/config.toml": "ddceb0f8e9ed",
+    "game/.gitignore": "a packed file as it is",
+    "game/Cargo.lock": "69fc9bef2ed3",
+    "game/Cargo.toml": "d104769cc3b8",
+    "game/README.md": "a packed file as it is",
+    "game/android/AndroidManifest.xml": "d1606da6d9d3",
+    "game/android/java/rom2rust/game/GameActivity.java": "10cb47c74bfd",
+    "game/android/java/rom2rust/input/GamepadBridge.java": "3d8fe62159ac",
+    "game/build.ps1": "a packed file as it is",
+    "game/examples/swarm.rs": "473c51b4b66b",
+    "game/src/base/aaudio.rs": "9cc92d44acb6",
+    "game/src/base/android.rs": "cb48e0f502a7",
+    "game/src/base/clock.rs": "2133ad41e48e",
+    "game/src/base/font.rs": "59408f6a73f3",
+    "game/src/base/gl.rs": "9cf48d5e7c7e",
+    "game/src/base/menu.rs": "768a90e92eda",
+    "game/src/base/mod.rs": "d0278a8c4c86",
+    "game/src/base/saves.rs": "561b50cff376",
+    "game/src/base/screen.rs": "0c865ecfbc4c",
+    "game/src/base/sound.rs": "4cbd8f50882d",
+    "game/src/base/touch.rs": "166bec14e301",
+    "game/src/game.rs": "a packed file as it is",
+    "game/src/gamepad.rs": "951cbbb9da44",
+    "game/src/gamepad_android.rs": "c6b49cda0375",
+    "game/src/lib.rs": "a packed file as it is",
+    "game/src/wide.rs": "c38c8b287e95"
+  }
+}

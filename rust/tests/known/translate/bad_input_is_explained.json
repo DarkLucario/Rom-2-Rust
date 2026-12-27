@@ -1,0 +1,62 @@
+{
+  "translate @": [
+    1,
+    "That is a folder. For a whole program use: rom2rust split \"PLACE\"\n",
+    ""
+  ],
+  "questions": [],
+  "translate @none.py": [
+    1,
+    "No such file: PLACE\\none.py\n",
+    ""
+  ],
+  "questions (2)": [],
+  "translate @bin.py": [
+    1,
+    "That is not a UTF-8 text file. For a program file use: rom2rust intake \"PLACE\\bin.py\"\n",
+    ""
+  ],
+  "questions (3)": [],
+  "translate": [
+    1,
+    "Use: rom2rust translate FILE [--lang NAME] [--out FOLDER] [--cases FILE.jsonl] [--model ID] [--yes | --no-run]\nFILE can be - to read pasted code.\n",
+    ""
+  ],
+  "questions (4)": [],
+  "translate @big.py": [
+    1,
+    "That file is too large to do in one go (120,000 characters, the limit is 60,000). Use: rom2rust split \"PLACE\\big.py\"\n",
+    ""
+  ],
+  "questions (5)": [],
+  "translate @empty.py": [
+    1,
+    "There is no code in that file.\n",
+    ""
+  ],
+  "questions (6)": [],
+  "translate @double.py --yes --no-run": [
+    1,
+    "Use: rom2rust translate FILE [--lang NAME] [--out FOLDER] [--cases FILE.jsonl] [--model ID] [--yes | --no-run]\nFILE can be - to read pasted code.\n",
+    ""
+  ],
+  "questions (7)": [],
+  "translate @double.py --what": [
+    1,
+    "Not understood: --what\n",
+    ""
+  ],
+  "questions (8)": [],
+  "translate @double.py --model Nobody": [
+    1,
+    "No model called Nobody. Available:\n  Quick\n  Slow\n",
+    ""
+  ],
+  "questions (9)": [],
+  "translate @double.py": [
+    1,
+    "Neither of the usual models is set up on the model server. Name one with --model:\n  Quick\n  Slow\n",
+    ""
+  ],
+  "questions (10)": []
+}

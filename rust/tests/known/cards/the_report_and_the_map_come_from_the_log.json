@@ -1,0 +1,98 @@
+{
+  "split @src @cards": [
+    0,
+    "logic     0/2 done (matches the original), about 43 tokens of source\nplatform  0/1 done (matches the original), about 27 tokens of source\ndata      0/1 done (matches the original), about 258 tokens of source\nWork folder: PLACE\\cards\nProgress map for the user (updates itself): PLACE\\cards\\PROGRESS.html\n",
+    ""
+  ],
+  "files cards": {
+    ".rom2rust/cards.json": "d6f5a415d01a",
+    ".rom2rust/progress.js": "a991bf661e00",
+    ".rom2rust/status.json": "44136fa355b3",
+    "PROGRESS.html": "06f497a77d9e",
+    "START-HERE.md": "905459611aa8"
+  },
+  "work @cards block a-main-c-001 no \"way\" </script>": [
+    0,
+    "Blocked: a-main-c-001\nlogic     0/2 done (matches the original), 1 blocked, about 43 tokens of source\nplatform  0/1 done (matches the original), about 27 tokens of source\ndata      0/1 done (matches the original), about 258 tokens of source\n",
+    ""
+  ],
+  "files cards (2)": {
+    ".rom2rust/cards.json": "d6f5a415d01a",
+    ".rom2rust/lock": "e3b0c44298fc",
+    ".rom2rust/log.jsonl": "781aa1b9843d",
+    ".rom2rust/progress.js": "cfc1346b066b",
+    ".rom2rust/status.json": "26256f4bcf3b",
+    "PROGRESS.html": "06f497a77d9e",
+    "START-HERE.md": "905459611aa8"
+  },
+  "work @cards block z-math-c-001 x": [
+    1,
+    "Check failed: z-math-c-001 is done already. Go on with the next card.\n",
+    ""
+  ],
+  "files cards (3)": {
+    ".rom2rust/cards.json": "d6f5a415d01a",
+    ".rom2rust/lock": "e3b0c44298fc",
+    ".rom2rust/log.jsonl": "781aa1b9843d",
+    ".rom2rust/progress.js": "cfc1346b066b",
+    ".rom2rust/status.json": "df69d5fe9170",
+    "PROGRESS.html": "06f497a77d9e",
+    "START-HERE.md": "905459611aa8"
+  },
+  "work @cards report": [
+    0,
+    "REPORT since TIME\nNew cards done: 0\nBlocked: 1\n  a-main-c-001: no \"way\" </script>\n\nlogic     1/2 done (matches the original), 1 blocked, about 43 tokens of source\nplatform  0/1 done (matches the original), about 27 tokens of source\ndata      0/1 done (matches the original), about 258 tokens of source\n",
+    ""
+  ],
+  "files cards (4)": {
+    ".rom2rust/cards.json": "d6f5a415d01a",
+    ".rom2rust/lock": "e3b0c44298fc",
+    ".rom2rust/log.jsonl": "781aa1b9843d",
+    ".rom2rust/progress.js": "cfc1346b066b",
+    ".rom2rust/status.json": "df69d5fe9170",
+    "PROGRESS.html": "06f497a77d9e",
+    "START-HERE.md": "905459611aa8"
+  },
+  "work @cards aside": [
+    0,
+    "   1  no \"way\" </script>\n      a-main-c-001\n",
+    ""
+  ],
+  "files cards (5)": {
+    ".rom2rust/cards.json": "d6f5a415d01a",
+    ".rom2rust/lock": "e3b0c44298fc",
+    ".rom2rust/log.jsonl": "781aa1b9843d",
+    ".rom2rust/progress.js": "cfc1346b066b",
+    ".rom2rust/status.json": "df69d5fe9170",
+    "PROGRESS.html": "06f497a77d9e",
+    "START-HERE.md": "905459611aa8"
+  },
+  "work @cards map": [
+    0,
+    "Open this page, it updates itself: PLACE\\cards\\PROGRESS.html\n",
+    ""
+  ],
+  "files cards (6)": {
+    ".rom2rust/cards.json": "d6f5a415d01a",
+    ".rom2rust/lock": "e3b0c44298fc",
+    ".rom2rust/log.jsonl": "781aa1b9843d",
+    ".rom2rust/progress.js": "50ae1358a9d3",
+    ".rom2rust/status.json": "df69d5fe9170",
+    "PROGRESS.html": "06f497a77d9e",
+    "START-HERE.md": "905459611aa8"
+  },
+  "work @cards report (2)": [
+    0,
+    "REPORT since TIME\nNew cards done: 0\nBlocked: 0\nChecked again, already done before: 1\n  z-math-c-001\n\nlogic     1/2 done (matches the original), 1 blocked, about 43 tokens of source\nplatform  0/1 done (matches the original), about 27 tokens of source\ndata      0/1 done (matches the original), about 258 tokens of source\n",
+    ""
+  ],
+  "files cards (7)": {
+    ".rom2rust/cards.json": "d6f5a415d01a",
+    ".rom2rust/lock": "e3b0c44298fc",
+    ".rom2rust/log.jsonl": "509330d3a28c",
+    ".rom2rust/progress.js": "50ae1358a9d3",
+    ".rom2rust/status.json": "df69d5fe9170",
+    "PROGRESS.html": "06f497a77d9e",
+    "START-HERE.md": "905459611aa8"
+  }
+}

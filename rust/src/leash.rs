@@ -20,7 +20,7 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot
 use windows_sys::Win32::System::JobObjects::*;
 use windows_sys::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, CREATE_SUSPENDED, OpenThread, THREAD_TERMINATE, TerminateThread, WaitForSingleObject};
 
-use crate::common::{Res, which};
+use crate::common::Res;
 use crate::record;
 
 #[link(name = "ntdll")]
@@ -82,7 +82,7 @@ impl Drop for Job {
     }
 }
 
-/// Ctrl+C goes to every program in the window. Python ends by itself after its own clean-up, and this program waits for that.
+/// Ctrl+C goes to every program in the window. The copy that does a run ends by itself after its own clean-up, and this program waits for that.
 /// A handler and not SetConsoleCtrlHandler(NULL, TRUE): other programs inherit that one, and then nothing could be stopped any more.
 unsafe extern "system" fn let_the_other_decide(event: u32) -> i32 {
     (event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT) as i32
@@ -107,23 +107,6 @@ pub fn leave_on(script: &Path) -> bool {
 /// Ctrl+C is for the program that this one started and waits for.
 pub fn step_back() {
     unsafe { SetConsoleCtrlHandler(Some(let_the_other_decide), 1) };
-}
-
-/// Runs the Python version with the same arguments, in the same window, and gives its exit code.
-///
-/// It does not get ROM2RUST_ROOT: for Python that means that it is the copy a long run works with already. It finds its folder by itself.
-/// Python ends when this program does. What Python starts is not in this job (that is the breakaway): pipeline/leash.py has jobs of its own for
-/// those, and the local model server, which it starts without one, has to stay on.
-pub fn pass_on(root: &Path, args: &[OsString]) -> Res<u32> {
-    let python = which("python").ok_or("Python is missing from PATH. This command still needs it.")?;
-    if std::env::var_os("ROM2RUST_TRACE").is_some() {
-        eprintln!("passed on");
-    }
-    let failed = |e: io::Error| format!("Python did not start: {e}");
-    let job = Job::new(JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK).map_err(failed)?;
-    step_back();
-    let mut child = job.start(Command::new(python).args(["-I", "-X", "utf8"]).arg(root.join("rom2rust.py")).args(args).env_remove("ROM2RUST_ROOT"), 0, |_| ()).map_err(failed)?;
-    Ok(child.wait().map_err(failed)?.code().unwrap_or(1) as u32)
 }
 
 /// Where the program's text goes.

@@ -8,8 +8,8 @@ use regex::Regex;
 use serde_json::Value;
 
 use crate::cards::{self, DATA};
-use crate::common::{Res, any_text, ending, file_name, read_text, resolve, rust_project, stem, toml_text, write_plain};
-use crate::controller;
+use crate::common::{Res, any_text, ending, file_name, resolve, rust_project, stem, toml_text, write_plain};
+use crate::{controller, packed};
 use crate::source::re;
 use crate::sources::below;
 use crate::split::{self, SKIP};
@@ -130,7 +130,7 @@ fn guide(platform: &Value, source: Option<&Path>) -> Res<String> {
 /// `more` is a source or work folder, a platform id, or both.
 pub fn prepare(root: &Path, project: &Path, more: &[String]) -> Res<String> {
     let project = rust_project(project)?;
-    let data: Value = serde_json::from_str(&read_text(&root.join("platforms.json"))?).map_err(|e| format!("platforms.json: {e}"))?;
+    let data: Value = serde_json::from_str(packed::text("platforms.json")?).map_err(|e| format!("platforms.json: {e}"))?;
     let platforms: Vec<&Value> = data["platforms"].as_array().into_iter().flatten().collect();
     let (given, folders): (Vec<&String>, Vec<&String>) = more.iter().partition(|m| platforms.iter().any(|p| p["id"] == m.as_str()));
     if given.len() > 1 || folders.len() > 1 {
@@ -155,7 +155,7 @@ pub fn prepare(root: &Path, project: &Path, more: &[String]) -> Res<String> {
     }.unwrap_or_default();
     let platform = platforms.iter().find(|p| p["id"] == given.as_str()).ok_or_else(|| format!("{}. Choose one of: {}", if given.is_empty() { "Name the original platform at the end of the command".into() } else { format!("Unknown platform: {given}") },
         platforms.iter().filter_map(|p| p["id"].as_str()).collect::<Vec<_>>().join(", ")))?;
-    let mut done = vec![controller::add(&root.join("widescreen_files").join("wide.rs"), &project, "src/wide.rs")?];
+    let mut done = vec![controller::add(&packed::folder(root)?.join("widescreen_files").join("wide.rs"), &project, "src/wide.rs")?];
     let note = project.join("WIDESCREEN.md");
     if note.is_file() {
         done.push("Kept WIDESCREEN.md with its ticks. Rename it to get a new one.".into());
@@ -177,7 +177,7 @@ mod tests {
 
     #[test]
     fn every_platform_has_steps_and_a_sensible_shape() {
-        let data: Value = serde_json::from_str(include_str!("../../platforms.json")).unwrap();
+        let data: Value = serde_json::from_str(packed::text("platforms.json").unwrap()).unwrap();
         for p in data["platforms"].as_array().unwrap() {
             if !p["screen"].is_null() {
                 assert!((1.0..1.8).contains(&p["shape"].as_f64().unwrap()) && p["screen"].as_array().unwrap().iter().all(|n| n.as_u64().unwrap() > 0), "{p}");

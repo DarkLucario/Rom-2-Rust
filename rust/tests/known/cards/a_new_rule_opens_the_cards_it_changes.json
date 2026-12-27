@@ -1,0 +1,96 @@
+{
+  "split @src @cards": [
+    0,
+    "logic     0/3 done (matches the original), about 45 tokens of source\nWork folder: PLACE\\cards\nProgress map for the user (updates itself): PLACE\\cards\\PROGRESS.html\n",
+    ""
+  ],
+  "files cards": {
+    ".rom2rust/cards.json": "9cfc65652c3b",
+    ".rom2rust/progress.js": "37d549639b73",
+    ".rom2rust/status.json": "44136fa355b3",
+    "PROGRESS.html": "06f497a77d9e",
+    "START-HERE.md": "905459611aa8"
+  },
+  "run @cards @toy --models none --cards 0": [
+    0,
+    "TIME  Run: without a model\nTIME  No cards are left. This run: 0 done, 0 set aside, N hours.\nEvery card had its turn. When none is set aside any more, the last step of the pipeline is to test the whole program: see \"The last step\" in the README.\nlogic     3/3 done (matches the original), about 45 tokens of source\n",
+    ""
+  ],
+  "files cards (2)": {
+    ".rom2rust/cards.json": "e06986fe0009",
+    ".rom2rust/prepared.json": "4699056897a0",
+    ".rom2rust/progress.js": "37d549639b73",
+    ".rom2rust/run.lock": "e3b0c44298fc",
+    ".rom2rust/run.log": "46c5999c13fa",
+    ".rom2rust/status.json": "ff5b417eaa40",
+    "PROGRESS.html": "06f497a77d9e",
+    "START-HERE.md": "905459611aa8"
+  },
+  "run @cards @toy --models none --cards 0 (2)": [
+    0,
+    "TIME  Run: without a model\nTIME  No cards are left. This run: 0 done, 0 set aside, N hours.\nEvery card had its turn. When none is set aside any more, the last step of the pipeline is to test the whole program: see \"The last step\" in the README.\nlogic     3/3 done (matches the original), about 45 tokens of source\n",
+    ""
+  ],
+  "files cards (3)": {
+    ".rom2rust/cards.json": "e06986fe0009",
+    ".rom2rust/prepared.json": "d5ced0d12fdb",
+    ".rom2rust/progress.js": "37d549639b73",
+    ".rom2rust/run.lock": "e3b0c44298fc",
+    ".rom2rust/run.log": "767a79fa3620",
+    ".rom2rust/status.json": "ff5b417eaa40",
+    "PROGRESS.html": "06f497a77d9e",
+    "START-HERE.md": "905459611aa8"
+  },
+  "run @cards @toy --models none --cards 0 (3)": [
+    0,
+    "TIME  The prepare script reads 2 finished cards differently now. They are open again: a-c-001, b-c-001\nTIME  Run: without a model\nTIME  2 cards at once: a-c-001, b-c-001\nTIME    Done: a-c-001, all 1 functions match the original.\nTIME    Done: b-c-001, all 1 functions match the original.\nTIME    2 cards in N min. comparisons N s, build N s, compare N s, Android N s\nTIME  No cards are left. This run: 2 done, 0 set aside, N hours.\nEvery card had its turn. When none is set aside any more, the last step of the pipeline is to test the whole program: see \"The last step\" in the README.\nlogic     3/3 done (matches the original), about 45 tokens of source\n",
+    ""
+  ],
+  "files cards (4)": {
+    ".rom2rust/cards.json": "9a516dac6390",
+    ".rom2rust/compare/a-c-001/code.json": "e3f45aeeaa4e",
+    ".rom2rust/compare/a-c-001/drafts.json": "ad4a50f92b46",
+    ".rom2rust/compare/a-c-001/original_a_c_001.rs": "db7ef9474642",
+    ".rom2rust/compare/a-c-001/stub.rs": "80b5b4adad79",
+    ".rom2rust/compare/b-c-001/code.json": "db7e4e0a673e",
+    ".rom2rust/compare/b-c-001/drafts.json": "64ceaee92b8f",
+    ".rom2rust/compare/b-c-001/original_b_c_001.rs": "5eef4c827cc2",
+    ".rom2rust/compare/b-c-001/stub.rs": "27767005c7ef",
+    ".rom2rust/lock": "e3b0c44298fc",
+    ".rom2rust/log.jsonl": "1ee0bccf548d",
+    ".rom2rust/now.js": "4ae13210814f",
+    ".rom2rust/prepared.json": "d8fa3d76ff40",
+    ".rom2rust/progress.js": "796e7a87a0b1",
+    ".rom2rust/run.lock": "e3b0c44298fc",
+    ".rom2rust/run.log": "243996f30b1d",
+    ".rom2rust/status.json": "873542329b4a",
+    "PROGRESS.html": "06f497a77d9e",
+    "START-HERE.md": "905459611aa8"
+  },
+  "run @cards @toy --models none --cards 0 (4)": [
+    0,
+    "TIME  The prepare script no longer works for a.c, b.c, c.c. Their cards stay as they are.\nTIME  Run: without a model\nTIME  No cards are left. This run: 0 done, 0 set aside, N hours.\nEvery card had its turn. When none is set aside any more, the last step of the pipeline is to test the whole program: see \"The last step\" in the README.\nlogic     3/3 done (matches the original), about 45 tokens of source\n",
+    ""
+  ],
+  "files cards (5)": {
+    ".rom2rust/cards.json": "9a516dac6390",
+    ".rom2rust/compare/a-c-001/code.json": "e3f45aeeaa4e",
+    ".rom2rust/compare/a-c-001/drafts.json": "ad4a50f92b46",
+    ".rom2rust/compare/a-c-001/original_a_c_001.rs": "db7ef9474642",
+    ".rom2rust/compare/a-c-001/stub.rs": "80b5b4adad79",
+    ".rom2rust/compare/b-c-001/code.json": "db7e4e0a673e",
+    ".rom2rust/compare/b-c-001/drafts.json": "64ceaee92b8f",
+    ".rom2rust/compare/b-c-001/original_b_c_001.rs": "5eef4c827cc2",
+    ".rom2rust/compare/b-c-001/stub.rs": "27767005c7ef",
+    ".rom2rust/lock": "e3b0c44298fc",
+    ".rom2rust/log.jsonl": "1ee0bccf548d",
+    ".rom2rust/now.js": "4ae13210814f",
+    ".rom2rust/prepared.json": "af43c7ed482d",
+    ".rom2rust/progress.js": "796e7a87a0b1",
+    ".rom2rust/run.lock": "e3b0c44298fc",
+    ".rom2rust/run.log": "f6abf7dbb29c",
+    ".rom2rust/status.json": "873542329b4a",
+    "PROGRESS.html": "06f497a77d9e",
+    "START-HERE.md": "905459611aa8"
+  }
+}

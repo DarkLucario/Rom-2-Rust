@@ -74,16 +74,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_same_as_in_python() {
-        let code = "import datetime,time; print(datetime.datetime.now().astimezone().isoformat(timespec='seconds'), time.monotonic())";
+    fn times() {
         let (before, tick) = (now().iso(), monotonic());
-        let done = crate::leash::Program::new("python").args(["-I", "-c", code]).out(crate::leash::Out::Kept).run().unwrap();
-        let said = String::from_utf8(done.out).unwrap();
-        let (iso, seconds) = said.trim().split_once(' ').unwrap();
-        assert!(before.as_str() <= iso && iso <= now().iso().as_str(), "{before} {iso}");
-        assert_eq!(before.len(), iso.len());
-        let seconds: f64 = seconds.parse().unwrap();
-        assert!(tick <= seconds && seconds <= monotonic(), "{tick} {seconds}");
+        assert!(before.len() == 25 && before <= now().iso() && tick <= monotonic(), "{before}");
         assert_eq!(now().iso_micros().len(), before.len() + 7);
         assert_eq!(super::seconds("2026-03-01T00:00:01+01:00").unwrap() - super::seconds("2026-02-28T22:59:59.500000-00:30").unwrap(), -1798.5);
         assert_eq!(super::seconds("soon"), None);

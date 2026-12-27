@@ -22,7 +22,7 @@ pub fn checks(root: &Path) -> Res<Vec<(String, String, String)>> {
     let (sdk, tools) = (android_sdk()?, tools(root));
     let console = |ending| emulator(root, ending).unwrap_or_default();
     let mut rows = vec![];
-    for name in ["cargo", "rustup", "python"] {
+    for name in ["cargo", "rustup"] {
         rows.push(program(name, "CHECK", "Missing from PATH"));
     }
     for (state, name, path) in [
@@ -46,6 +46,7 @@ pub fn checks(root: &Path) -> Res<Vec<(String, String, String)>> {
             false => (state.into(), name.into(), format!("Missing: {}", path.display())),
         });
     }
+    rows.push(program("python", "INFO", "Missing from PATH. Only a project's own prepare script (.py) needs it, and building an emulator yourself"));
     rows.push(program("java", "INFO", "Missing from PATH. Ghidra and the Android app need it"));
     Ok(rows)
 }

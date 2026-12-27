@@ -467,7 +467,7 @@ pub fn show(store: &Path) -> String {
 /// The drawing part, for a page that has <!--FLAME-->. `numbers` is for a page that does not read them again and again.
 pub fn page(numbers: &str) -> String {
     let from = if numbers.is_empty() { "" } else { " data-from=\"page\"" };
-    format!("<section id=\"flame\"{from}></section>\n<script>\n{}{numbers}</script>", include_str!("../../pipeline/flame_draw.js"))
+    format!("<section id=\"flame\"{from}></section>\n<script>\n{}{numbers}</script>", include_str!("../texts/flame_draw.js"))
 }
 
 // ---- A command ----
@@ -698,16 +698,35 @@ mod tests {
         assert_eq!(project(&["5".into()], &top.join("output")).0, top.join("output").join("flame"));
     }
 
-    /// Programs, helpers and another process of the pipeline (in Python) at the same time.
+    /// This test program once more, for the test below only.
+    fn another(what: &str, file: &Path) {
+        let done = crate::leash::Program::new(std::env::current_exe().unwrap()).args(["--exact", "flame::tests::another_process", "--ignored"]).env("ROM2RUST_TEST_PART", what).env("ROM2RUST_TEST_FILE", file).out(crate::leash::Out::Kept).run().unwrap();
+        assert_eq!(done.code, 0);
+    }
+
+    #[test]
+    #[ignore = "only as a process of the next test"]
+    fn another_process() {
+        let (Ok(what), Some(file)) = (std::env::var("ROM2RUST_TEST_PART"), std::env::var_os("ROM2RUST_TEST_FILE")) else { return };
+        if what == "writes" {
+            fs::write(file, vec![0; 30 << 20]).unwrap();
+            return std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        let part = record::nested().unwrap();
+        let end = clock::monotonic() + 1.5;
+        while clock::monotonic() < end {
+            let _s = record::step("common: digest");
+            assert_eq!(fs::read(&file).unwrap().len(), 30 << 20);
+        }
+        part.close();
+    }
+
+    /// Programs, helpers and another process of the pipeline at the same time.
     #[test]
     fn a_command_with_helpers_and_programs() {
-        use crate::leash::Program;
         let t = tempfile::tempdir().unwrap();
         let top = resolve(t.path()).unwrap();
         fs::create_dir_all(top.join("cards/.rom2rust")).unwrap();
-        let writer = "import sys,time\nopen(sys.argv[1],'wb').write(bytes(30<<20))\ntime.sleep(1)";
-        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_string_lossy();
-        let part = format!("import sys,time; sys.path.insert(0,{repo:?})\nfrom pathlib import Path\nfrom pipeline import common\nend=time.time()+1.5\nwhile time.time()<end: common.digest(Path(sys.argv[1]))");
         let began = clock::monotonic();
         let code = command("work", &[top.join("cards")], &top.join("output"), || {
             let _s = record::step("batch: kits");
@@ -717,12 +736,12 @@ mod tests {
                     let (steps, file) = (steps.clone(), top.join(i.to_string()));
                     scope.spawn(move || {
                         let _s = record::within(&steps);
-                        Program::new("python").args(["-I", "-c", writer]).args([file]).run().unwrap();
+                        another("writes", &file);
                     });
                 }
                 let _w = record::waiting();
             });
-            Program::new("python").args(["-I", "-c", &part]).args([top.join("0")]).run().unwrap();
+            another("reads", &top.join("0"));
             7
         });
         let took = clock::monotonic() - began;

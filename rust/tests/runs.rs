@@ -25,8 +25,8 @@ fn answer(q: &Value, other: &[(&str, &str)]) -> String {
     format!("Here it is:\n```rust\n{}\n```", all.join("\n"))
 }
 
-fn project(files: &[(&str, &str)]) -> Pair {
-    let p = Pair::new();
+fn project(files: &[(&str, &str)]) -> Project {
+    let p = Project::new();
     files.iter().for_each(|(name, text)| p.write(&format!("orig/{name}"), text));
     p.crate_at("toy");
     assert_eq!(p.go(&["split", "@orig", "@cards"]).code, 0);
@@ -37,7 +37,7 @@ fn project(files: &[(&str, &str)]) -> Pair {
 const RUN: [&str; 5] = ["run", "@cards", "@toy", "--models", "Quick,Slow"];
 const ID: &str = "src-rom-c-001";
 
-fn state(p: &Pair, id: &str) -> Value {
+fn state(p: &Project, id: &str) -> Value {
     p.json("cards/.rom2rust/status.json")[id].clone()
 }
 
@@ -147,14 +147,14 @@ const HEAD: &str = "typedef unsigned char u8; typedef unsigned short u16; void P
 const ONE: &str = "#include \"all.h\"\nint gOn; u8 gList[8];\nint Plus(int a) { return a + gOn; }\nvoid Say(u8 *p) { Print(\"%s\", p); }\n";
 const TWO: &str = "#include \"all.h\"\nint Twice(int a) { return Plus(a) * 2; }\nvoid Tell(const u16 *p) { if (p != 0) Print(\"%s\", p); }\n"; // the same kind of call with another type, made at the same moment
 
-fn several(p: &Pair, more: &[&str]) -> Said {
+fn several(p: &Project, more: &[&str]) -> Said {
     let args: Vec<&str> = ["run", "@cards", "@toy", "--models", "none"].into_iter().chain(more.iter().copied()).collect();
     let said = p.ask(&args, |_, _| panic!("no model is needed")).0;
     p.same_files("");
     said
 }
 
-fn states(p: &Pair) -> Vec<String> {
+fn states(p: &Project) -> Vec<String> {
     let all = p.json("cards/.rom2rust/status.json");
     let mut all: Vec<String> = all.as_object().unwrap().iter().map(|(k, v)| format!("{k} {}", v["state"].as_str().unwrap())).collect();
     all.sort();

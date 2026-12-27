@@ -1,0 +1,38 @@
+{
+  "controller TEMP\\new\\app": [
+    0,
+    "Added: src/gamepad.rs\nAdded: src/gamepad_android.rs\nAdded: android/java/rom2rust/input/GamepadBridge.java\n\n1. In src/lib.rs add:  pub mod gamepad;\n2. Choose ONE way in:\n   Rust-only app: add  #[cfg(target_os = \"android\")] mod gamepad_android;  and call gamepad_android::feed for each event.\n   Java or Kotlin app: use GamepadBridge.java and pass its four Sink calls to Rust.\n3. Call Gamepads::poll once per frame. Use Profile::psp, Profile::gba, or Profile::empty with bind.\n4. Run: cargo test gamepad\n",
+    ""
+  ],
+  "files of controller app": {
+    "app/Cargo.toml": "e3b0c44298fc",
+    "app/android/java/rom2rust/input/GamepadBridge.java": "3d8fe62159ac",
+    "app/src/gamepad.rs": "951cbbb9da44",
+    "app/src/gamepad_android.rs": "c6b49cda0375",
+    "app/src/lib.rs": "e3b0c44298fc"
+  },
+  "controller TEMP\\new\\app (2)": [
+    0,
+    "Already there: src/gamepad.rs\nAlready there: src/gamepad_android.rs\nAlready there: android/java/rom2rust/input/GamepadBridge.java\n\n1. In src/lib.rs add:  pub mod gamepad;\n2. Choose ONE way in:\n   Rust-only app: add  #[cfg(target_os = \"android\")] mod gamepad_android;  and call gamepad_android::feed for each event.\n   Java or Kotlin app: use GamepadBridge.java and pass its four Sink calls to Rust.\n3. Call Gamepads::poll once per frame. Use Profile::psp, Profile::gba, or Profile::empty with bind.\n4. Run: cargo test gamepad\n",
+    ""
+  ],
+  "files of controller app (2)": {
+    "app/Cargo.toml": "e3b0c44298fc",
+    "app/android/java/rom2rust/input/GamepadBridge.java": "3d8fe62159ac",
+    "app/src/gamepad.rs": "951cbbb9da44",
+    "app/src/gamepad_android.rs": "c6b49cda0375",
+    "app/src/lib.rs": "e3b0c44298fc"
+  },
+  "controller TEMP\\new\\app (3)": [
+    0,
+    "Kept your own version: src/gamepad.rs\nAlready there: src/gamepad_android.rs\nAlready there: android/java/rom2rust/input/GamepadBridge.java\n\n1. In src/lib.rs add:  pub mod gamepad;\n2. Choose ONE way in:\n   Rust-only app: add  #[cfg(target_os = \"android\")] mod gamepad_android;  and call gamepad_android::feed for each event.\n   Java or Kotlin app: use GamepadBridge.java and pass its four Sink calls to Rust.\n3. Call Gamepads::poll once per frame. Use Profile::psp, Profile::gba, or Profile::empty with bind.\n4. Run: cargo test gamepad\n",
+    ""
+  ],
+  "files of controller app (3)": {
+    "app/Cargo.toml": "e3b0c44298fc",
+    "app/android/java/rom2rust/input/GamepadBridge.java": "3d8fe62159ac",
+    "app/src/gamepad.rs": "3fd30542fe3f",
+    "app/src/gamepad_android.rs": "c6b49cda0375",
+    "app/src/lib.rs": "e3b0c44298fc"
+  }
+}

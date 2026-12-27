@@ -1,0 +1,7 @@
+{
+  "bench TEMP\\a.json TEMP\\b.json": [
+    1,
+    "No overlapping benchmark metrics found.\n",
+    ""
+  ]
+}
