@@ -50,6 +50,25 @@ impl Now {
     }
 }
 
+/// The seconds of a time as `iso` writes it, from the start of 1601, to compare two of them.
+pub fn seconds(iso: &str) -> Option<f64> {
+    let (date, time) = iso.split_once('T')?;
+    let (time, offset) = match time.rfind(['+', '-']) {
+        Some(at) => {
+            let (h, m) = time[at + 1..].split_once(':')?;
+            (&time[..at], (h.parse::<f64>().ok()? * 3600.0 + m.parse::<f64>().ok()? * 60.0) * if time[at..].starts_with('-') { -1.0 } else { 1.0 })
+        }
+        None => (time, 0.0),
+    };
+    let numbers = |x: &str, by: char| x.split(by).map(|n| n.parse::<f64>().ok()).collect::<Option<Vec<_>>>().filter(|n| n.len() == 3);
+    let (d, t) = (numbers(date, '-')?, numbers(time, ':')?);
+    let (at, mut file) = (SYSTEMTIME { wYear: d[0] as u16, wMonth: d[1] as u16, wDay: d[2] as u16, ..Default::default() }, FILETIME::default());
+    if unsafe { SystemTimeToFileTime(&at, &mut file) } == 0 {
+        return None;
+    }
+    Some((((file.dwHighDateTime as i64) << 32 | file.dwLowDateTime as i64) / 10_000_000) as f64 + t[0] * 3600.0 + t[1] * 60.0 + t[2] - offset)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -66,5 +85,7 @@ mod tests {
         let seconds: f64 = seconds.parse().unwrap();
         assert!(tick <= seconds && seconds <= monotonic(), "{tick} {seconds}");
         assert_eq!(now().iso_micros().len(), before.len() + 7);
+        assert_eq!(super::seconds("2026-03-01T00:00:01+01:00").unwrap() - super::seconds("2026-02-28T22:59:59.500000-00:30").unwrap(), -1798.5);
+        assert_eq!(super::seconds("soon"), None);
     }
 }

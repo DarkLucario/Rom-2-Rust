@@ -231,7 +231,7 @@ pub fn clang() -> Res<PathBuf> {
 }
 
 /// The folders with the headers of C on Windows.
-fn c_headers() -> Vec<PathBuf> {
+pub fn c_headers() -> Vec<PathBuf> {
     let deeper = |all: Vec<PathBuf>, more: &str| -> Vec<PathBuf> { all.into_iter().map(|p| p.join(more)).filter(|p| p.is_dir()).collect() };
     let all = |folders: Vec<PathBuf>| -> Vec<PathBuf> { folders.into_iter().flat_map(below_all).collect() };
     let msvc = deeper(all(deeper(all(all(vec!["C:/Program Files/Microsoft Visual Studio".into()])), "VC/Tools/MSVC")), "include");

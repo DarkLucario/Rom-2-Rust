@@ -91,7 +91,7 @@ fn function(data: &[u8], thumb: bool) -> Option<(String, usize)> {
         }
         return None;
     }
-    let (code, mut i) = (crate::bytes::halves(data), 0);
+    let (code, mut i) = (crate::bytes::code(data), 0);
     while i < code.len() {
         let h = code[i];
         i += 1;

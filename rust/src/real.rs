@@ -6,12 +6,10 @@
 //! the C compiler for this PC then puts everything in its place, also where addresses have 8 bytes instead of 4.
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::time::Duration;
 
 use indexmap::IndexMap;
-use regex::Regex;
 
 use crate::common::{Res, all_below, file_name, read_text};
 use crate::leash::{Out, Program};

@@ -3,11 +3,9 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use indexmap::IndexMap;
-use regex::Regex;
 
 use crate::ast::{N, walk_all};
 use crate::source::{Fit, Source, re};
-use std::sync::LazyLock;
 
 const RUST_WORDS: &str = " as async await box break const continue crate dyn else enum extern false final fn for if impl in let loop match mod move mut priv pub ref return static struct trait true type unsafe use virtual where while yield try macro abstract become do override typeof unsized union gen ";
 
