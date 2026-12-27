@@ -1,0 +1,2 @@
+/// The function `name`, which is at `own` here, for a function that a test runs in the original. In the real program there is only this one.
+pub fn theirs(name: &str, own: usize) -> usize { stand_in(name).or_else(|| stand_in(&format!("={name}"))).unwrap_or(own) }

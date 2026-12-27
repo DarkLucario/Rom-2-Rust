@@ -486,7 +486,7 @@ class Draft:
         kind, y, t = x["castKind"], _kids(x)[0], self.type(x)
         if kind == "LValueToRValue":
             e = self.to(self.read(self.place(y)), t)
-            return E(f"low_half({e.text})", INT) if x["id"] in self.lower and self.under(t) == ("int", 2, 1) else e
+            return E(f"low_half({e.text})", INT) if x.get("id") in self.lower and self.under(t) == ("int", 2, 1) else e
         if kind == "ArrayToPointerDecay":
             z = y
             while z["kind"] in ("ParenExpr", "PredefinedExpr") or z["kind"] == "UnaryOperator" and z["opcode"] == "__extension__":

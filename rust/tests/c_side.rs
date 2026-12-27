@@ -5,6 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use both::{copy, differs};
 use bumpalo::Bump;
 use rom2rust::source::Source;
 use rom2rust::types::{Layout, Shape, Types, flat};
@@ -156,21 +157,6 @@ fn look(job: &Job) -> Value {
     out
 }
 
-/// Says where two answers differ.
-fn differs(at: &str, new: &Value, old: &Value) -> Option<String> {
-    match (new, old) {
-        (Value::Object(a), Value::Object(b)) => {
-            if !a.keys().eq(b.keys()) {
-                return Some(format!("{at}: names\n new {:?}\n old {:?}", a.keys().filter(|k| !b.contains_key(*k)).take(9).collect::<Vec<_>>(), b.keys().filter(|k| !a.contains_key(*k)).take(9).collect::<Vec<_>>()));
-            }
-            a.iter().find_map(|(k, v)| differs(&format!("{at}/{k}"), v, &b[k]))
-        }
-        (Value::Array(a), Value::Array(b)) if a.len() == b.len() => a.iter().zip(b).enumerate().find_map(|(i, (a, b))| differs(&format!("{at}/{i}"), a, b)),
-        (Value::String(a), Value::String(b)) if a != b && a.contains('\n') => a.lines().zip(b.lines()).find(|(a, b)| a != b).map(|(a, b)| format!("{at}\n new {a}\n old {b}")).or(Some(format!("{at}: length"))),
-        _ => (new != old).then(|| format!("{at}\n new {}\n old {}", new.to_string().chars().take(1500).collect::<String>(), old.to_string().chars().take(1500).collect::<String>())),
-    }
-}
-
 fn compare(jobs: &[Job], workers: usize) {
     let given: Vec<Value> = jobs.iter().map(|j| json!({"root": j.root, "file": j.file, "flags": j.flags, "prepare": j.prepare})).collect();
     let folder = tempfile::tempdir().unwrap();
@@ -208,13 +194,6 @@ fn the_sample() {
     let files = rom2rust::sources::files(&root, &[".c"]);
     assert!(!files.is_empty());
     compare(&files.iter().map(|f| Job { root: root.clone(), file: rom2rust::sources::below(f, &root), flags: vec![], prepare: String::new() }).collect::<Vec<_>>(), 2);
-}
-
-fn copy(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for e in std::fs::read_dir(from).unwrap().flatten() {
-        if e.path().is_dir() { copy(&e.path(), &to.join(e.file_name())) } else { std::fs::copy(e.path(), to.join(e.file_name())).map(|_| ()).unwrap() }
-    }
 }
 
 const HEAD: &str = "#define WIDE(n) ((n) > 7 ? 4 : (n) > 3 ? 3 : 2)\nstruct Pack { unsigned a:WIDE(9); unsigned b:WIDE(5); unsigned c:WIDE(1); int plain[WIDE(9)]; };\n";

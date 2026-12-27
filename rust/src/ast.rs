@@ -34,6 +34,7 @@ pub struct Node<'a> {
     pub decl_id: &'a str,
     pub init: bool,
     pub variadic: bool,
+    pub inline: bool,
     pub bit_field: bool,
     pub complete: bool,
     pub arrow: bool,
@@ -240,10 +241,13 @@ impl<'a> Reader<'a> {
                     "targetLabelDeclId" => n.label = x,
                     "declId" => n.decl_id = x,
                     "init" => n.init = true,
+                    "qualType" => n.qual = x, // `argType` and the like: a part that is only a type
+                    "desugaredQualType" => n.desugared = Some(x),
                     _ => {}
                 },
                 Value::Yes(x) => match key {
                     "variadic" => n.variadic = x,
+                    "inline" => n.inline = x,
                     "isBitfield" => n.bit_field = x,
                     "completeDefinition" => n.complete = x,
                     "isArrow" => n.arrow = x,

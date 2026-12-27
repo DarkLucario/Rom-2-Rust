@@ -66,7 +66,7 @@ pub struct Source<'a> {
     pub bodies: IndexMap<&'a str, N<'a>>,
     pub globals: IndexMap<&'a str, N<'a>>,
     pub protos: IndexMap<&'a str, N<'a>>,
-    pub tags: HashMap<&'a str, N<'a>>,
+    pub tags: IndexMap<&'a str, N<'a>>,
     /// All declarations of a global, by name.
     pub named: IndexMap<&'a str, Vec<N<'a>>>,
     /// Structs and enums without a name, by where they are written.

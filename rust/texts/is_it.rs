@@ -1,0 +1,2 @@
+/// Is this place the function `name`, which is at `own` here? In a test, a table of the original holds the place of the original function.
+pub fn is_it(place: usize, name: &str, own: usize) -> bool { place == own || stand_in(name) == Some(place) || stand_in(&format!("={name}")) == Some(place) }

@@ -40,6 +40,7 @@ pub enum T<'a> {
 }
 
 /// How a type is made up.
+#[derive(Clone)]
 pub enum Shape<'a> {
     Enum,
     /// Name, type, and the width of a bit field.
@@ -255,7 +256,7 @@ impl<'a> Types<'a> {
     }
 
     /// Without the types that were made after this moment.
-    fn forget(&mut self, mark: usize) {
+    pub fn forget(&mut self, mark: usize) {
         for k in self.order.drain(mark..) {
             self.c.remove(k);
         }
@@ -300,7 +301,7 @@ impl<'a> Types<'a> {
         out
     }
 
-    fn fields_of(&mut self, src: &mut Source<'a>, key: &'a str, node: N<'a>) -> Fit<Vec<(&'a str, T<'a>, Option<i64>)>> {
+    pub fn fields_of(&mut self, src: &mut Source<'a>, key: &'a str, node: N<'a>) -> Fit<Vec<(&'a str, T<'a>, Option<i64>)>> {
         let mut fields = vec![];
         for f in node.inner() {
             match f.kind {
@@ -466,7 +467,7 @@ impl<'a> Types<'a> {
         }
     }
 
-    fn size(t: &T<'a>, sizes: &HashMap<&'a str, i64>) -> i64 {
+    pub fn size(t: &T<'a>, sizes: &HashMap<&'a str, i64>) -> i64 {
         match t {
             T::Int(size, _) | T::Float(size) => *size,
             T::Bool => 1,
