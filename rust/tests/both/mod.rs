@@ -177,13 +177,19 @@ pub fn copy(from: &Path, to: &Path) {
 /// A project in a folder of its own. In a command, a word that starts with @ is a place in it.
 pub struct Project {
     pub t: tempfile::TempDir,
+    /// Whether everything that is said must be the known answer. Otherwise the test itself says what must be true.
+    pub all_known: bool,
 }
 
 impl Project {
     pub fn new() -> Project {
-        let project = Project { t: tempfile::tempdir().unwrap() };
+        let project = Project { t: tempfile::tempdir().unwrap(), all_known: true };
         std::fs::create_dir_all(project.place()).unwrap();
         project
+    }
+
+    pub fn free() -> Project {
+        Project { all_known: false, ..Project::new() }
     }
 
     pub fn place(&self) -> PathBuf {
@@ -231,7 +237,9 @@ impl Project {
         }
         let mut done = said(c, &args, env);
         (done.out, done.err) = (self.plain(&done.out), self.plain(&done.err));
-        known(&words.join(" "), &json!([done.code, done.out, done.err]));
+        if self.all_known {
+            known(&words.join(" "), &json!([done.code, done.out, done.err]));
+        }
         done
     }
 
@@ -250,7 +258,9 @@ impl Project {
         let server = Server::new(answer);
         let said = self.command(None, args, &[("ROM2RUST_MODELS", server.address.as_ref())]);
         let asked: Vec<String> = server.asked.lock().unwrap().iter().map(|x| self.plain(&x.to_string())).collect();
-        known("questions", &asked.iter().map(|x| digest(x)).collect());
+        if self.all_known {
+            known("questions", &asked.iter().map(|x| digest(x)).collect());
+        }
         (said, asked.iter().map(|x| serde_json::from_str(x).unwrap()).collect())
     }
 

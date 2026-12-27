@@ -325,3 +325,26 @@ fn every_event<'a>(text: &str, facts: &Value, why: &dyn Fn(&[&str]) -> Option<&'
     lines.push(format!("{} more never ended and have an explanation. {} pieces of scripts never ran. Both lists are in `target/events.json`.", never.len() - waits.len(), commas(facts["never ran"].as_array().map_or(0, Vec::len))));
     (Some(!bad && waits.is_empty()), lines.join("\n"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pictures_of_every_console_are_found() {
+        let t = tempfile::tempdir().unwrap();
+        let file = t.path().join("frames.tsv");
+        for columns in ["keys picture", "keys touch top bottom", "keys stick picture", "keys touch stick picture", "keys stick rstick picture"] {
+            let names: Vec<&str> = columns.split(' ').collect();
+            let play = |keys: &str, last: &str| {
+                let row = |n: usize, last: &str| format!("{n}\t{keys}{}\t{last}\n", "\t0".repeat(names.len() - 2));
+                std::fs::write(&file, format!("frame\t{}\n{}{}", names.join("\t"), row(1, "0"), row(2, last))).unwrap();
+                hashes(&file).unwrap()
+            };
+            let one = play("0", "0");
+            assert_eq!((one.len(), play("9", "0") == one), (2, true), "{columns}: buttons are no picture");
+            let other = play("0", "f");
+            assert!(other[0] == one[0] && other[1] != one[1], "{columns}");
+        }
+    }
+}

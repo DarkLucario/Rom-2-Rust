@@ -201,7 +201,7 @@ fn rom(folder: &std::path::Path) -> bool {
 #[test]
 fn the_last_report() {
     let play = PLAY.replacen("fn main() {", &(PORT.to_owned() + "fn main() {"), 1).replacen("Some(\"roam\")", "Some(\"memory\") => memory::sizes(),\n        Some(\"roam\")", 1).replacen("_ => {}\n    }\n    if", "_ => show(a[0].as_ref(), n(1), a.get(3)),\n    }\n    if", 1).replacen("LOST: bool = false", "LOST: bool = true", 1);
-    let p = game(&play);
+    let mut p = game(&play);
     p.change("Cargo.toml", |x| x.replace("[dependencies]", "[dependencies]\nport = { path = \"port\" }"));
     std::fs::create_dir_all(p.place().join("examples/parts")).unwrap();
     assert!(Command::new("cargo").args(["new", "--lib", "--vcs", "none", "port"]).current_dir(p.place()).output().unwrap().status.success());
@@ -211,11 +211,12 @@ fn the_last_report() {
     }
     p.write("port/src/lib.rs", GLOBALS);
     p.write("buttons.txt", "# frame buttons\n10 A\n20\n\n40 A\n");
-    let settings = |more: &str| p.write("qa.json", &("{\"rom\": \"rom/game.gba\", \"frames\": 120, \"buttons\": \"buttons.txt\", \"games\": 8, \"game_frames\": 100, \"rounds\": 2,
-        \"memory\": {\"party\": \"gParty\", \"count\": \"gPtr->count\", \"late\": \"gParty.late\", \"all\": \"*gPtr\", \"random\": \"gRandom\", \"made\": \"gMade\", \"long\": \"gLong\", \"no\": \"gNone\"}, \"chance\": [\"random\"], \"with_chance\": [\"made\"]".to_owned() + more + "}"));
+    p.write("qa.json", "{\"rom\": \"rom/game.gba\", \"frames\": 120, \"buttons\": \"buttons.txt\", \"games\": 8, \"game_frames\": 100, \"rounds\": 2,
+        \"memory\": {\"party\": \"gParty\", \"count\": \"gPtr->count\", \"late\": \"gParty.late\", \"all\": \"*gPtr\", \"random\": \"gRandom\", \"made\": \"gMade\", \"long\": \"gLong\", \"no\": \"gNone\"}, \"chance\": [\"random\"], \"with_chance\": [\"made\"]}");
     // A name that the port does not have: it does not even build.
-    settings("");
+    p.all_known = false; // the compiler works on several files at once: which error comes first is luck
     assert!(p.go(&["qa", "@"]).out.contains("The project does not build"));
+    p.all_known = true;
     p.change("qa.json", |x| x.replace(", \"no\": \"gNone\"", ""));
     let said = p.go(&["qa", "@"]);
     p.same_files("");

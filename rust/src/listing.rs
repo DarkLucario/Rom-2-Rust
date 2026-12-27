@@ -338,3 +338,22 @@ impl Drop for Busy {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn assembly_of_the_old_processor_is_taken_out() {
+        assert_eq!(super::no_machine_code("int a(void) { asm volatile(\"mov r0, #1 @ )\\n\" : : \"r\"(1)); return 1; }\nextern int b asm(\"other\");\nint asmus(void);"),
+            "int a(void) { __asm__(\"int3\"); return 1; }\nextern int b ;\nint asmus(void);");
+    }
+
+    #[test]
+    fn errors_are_shown() {
+        let t = tempfile::tempdir().unwrap();
+        let bad = t.path().join("bad.c");
+        std::fs::write(&bad, "int f(void) { return nothing; }\n").unwrap();
+        let clang = crate::common::clang().unwrap();
+        let said = super::listing(&crate::cmd![&clang, "-fsyntax-only", "-Xclang", "-ast-dump=json", &bad], t.path(), t.path()).unwrap_err();
+        assert!(said.contains("undeclared identifier 'nothing'"), "{said}");
+    }
+}

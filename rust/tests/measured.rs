@@ -133,3 +133,31 @@ fn the_disc_says_which_playstation() {
         assert!(new.ends_with(format!("{console}-headless.exe")), "{name}");
     }
 }
+
+/// Sums go on from command to command, an error stays an error, and what a closed command left still counts.
+#[test]
+fn sums_go_on() {
+    let p = Project::free();
+    p.write("game/a.c", "int One(void)\n{\n    return 1;\n}\n");
+    assert_eq!(p.go(&["split", "@game", "@cards"]).code, 0);
+    let page = || {
+        let text = p.read("cards/.rom2rust/flame/flame.js");
+        serde_json::from_str::<Value>(text.trim().strip_prefix("flame(").unwrap().trim_end_matches(';').strip_suffix(')').unwrap()).unwrap()
+    };
+    assert_eq!(p.go(&["work", "@cards", "map"]).code, 0);
+    let before = page()["commands"].as_u64().unwrap();
+    let said = p.go(&["work", "@cards", "show", "nothing"]);
+    assert!(said.code == 1 && said.out.contains("nothing"), "{said:?}");
+    assert_eq!(page()["commands"], before + 1);
+    p.write("cards/.rom2rust/flame/now-1-1/0.log", "");
+    p.write("cards/.rom2rust/flame/now-1-1/sums.json", r#"{"since": "2026-01-01", "commands": 1, "time": [[["rom2rust run"], 5]], "moved": []}"#);
+    assert_eq!(p.go(&["work", "@cards", "map"]).code, 0);
+    assert_eq!((&page()["commands"], &page()["since"]), (&(before + 3).into(), &"2026-01-01".into()));
+    let total = p.json("cards/.rom2rust/flame/total.json");
+    assert!(total["time"].as_array().unwrap().iter().any(|x| x[0] == serde_json::json!(["rom2rust run"]) && x[1].as_f64() >= Some(5.0)), "{total}");
+    assert!(!p.at("cards/.rom2rust/flame/now-1-1").exists());
+    // When measuring fails, the command still runs.
+    std::fs::remove_dir_all(p.at("cards/.rom2rust/flame")).unwrap();
+    p.write("cards/.rom2rust/flame", "a file in its place");
+    assert_eq!(p.go(&["work", "@cards", "map"]).code, 0);
+}

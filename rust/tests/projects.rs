@@ -103,3 +103,23 @@ fn written_with_slashes() {
     // a relative path: nothing is made because the folder is not empty
     assert_eq!(same(&["game".as_ref(), "src/".as_ref()], &[]).code, 1);
 }
+
+/// Nothing is installed on a device.
+#[test]
+fn a_new_game_passes_its_tests_and_builds() {
+    let new = New::at("My Test Game");
+    assert_eq!(rust(&["game".as_ref(), new.folder.as_os_str()], &[]).code, 0);
+    let run = |program: &str, args: &[&str]| {
+        let done = std::process::Command::new(program).args(args).current_dir(&new.folder).stdin(std::process::Stdio::null()).output().unwrap();
+        let said = format!("{}{}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr));
+        assert!(done.status.success(), "{said}");
+        assert!(!said.lines().any(|x| x.starts_with("warning: ") && !x.contains("generated")), "{said}");
+    };
+    std::thread::scope(|s| {
+        s.spawn(|| run("cargo", &["test", "--locked"]));
+        s.spawn(|| run("powershell", &["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "build.ps1"]));
+    });
+    let mut apk = zip::ZipArchive::new(fs::File::open(new.folder.join("out/my_test_game.apk")).unwrap()).unwrap();
+    assert_eq!(apk.by_name("lib/arm64-v8a/libmy_test_game.so").unwrap().compression(), zip::CompressionMethod::Stored, "Android refuses a compressed library");
+    assert!(apk.by_name("classes.dex").is_ok());
+}

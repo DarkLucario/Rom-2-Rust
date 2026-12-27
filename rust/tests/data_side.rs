@@ -109,6 +109,14 @@ fn tables_are_the_same_and_a_wrong_one_is_caught() {
         both::known(&format!("installed, ports {ports}"), &json!([units, lost]));
         both::known_files(&format!("the project, ports {ports}"), &new, |_| true, both::steady);
     }
+    // a program that uses them
+    let toy = top.join("use/toy");
+    new_crate(&toy);
+    tables::install(&toy, &keep, &mut vec![]).unwrap();
+    put(toy.join("tests/use.rs"), include_str!("data_side/use.rs"));
+    let ran = std::process::Command::new("cargo").args(["test", "--offline", "--test", "use"]).current_dir(&toy).output().unwrap();
+    assert!(ran.status.success(), "{}{}", String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr));
+    assert!(rom2rust::sources::private_names(&root).unwrap().iter().eq(["sRates"]), "names that two files share stay apart");
     // the proof
     let toy = top.join("proof");
     new_crate(&toy);
@@ -124,6 +132,21 @@ fn tables_are_the_same_and_a_wrong_one_is_caught() {
         let said = tables::prove(&toy).unwrap();
         assert!(!said["src_items_c"].is_empty() && said["src_heal_c"].is_empty(), "{what}: {said:?}");
     }
+}
+
+/// Item 255 ("none") of a list with 65: harmless in C on the console, so it must not reach another variable or crash here. A restart clears it too.
+#[test]
+fn variables_have_room_behind_them() {
+    let t = tempfile::tempdir().unwrap();
+    let globals = t.path().join("c_globals.rs");
+    let items = [("LIST", "pub static LIST: Global<[[u64; 12]; 65]> = Global::new();"), ("ONE", "pub static ONE: Global<u8> = Global::new();")];
+    rom2rust::stubs::add_items(&globals, &items.map(|(a, b)| (a.to_owned(), b.to_owned())).into_iter().collect()).unwrap();
+    put(t.path().join("c_types.rs"), "pub type B = u8;\n");
+    put(t.path().join("main.rs"), include_str!("data_side/room.rs"));
+    let ran = std::process::Command::new("rustc").args(["--edition", "2024", "-Awarnings", "main.rs"]).current_dir(t.path()).output().unwrap();
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    let ran = std::process::Command::new(t.path().join("main.exe")).output().unwrap();
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
 }
 
 #[test]

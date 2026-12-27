@@ -1082,3 +1082,19 @@ fn variants<'a>(types: &mut Types<'a>, src: &mut Source<'a>, fakes: &IndexMap<&'
 pub fn stuck(manual: &IndexMap<&str, String>) -> HashSet<String> {
     manual.iter().filter(|x| x.1.starts_with("random inputs")).map(|x| x.0.to_string()).collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inputs_for_a_function_of_another_card() {
+        let t = tempfile::tempdir().unwrap();
+        let file = t.path().join("inputs").join("game.c");
+        std::fs::create_dir(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "INPUT(Other) { a->x = 1; }\nINPUT(Mine) { a->x = 2; }\nINPUT(Third) {\n    a->x = 3;\n}\n").unwrap();
+        let (text, found) = shapes(&file.to_string_lossy(), &[("Mine".to_owned(), HashSet::new())].into_iter().collect(), Default::default()).unwrap();
+        assert_eq!(found, HashSet::from(["Mine".to_owned()]));
+        assert!(text.contains("a->x = 2;") && !text.contains("a->x = 1;") && !text.contains("a->x = 3;"), "{text}");
+    }
+}

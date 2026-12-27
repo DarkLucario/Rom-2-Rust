@@ -1076,3 +1076,33 @@ pub fn work(args: &[String]) -> Res<String> {
         _ => Err(USAGE.into()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn constants_follow_the_original_but_keep_the_type_of_the_port() {
+        let t = tempfile::tempdir().unwrap();
+        let (port, stub) = (t.path().join("port.rs"), t.path().join("stub.rs"));
+        let head = "// Constants of the original, worked out by the compiler. Do not change them.\n";
+        std::fs::write(&port, format!("{head}const SIZE: u8 = 16;\nfn f() {{ SIZE + NEW }}\n")).unwrap();
+        std::fs::write(&stub, format!("{head}const SIZE: i32 = 32;\nconst NEW: i32 = 4;\nconst UNUSED: i32 = 5;\n")).unwrap();
+        assert_eq!(fresh_constants(&port, &stub).unwrap(), format!("{head}const NEW: i32 = 4;\nconst SIZE: u8 = 32;\nfn f() {{ SIZE + NEW }}\n"));
+    }
+
+    /// A test program that Windows cannot start is an error, never "nothing is wrong".
+    #[test]
+    fn a_program_that_does_not_start() {
+        let t = tempfile::tempdir().unwrap();
+        let made = |name: &str, first: &str| {
+            let (source, program) = (t.path().join(format!("{name}.rs")), t.path().join(format!("{name}.exe")));
+            std::fs::write(&source, format!("fn main() {{ if {first} {{ std::process::exit(0xC0000142u32 as i32); }} println!(\"Low: test\\nHigh: test\\n\\n2 tests, 0 benchmarks\"); }}")).unwrap();
+            assert_eq!(run("rustc", &cmd![&source, "-o", &program], t.path(), 60).unwrap().code, 0);
+            program.to_string_lossy().into_owned()
+        };
+        assert_eq!(names_in(&made("busy", "std::fs::create_dir(\"was here\").is_ok()"), t.path()).unwrap(), ["Low", "High"]);
+        let never = [("t".to_owned(), made("never", "true"))].into_iter().collect();
+        assert!(compare_all(&never, t.path(), false).err().unwrap().contains("does not start"));
+    }
+}

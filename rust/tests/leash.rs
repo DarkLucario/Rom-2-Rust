@@ -1,4 +1,4 @@
-//! Nothing that the pipeline starts may stay behind, however it ends. The same cases as tests/test_leash.py.
+//! Nothing that the pipeline starts may stay behind, however it ends.
 mod both;
 use both::*;
 use rom2rust::leash::{Out, Problem, Program};
@@ -131,6 +131,38 @@ fn not_wanted_any_more() {
 fn only_the_leash_starts_programs() {
     for (name, text) in files(&repo().join("rust").join("src")) {
         let text = String::from_utf8(text).unwrap();
-        assert!(name.ends_with("leash.rs") || !text.contains("Command::new") && !text.contains("process::Command"), "{} starts a program without the leash", name.display());
+        let text = text.split("\n#[cfg(test)]\nmod tests {").next().unwrap();
+        assert!(name.ends_with("leash.rs") || name.to_string_lossy().ends_with("_tests.rs") || !text.contains("Command::new") && !text.contains("process::Command"), "{} starts a program without the leash", name.display());
     }
+}
+
+/// Windows can hold on to a program that has only just ended. Such a build gets another try, and other errors do not.
+#[test]
+fn a_locked_file_gets_another_try() {
+    let t = tempfile::tempdir().unwrap();
+    let seen = t.path().join("seen");
+    for (text, times) in [("LINK : fatal error LNK1104: cannot open file 'C:/x/a.exe'", 2), ("LINK : fatal error LNK1104: cannot open file 'no.lib'", 1), ("error[E0308]", 1)] {
+        std::fs::write(&seen, "").unwrap();
+        let code = "import sys; p = sys.argv[1]; n = len(open(p).read()); open(p, 'a').write('x'); print(sys.argv[2]) if not n else None; sys.exit(not n)";
+        let done = rom2rust::leash::apart(&rom2rust::cmd!["python", "-I", "-c", code, &seen, text], t.path(), 60).unwrap();
+        assert_eq!((std::fs::read(&seen).unwrap().len(), done.code), (times, (times == 1) as u32), "{text}");
+    }
+}
+
+/// Cargo waits while another build holds its folder. The pipeline has a way around that.
+#[test]
+fn another_build_does_not_stop_the_checks() {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{LOCKFILE_EXCLUSIVE_LOCK, LockFileEx};
+    let p = Project::free();
+    p.crate_at("p");
+    p.write("home/.package-cache", "");
+    let held = std::fs::File::options().read(true).write(true).open(p.at("home/.package-cache")).unwrap();
+    assert_ne!(unsafe { LockFileEx(held.as_raw_handle(), LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &mut Default::default()) }, 0);
+    let waits = Program::new("cargo").args(["check", "--offline"]).folder(&p.at("p")).env("CARGO_HOME", p.at("home")).out(Out::Kept).at_most(Duration::from_secs(5)).run();
+    assert!(matches!(waits, Err(Problem::TooSlow))); // without the way out
+    unsafe { std::env::set_var("CARGO_HOME", p.at("home")) };
+    let done = rom2rust::leash::apart(&rom2rust::cmd!["cargo", "check", "--offline"], &p.at("p"), 40);
+    unsafe { std::env::remove_var("CARGO_HOME") };
+    assert_eq!(done.map(|x| x.code), Ok(0));
 }

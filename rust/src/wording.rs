@@ -411,3 +411,54 @@ pub fn through(root: &Path, file: &str) -> Res<Option<PathBuf>> {
         None => Err(format!("No C file includes {file}")),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn asked<'x>(base: &'x [OsString], work: &'x Path, main: &'x Path, lines: (i64, i64)) -> Asked<'x> {
+        Asked { base, root: work, work, prepare: "", main, unit: main, lines }
+    }
+
+    #[test]
+    fn names_that_the_file_takes_back_are_explained() {
+        let t = tempfile::tempdir().unwrap();
+        let f = t.path().join("a.c");
+        std::fs::write(&f, "#define tX data[0]\nvoid A(void) { tX = 1; }\n#undef tX\n#define  tX   data[7] // here\n#define tSet(a) \\\n    data[1] = a\nvoid B(void) { tX = 2; tSet(3); }\n#undef tX\n#undef tSet\n#define KEEP 1\n").unwrap();
+        let said = |line| asked(&[], t.path(), &f, (line, line)).taken_back().unwrap().into_iter().collect::<HashMap<_, _>>();
+        let want = |all: &[(&str, &str)]| all.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<HashMap<_, _>>();
+        assert_eq!(said(2), want(&[("tX", "#define tX data[0]")]));
+        assert_eq!(said(7), want(&[("tX", "#define tX data[7]"), ("tSet", "#define tSet(a) data[1] = a")]));
+    }
+
+    #[test]
+    fn macros_that_glue_names_are_written_out_by_the_compiler() {
+        const MACROS: &str = r#"#define SET_32BIT 0x4000000
+#define FILL(v, to, n, bit) do { _Static_assert(1, "no (way)"); FILL2(v, to, n, bit); } while (0)
+#define FILL2(v, to, n, bit) { vu##bit tmp = (v); Set(&tmp, to, SET_##bit##BIT | (n) / (bit / 8)); }
+#define Fill32(v, to, n) FILL(v, to, n, 32)
+#define ONE(x) (x + 1)
+#define Must(x, t) MUST2(x, t)
+#define MUST2(x, t) for (int go = !(x); go && (Say##_loud("%s: " t, __FILE__, __LINE__), 1); go = 0)
+"#;
+        let t = tempfile::tempdir().unwrap();
+        std::fs::write(t.path().join("constants_unit.h"), MACROS).unwrap();
+        let code = "void F(void) {\n    Fill32(0, Go(a, b),\n        8); /* Fill32(1, 2, 3) */\n    ONE(2);\n    Must(a > 1, \"no\") {\n        return;\n    }\n}";
+        let (base, file) = ([crate::common::clang().unwrap().into()], t.path().join("a.c"));
+        let got = asked(&base, t.path(), &file, (1, 1)).written_out(&[("F".to_owned(), (30, code.to_owned()))].into_iter().collect(), &MACROS.lines().map(str::to_owned).collect::<Vec<_>>()).unwrap();
+        let want = [("Fill32(0, Go(a, b), 8)", "{ vu32 tmp = (0); Set(&tmp, Go(a, b), 0x4000000 | (8) / (32 / 8)); }"),
+            (r#"Must(a > 1, "no")"#, r#"if (!(a > 1)) { Say_loud("%s: no", "a.c", 34); and then, also only in this case, the block that follows }"#)];
+        assert_eq!(got, want.map(|(a, b)| (a.to_owned(), b.to_owned())));
+    }
+
+    #[test]
+    fn calls_in_a_macro_have_their_rust_name() {
+        let kind = |n: usize| Sig { takes: vec![("a", crate::types::T::Void, "int"); n], back: crate::types::T::Void, said: "" };
+        let kinds = [("Say", [("Say__ppi4", 3), ("Say__ppi4i4", 4), ("Say__ppi4p", 4), ("Say__pi4", 2)].into_iter().map(|(n, count)| (n.to_owned(), kind(count))).collect::<IndexMap<_, _>>())].into_iter().collect();
+        for (c, rust) in [(r#"if (x) { Say(__builtin_return_address(0), "a, (\"%d", f(1, 2)); Go(1); }"#, r#"if (x) { Say__ppi4(std::ptr::null(), c"a, (\"%d".as_ptr().cast::<i8>().cast_mut(), f(1, 2)); Go(1); }"#),
+            (r#"Say(0, "a", 1, 2)"#, r#"Say(0, "a", 1, 2)"#), (r#"Say(0, "%d %S", 1, "b")"#, r#"Say__ppi4p(0, c"%d %S".as_ptr().cast::<i8>().cast_mut(), 1, c"b".as_ptr().cast::<i8>().cast_mut())"#),
+            ("Say(p, n) + Say(p, m)", "Say__pi4(p, n) + Say__pi4(p, m)")] {
+            assert_eq!(ready_calls(c, &kinds), rust);
+        }
+    }
+}

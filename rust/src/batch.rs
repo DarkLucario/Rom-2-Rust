@@ -73,7 +73,11 @@ pub fn build_room(project: &Path, used: f64) -> f64 {
 
 /// How many comparisons can be written at the same time now. Memory decides: a model or another build may be using most of it.
 pub fn workers(most: usize, room: f64) -> usize {
-    let fit = ((free_memory() - room) / EACH).max(0.0) as usize;
+    fitting(most, free_memory() - room)
+}
+
+fn fitting(most: usize, free: f64) -> usize {
+    let fit = (free / EACH).max(0.0) as usize;
     (if most > 0 { most } else { MOST }).min(threads() / 3).min(fit).max(1)
 }
 
@@ -468,4 +472,40 @@ pub fn wait_for_memory(say: &dyn Fn(&str), stop: &dyn Fn() -> bool) -> bool {
         std::thread::sleep(Duration::from_secs(5));
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finished_ports_import_only_what_they_use() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("narrow");
+        let cargo = |args: &[&str], at: &Path| std::process::Command::new("cargo").args(args).current_dir(at).output().unwrap();
+        assert!(cargo(&["new", "--lib", "--vcs", "none", "narrow"], t.path()).status.success());
+        let file = |name: &str| root.join("src").join(name);
+        let port = format!("#![allow(non_snake_case, unused)]\n{WIDE}\n// Spare is only mentioned\npub unsafe extern \"C-unwind\" fn Own(i: Item) -> Kind {{ Pick(BIG) + (i.a + gOn) as Kind }}\n");
+        let open = format!("{WIDE}\npub fn Later() {{ todo!(\"port Later\") }}\n");
+        for (name, text) in [("c_types.rs", "pub type Kind = u32;\npub const BIG: Kind = 7;\n#[derive(Clone, Copy)]\npub struct Item { pub a: i32 }\npub const Spare: i32 = 1;\n"), ("c_globals.rs", "pub static mut gOn: i32 = 4;\npub static mut gOff: i32 = 5;\n"),
+            ("c_calls.rs", "use crate::c_types::*;\npub unsafe extern \"C-unwind\" fn Pick(k: Kind) -> Kind { k }\npub unsafe extern \"C-unwind\" fn Own() {}\n"), ("port_one.rs", &port), ("port_two.rs", &port), ("port_open.rs", &open),
+            ("lib.rs", "#![allow(static_mut_refs)]\npub mod c_types; pub mod c_globals; pub mod c_calls; pub mod port_one; pub mod port_two; pub mod port_open;\n")] {
+            std::fs::write(file(name), text).unwrap();
+        }
+        let keep = HashSet::from(["port_two.rs".to_owned()]);
+        let was = narrow(&root, &keep).unwrap();
+        assert_eq!(was.keys().collect::<Vec<_>>(), ["port_one.rs"]);
+        assert!(any_text(&file("port_one.rs")).unwrap().contains("use crate::{c_calls::{Pick}, c_globals::{gOn}, c_types::{BIG, Item, Kind}};"));
+        assert!(cargo(&["check", "--offline"], &root).status.success());
+        let bad = |name: &str| Bad { files: [(name.to_owned(), "error".to_owned())].into_iter().collect(), ..Default::default() };
+        assert!(!widen(&root, &bad("port_two.rs"), &was, &keep).unwrap());
+        assert!(widen(&root, &bad("port_one.rs"), &IndexMap::new(), &HashSet::new()).unwrap());
+        assert_eq!(any_text(&file("port_one.rs")).unwrap(), port);
+    }
+
+    #[test]
+    fn memory_decides() {
+        assert_eq!([(0, 2.5), (1, 2.5), (0, 0.5), (0, -9.0)].map(|(most, each)| fitting(most, each * EACH)), [2, 1, 1, 1]);
+        assert!(!wait_for_memory(&|_| (), &|| true) || free_memory() >= ROOM); // a run that is stopped does not wait
+    }
 }

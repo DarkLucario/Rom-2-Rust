@@ -435,3 +435,58 @@ pub fn add_items(path: &Path, items: &Items) -> Res<()> {
     }
     if there.as_ref() != Some(&text) { write_plain(path, &text) } else { Ok(()) }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn items(name: &str, text: String) -> Items {
+        [(name.into(), text)].into_iter().collect()
+    }
+
+    #[test]
+    fn the_file_that_knows_the_length_of_an_array_wins() {
+        let item = |c: &str, n: u32| items("gTasks", format!("/// C: struct Task{c}\npub static gTasks: Global<[Task; {n}]> = Global::new();"));
+        for turned in [false, true] {
+            let t = tempfile::tempdir().unwrap();
+            let file = t.path().join("c_globals.rs");
+            let mut both = [item("[]", 256), item("[16]", 16)];
+            if turned { both.reverse() }
+            both.iter().for_each(|x| add_items(&file, x).unwrap());
+            let text = any_text(&file).unwrap();
+            assert!(text.matches("static gTasks").count() == 1 && text.contains("Global<[Task; 16]>"), "{text}");
+        }
+    }
+
+    #[test]
+    fn one_function_that_two_files_declare() {
+        let t = tempfile::tempdir().unwrap();
+        let item = |a: &str, b: &str, kind: &str, call: &str| items("Step", format!("pub unsafe extern \"C-unwind\" fn Step({a}: {kind}, {b}: *mut u8) -> u8 {{\n    f({call})\n}}"));
+        let add = |x| add_items(&t.path().join("c_calls.rs"), &x);
+        add(item("a0", "a1", "u32", "a0, a1")).unwrap();
+        add(item("idx", "p", "u32", "idx, p")).unwrap(); // only the names differ
+        assert!(add(item("idx", "p", "u16", "idx, p")).is_err());
+        assert!(add(item("idx", "p", "u32", "p, idx")).is_err());
+    }
+
+    #[test]
+    fn a_struct_that_only_one_file_knows() {
+        let t = tempfile::tempdir().unwrap();
+        let file = t.path().join("c_globals.rs");
+        for name in ["core::ffi::c_void", "Seen", "core::ffi::c_void"] {
+            add_items(&file, &items("gSeen", format!("/// C: struct Seen *\npub static gSeen: Global<*mut {name}> = Global::new();"))).unwrap();
+        }
+        assert!(any_text(&file).unwrap().contains("Global<*mut Seen>"));
+    }
+
+    #[test]
+    fn what_is_said_about_a_global() {
+        let said = |c: &str, t: &str| place("gX", &format!("/// C: {c}\npub static gX: Global<{t}> = Global::new();")).unwrap();
+        assert_eq!(said("u8", "u8"), "//   gX.get(): *mut u8");
+        assert_eq!(said("u8[4]", "[u8; 4]"), "//   gX.get(): *mut [u8; 4]");
+        assert!(said("struct Monster[4][6]", "[Monster; 24]").contains("[a][b] of the C is number a * 6 + b"));
+        assert!(said("u8[4][2][3]", "[u8; 24]").contains("[a][b][c] of the C is number a * 6 + b * 3 + c"));
+        assert!(said("const u8[3], sColors of src/x.c", "[u8; 3]").ends_with("// sColors in the C"));
+        assert_eq!(said("u8[][]", "[u8; 256]"), "//   gX.get(): *mut [u8; 256]");
+    }
+}

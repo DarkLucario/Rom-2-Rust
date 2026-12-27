@@ -65,7 +65,7 @@ fn every_file_stands_for_exactly_its_bytes() {
     let mut r = Chance::new(1);
     for kind in ["tiles", "sprites", "sound", "colours", "maps", "text", "table", "bitmap", "animation", "positions", "values", "unknown", "other"] {
         for size in [1, 2, 4, 6, 31, 32, 64, 66, 96, 198, 256, 512, 2048, 15424, 16384, 65348] {
-            for b in [noise(&mut r, size), vec![0; size], (0..size).map(|i| (i / 9 & 15) as u8).collect(), b"Hero: \\x41 100%\n\0".iter().copied().cycle().take(size).collect()] {
+            for b in [noise(&mut r, size), vec![0; size], (0..size).map(|i| ((i / 9) & 15) as u8).collect(), b"Hero: \\x41 100%\n\0".iter().copied().cycle().take(size).collect()] {
                 let (ending, file) = export(kind, &b);
                 assert!(back(ending, &file).as_deref() == Some(&b[..]), "{kind}, {size} bytes, {ending}");
             }
@@ -346,7 +346,7 @@ fn the_unpacker_of_an_unknown_game_is_found() {
         source += &format!("const u b{i}[] = {{ 77, {}, {} }};\n", blocks[i].len(), numbers.join(", "));
     }
     let row = |x: &mut dyn Iterator<Item = String>| x.collect::<Vec<_>>().join(", ");
-    source += &format!("const u *const list[] = {{ {} }};\nconst u16 colours[256] = {{ {} }};\n", row(&mut (0..12).map(|i| format!("b{i}"))), row(&mut (0..256).map(|i| (i * 97 & 32767).to_string())));
+    source += &format!("const u *const list[] = {{ {} }};\nconst u16 colours[256] = {{ {} }};\n", row(&mut (0..12).map(|i| format!("b{i}"))), row(&mut (0..256).map(|i| ((i * 97) & 32767).to_string())));
     let t = tempfile::tempdir().unwrap();
     let (data, names) = link(&t.path().join("gba"), START, &[("crt.s", CRT), ("game.c", &source)], GBA);
     let cart = t.path().join("cart.gba");

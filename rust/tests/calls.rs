@@ -36,7 +36,7 @@ fn answer(prompt: &str, text: impl Fn(&Row) -> String) -> String {
 
 #[test]
 fn a_port_of_a_rom() {
-    let p = Project::new();
+    let p = Project::free();
     let (mut rom, at) = link(&p.at("build"), 0x08000000, &[("crt.s", CRT), ("game.c", include_str!("calls/game.c"))], GBA);
     rom[4..0xA0].fill(0);
     rom[0xA0..0xB2].copy_from_slice(b"TEST        TEST01");

@@ -111,3 +111,26 @@ fn an_old_lock_is_left_over_and_a_new_one_is_not() {
     fs::File::options().write(true).open(&lock).unwrap().set_modified(SystemTime::now() - Duration::from_secs(3000)).unwrap();
     assert!(history::snapshot(&a, "x").unwrap().is_some());
 }
+
+#[test]
+fn a_failed_try_is_taken_back_and_kept() {
+    let t = tempfile::tempdir().unwrap();
+    let a = project(&t, "new");
+    for (name, text) in [("port/src/a.rs", "one\r\ntwo\n"), ("source/a.c", "int a;\r\n"), ("notes.md", "x\n")] {
+        fs::create_dir_all(a.join(name).parent().unwrap()).unwrap();
+        fs::write(a.join(name), text).unwrap();
+    }
+    history::enable(&a).unwrap();
+    fs::write(a.join("port/src/a.rs"), "broken").unwrap();
+    fs::write(a.join("port/src/new.rs"), "new").unwrap();
+    fs::remove_file(a.join("source/a.c")).unwrap();
+    fs::write(a.join("notes.md"), "changed by a person\n").unwrap();
+    let mut gone = history::take_back(&a.join("port"), "src-a-c-001", &["port".into(), "source".into()]).unwrap();
+    gone.sort();
+    assert_eq!(gone, ["port/src/a.rs", "port/src/new.rs", "source/a.c"]);
+    let read = |name: &str| fs::read_to_string(a.join(name)).unwrap();
+    assert_eq!([read("port/src/a.rs"), read("source/a.c"), read("notes.md")], ["one\r\ntwo\n", "int a;\r\n", "changed by a person\n"]); // every byte, line ends too
+    assert!(!a.join("port/src/new.rs").exists());
+    assert_eq!(git(&a, &["show", "refs/tries/src-a-c-001/1:port/src/new.rs"]), "new");
+    assert_eq!(history::take_back(&a, "x", &["port".into()]).unwrap(), Vec::<String>::new());
+}

@@ -1,11 +1,6 @@
 {
   "qa @": [
     1,
-    "Check failed: The project does not build:\n   Compiling port v0.1.0 (PLACE\\port)\n  --> port\\src\\lib.rs:10:16\n   |\n10 |     pub static gParty: Global<Party> = Global::new(Party { count: 0, keys: 0, pad: 0, late: 0 });\n   |                ^^^^^^ help: convert the identifier to upper case: `G_PARTY`\n   |\n   = note: `#[warn(non_upper_case_globals)]` (part of `#[warn(nonstandard_style)]`) on by default\n\n  --> port\\src\\lib.rs:11:16\n   |\n11 |     pub static gPtr: Global<*mut Party> = Global::new(std::ptr::null_mut());\n   |                ^^^^ help: convert the identifier to upper case: `G_PTR`\n\n  --> port\\src\\lib.rs:12:16\n   |\n12 |     pub static gRandom: Global<u32> = Global::new(99);\n   |                ^^^^^^^ help: convert the identifier to upper case: `G_RANDOM`\n\n  --> port\\src\\lib.rs:13:16\n   |\n13 |     pub static gMade: Global<i32> = Global::new(0);\n   |                ^^^^^ help: convert the identifier to upper case: `G_MADE`\n\n  --> port\\src\\lib.rs:14:16\n   |\n14 |     pub static gLong: Global<[*mut u8; 2]> = Global::new([std::ptr::null_mut(); 2]);\n   |                ^^^^^ help: convert the identifier to upper case: `G_LONG`\n\n   Compiling toy v0.1.0 (PLACE)\nerror[E0425]: cannot find value `gNone` in module `port::c_globals`\n  --> examples\\parts\\memory.rs:15:33\n   |\n15 |         (\"no\", port::c_globals::gNone.get() as *const u8, size_of(&port::c_globals::gNone)),\n   |                                 ^^^^^ not found in `port::c_globals`\n\nerror[E0425]: cannot find value `gNone` in module `port::c_globals`\n  --> examples\\parts\\memory.rs:15:85\n   |\n15 |         (\"no\", port::c_globals::gNone.get() as *const u8, size_of(&port::c_globals::gNone)),\n   |                                                                                     ^^^^^ not found in `port::c_globals`\n\nerror[E0425]: cannot find value `gNone` in module `port::c_globals`\n   --> examples\\parts\\memory.rs:105:60\n    |\n105 |     println!(\"no {:x}\", unsafe { size_of(&port::c_globals::gNone) });\n    |                                                            ^^^^^ not found in `port::c_globals`\n\nFor more information about this error, try `rustc --explain E0425`.\nerror: could not compile `toy` (example \"play\") due to 3 previous errors\n\n",
-    ""
-  ],
-  "qa @ (2)": [
-    1,
     "Nothing is missing: NOT passed\nPictures: passed\nMemory: NOT passed\nRandom play: NOT passed\nRound 0: 21 of 30 pieces of scripts have run, 5 crashes so far (N s)\nRound 1: 22 of 30 pieces of scripts have run, 10 crashes so far (N s)\nEvery event: NOT passed\nWritten by `rom2rust qa`. Not finished: Nothing is missing, Memory, Random play, Every event.\nThe report: PLACE\\QA.md\n",
     ""
   ],
@@ -25,7 +20,7 @@
     "rom/game.ld": "f90891805246",
     "src/lib.rs": "b44410616cde"
   },
-  "qa @ (3)": [
+  "qa @ (2)": [
     1,
     "Nothing is missing: NOT passed\nPictures: NOT passed\nMemory: NOT passed\nRandom play: NOT passed\nRound 0: 21 of 30 pieces of scripts have run, 5 crashes so far (N s)\nRound 1: 22 of 30 pieces of scripts have run, 10 crashes so far (N s)\nEvery event: NOT passed\nWritten by `rom2rust qa`. Not finished: Nothing is missing, Pictures, Memory, Random play, Every event.\nThe report: PLACE\\QA.md\n",
     ""
@@ -46,7 +41,7 @@
     "rom/game.ld": "f90891805246",
     "src/lib.rs": "b44410616cde"
   },
-  "qa @ (4)": [
+  "qa @ (3)": [
     1,
     "Nothing is missing: not done\nPictures: not done\nRandom play: NOT passed\nEvery event: not done\nWritten by `rom2rust qa`. Not finished: Nothing is missing, Pictures, Random play, Every event.\nThe report: PLACE\\QA.md\n",
     ""
@@ -67,7 +62,7 @@
     "rom/game.ld": "f90891805246",
     "src/lib.rs": "b44410616cde"
   },
-  "qa @ (5)": [
+  "qa @ (4)": [
     1,
     "Nothing is missing: not done\nPictures: not done\nRandom play: NOT passed\nEvery event: not done\nWritten by `rom2rust qa`. Not finished: Nothing is missing, Pictures, Random play, Every event.\nThe report: PLACE\\QA.md\n",
     ""
