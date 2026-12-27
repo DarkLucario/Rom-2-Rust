@@ -84,8 +84,13 @@ impl Drop for Job {
 
 /// Ctrl+C goes to every program in the window. Python ends by itself after its own clean-up, and this program waits for that.
 /// A handler and not SetConsoleCtrlHandler(NULL, TRUE): other programs inherit that one, and then nothing could be stopped any more.
-unsafe extern "system" fn let_python_decide(event: u32) -> i32 {
+unsafe extern "system" fn let_the_other_decide(event: u32) -> i32 {
     (event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT) as i32
+}
+
+/// Ctrl+C is for the program that this one started and waits for.
+pub fn step_back() {
+    unsafe { SetConsoleCtrlHandler(Some(let_the_other_decide), 1) };
 }
 
 /// Runs the Python version with the same arguments, in the same window, and gives its exit code.
@@ -100,7 +105,7 @@ pub fn pass_on(root: &Path, args: &[OsString]) -> Res<u32> {
     }
     let failed = |e: io::Error| format!("Python did not start: {e}");
     let job = Job::new(JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK).map_err(failed)?;
-    unsafe { SetConsoleCtrlHandler(Some(let_python_decide), 1) };
+    step_back();
     let mut child = job.start(Command::new(python).args(["-I", "-X", "utf8"]).arg(root.join("rom2rust.py")).args(args).env_remove("ROM2RUST_ROOT"), |_| ()).map_err(failed)?;
     Ok(child.wait().map_err(failed)?.code().unwrap_or(1) as u32)
 }
@@ -146,6 +151,12 @@ impl Program {
 
     pub fn env(mut self, name: &str, value: impl AsRef<OsStr>) -> Self {
         self.command.env(name, value);
+        self
+    }
+
+    /// Nothing of this program's own environment but these.
+    pub fn only_env(mut self, all: impl IntoIterator<Item = (OsString, OsString)>) -> Self {
+        self.command.env_clear().envs(all);
         self
     }
 
@@ -296,11 +307,26 @@ static LOCKED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"LNK1104[^\n]*\.(?
 
 /// Runs it without any input, for so many seconds at most, and gets all it says as one text. A build waits for a file that is still locked.
 pub fn output(cmd: &[OsString], folder: &Path, seconds: u64) -> Res<Said> {
+    let done = patient(cmd, folder, seconds, || Out::Together)?;
+    Ok(Said { code: done.code, text: lines(&done.out) })
+}
+
+/// The same, with what it says and its errors apart.
+pub fn apart(cmd: &[OsString], folder: &Path, seconds: u64) -> Res<Done> {
+    patient(cmd, folder, seconds, || Out::Kept)
+}
+
+/// The text of a program, with the line ends of Rust.
+pub fn lines(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).replace("\r\n", "\n").replace('\r', "\n")
+}
+
+fn patient(cmd: &[OsString], folder: &Path, seconds: u64, out: fn() -> Out) -> Res<Done> {
     let exe = cmd[0].to_string_lossy().into_owned();
     let home = own_cargo(cmd, folder);
     let mut waits = [1, 3, 6].into_iter();
     loop {
-        let mut p = Program::new(&cmd[0]).args(&cmd[1..]).folder(folder).out(Out::Together).at_most(Duration::from_secs(seconds));
+        let mut p = Program::new(&cmd[0]).args(&cmd[1..]).folder(folder).out(out()).at_most(Duration::from_secs(seconds));
         if let Some(home) = &home {
             p = p.env("CARGO_HOME", home);
         }
@@ -309,10 +335,9 @@ pub fn output(cmd: &[OsString], folder: &Path, seconds: u64) -> Res<Said> {
             Problem::NotFound(name) => format!("{name} was not found."),
             Problem::Other(e) => format!("{exe}: {e}"),
         })?;
-        let text = String::from_utf8_lossy(&done.out).replace("\r\n", "\n").replace('\r', "\n");
         match waits.next() {
-            Some(wait) if done.code != 0 && LOCKED.is_match(&text) => thread::sleep(Duration::from_secs(wait)),
-            _ => return Ok(Said { code: done.code, text }),
+            Some(wait) if done.code != 0 && (LOCKED.is_match(&lines(&done.out)) || LOCKED.is_match(&lines(&done.err))) => thread::sleep(Duration::from_secs(wait)),
+            _ => return Ok(done),
         }
     }
 }

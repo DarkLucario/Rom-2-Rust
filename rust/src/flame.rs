@@ -225,14 +225,23 @@ pub struct Alone(fs::File);
 impl Alone {
     /// Waits up to ten seconds. The same byte that Python's msvcrt.locking takes.
     pub fn new(file: &Path) -> io::Result<Alone> {
+        Alone::wait(file, 10, Duration::from_secs(1), || ())
+    }
+
+    /// Tries it so many times. `held`: what to do when somebody else has it.
+    pub fn wait(file: &Path, tries: u32, pause: Duration, held: impl FnOnce()) -> io::Result<Alone> {
+        let mut held = Some(held);
         let f = fs::File::options().read(true).append(true).create(true).open(file)?;
-        for wait in (0..10).rev() {
+        for wait in (0..tries).rev() {
             let mut at = OVERLAPPED::default();
             if unsafe { LockFileEx(f.as_raw_handle(), LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &mut at) } != 0 {
                 return Ok(Alone(f));
             }
+            if let Some(held) = held.take() {
+                held();
+            }
             if wait > 0 {
-                std::thread::sleep(Duration::from_secs(1));
+                std::thread::sleep(pause);
             }
         }
         Err(io::Error::last_os_error())

@@ -4,10 +4,9 @@
 //! module, put together from the original.
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 
 use indexmap::{IndexMap, IndexSet};
-use regex::{Captures, Regex};
+use regex::Captures;
 use serde_json::{Value, json};
 
 use crate::cmd;

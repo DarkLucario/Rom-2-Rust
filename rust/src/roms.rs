@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use indexmap::IndexMap;
 
-use crate::bytes::{cut, halves, short, u16_at, u32_at, u32_be, u32s, words};
+use crate::bytes::{cut, short, u16_at, u32_at, u32_be, u32s, words};
 use crate::common::{Res, ending, write_text};
 
 pub struct Part {
@@ -95,7 +95,7 @@ fn arm_ends(w: u32) -> bool {
 pub fn arm_functions(parts: &[View], spaces: &dyn Fn(&str) -> Vec<String>) -> BTreeSet<Start> {
     let mut views: IndexMap<&str, (i64, Vec<u16>, Vec<u32>)> = IndexMap::new();
     for (name, base, data) in parts {
-        views.insert(name, (*base as i64, halves(data), words(data)));
+        views.insert(name, (*base as i64, crate::bytes::code(data), words(data)));
     }
     let (mut found, mut pointed) = (Starts::new(), Starts::new());
     let after_end = |half: &[u16], i: usize| i > 1 && !loaded(half, i * 2) && (ends(half[i - 1]) || matches!(half[i - 1], 0 | 0x46C0) && ends(half[i - 2])) && half[i] != 0;
@@ -281,7 +281,7 @@ fn adapters(data: &[u8], base: u32) -> BTreeSet<Start> {
 /// Lists of start-up functions may count from the number's own place. Neither Ghidra nor `arm_functions` sees an address there.
 fn offset_tables(data: &[u8], base: u32, called: &BTreeSet<Start>) -> BTreeSet<Start> {
     let pages = pages(called, |_| true);
-    let (words, half, base) = (words(data), halves(data), base as i64);
+    let (words, half, base) = (words(data), crate::bytes::code(data), base as i64);
     // Is this the first instruction of a function? The end of another one is before it, or a constant that the code before it loads.
     let begins = |at: usize, sure: bool| {
         let i = at >> 1;

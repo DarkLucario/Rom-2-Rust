@@ -30,10 +30,14 @@ pub fn u32s<const N: usize>(data: &[u8], at: usize) -> Option<[u32; N]> {
     Some(out)
 }
 
-/// All of it. What does not fill a last word is left out.
+/// All of it. A single last byte is left out.
 pub fn halves(data: &[u8]) -> Vec<u16> {
-    let data = &data[..data.len() & !3];
     data.as_chunks::<2>().0.iter().map(|x| u16::from_le_bytes(*x)).collect()
+}
+
+/// The same, without what does not fill a last word: a program's code.
+pub fn code(data: &[u8]) -> Vec<u16> {
+    halves(&data[..data.len() & !3])
 }
 
 pub fn words(data: &[u8]) -> Vec<u32> {

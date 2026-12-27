@@ -142,6 +142,32 @@ pub fn snapshot(path: &Path, message: &str) -> Res<Option<String>> {
     git(&top, &["rev-parse", "--short", "HEAD"]).map(Some)
 }
 
+/// The files in these folders that are not as in the last snapshot.
+pub fn changed(path: &Path, parts: &[String]) -> Res<Vec<String>> {
+    let Some(top) = home(path)? else { return Ok(vec![]) };
+    let args: Vec<&str> = ["status", "--porcelain", "-uall", "--"].into_iter().chain(parts.iter().map(|x| x.as_str())).collect();
+    Ok(git(&top, &args)?.lines().filter_map(|x| x.get(3..)).map(|x| x.trim_matches('"').to_owned()).collect())
+}
+
+/// Brings these folders back to the last snapshot. What was there is kept first, as refs/tries/NAME/NUMBER. Returns the files that changed.
+pub fn take_back(path: &Path, name: &str, parts: &[String]) -> Res<Vec<String>> {
+    let top = home(path)?.ok_or_else(|| format!("{} has no history. Run: rom2rust history FOLDER on", path.display()))?;
+    unlock(&top);
+    let files = changed(&top, parts)?;
+    if files.is_empty() {
+        return Ok(files);
+    }
+    let all = |first: &[&'static str]| -> Res<String> { git(&top, &first.iter().copied().chain(parts.iter().map(|x| x.as_str())).collect::<Vec<_>>()) };
+    all(&["add", "-A", "--"])?;
+    let now = crate::clock::now().iso();
+    let commit = git_with(&top, &["commit-tree", &git(&top, &["write-tree"])?, "-p", "HEAD", "-F", "-"], Some(&format!("Not finished: {name}, {} {}", &now[..10], &now[11..16])))?;
+    let tries = format!("refs/tries/{name}");
+    let n = git(&top, &["for-each-ref", "--format=%(refname)", &tries])?.lines().count() + 1;
+    git(&top, &["update-ref", &format!("{tries}/{n}"), &commit])?;
+    all(&["restore", "--source=HEAD", "--staged", "--worktree", "--"])?; // files that are new since the snapshot go too: they are in the kept try
+    Ok(files)
+}
+
 pub fn show(path: &Path) -> Res<String> {
     let path = resolve(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let Some(top) = home(&path)? else {

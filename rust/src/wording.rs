@@ -2,7 +2,6 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 
 use indexmap::{IndexMap, IndexSet};
 use regex::{Captures, Regex};

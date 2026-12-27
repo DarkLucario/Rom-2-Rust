@@ -2,11 +2,9 @@
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::LazyLock;
 
 use bumpalo::Bump;
 use indexmap::{IndexMap, IndexSet};
-use regex::Regex;
 
 use crate::ast::{N, Node, Place, same, walk, walk_all};
 use crate::common::file_name;
@@ -21,7 +19,7 @@ pub const CONSOLES: [(&str, &[Fixed]); 1] = [("include/gba/io_reg.h", &[("IO_REG
     ("SPRITE_RAM", 0x7000000, 0x400, "OAM"), ("SAVE_RAM", 0xE000000, 0x10000, "the save chip"), ("CART_PORT", 0x80000C0, 0x10, "GPIO_PORT"), ("DEBUG_PORT", 0x4FFF600, 0x200, "REG_DEBUG_...")])];
 
 macro_rules! re {
-    ($name:ident, $text:expr) => { static $name: LazyLock<Regex> = LazyLock::new(|| Regex::new($text).unwrap()); };
+    ($name:ident, $text:expr) => { static $name: ::std::sync::LazyLock<::regex::Regex> = ::std::sync::LazyLock::new(|| ::regex::Regex::new($text).unwrap()); };
 }
 pub(crate) use re;
 

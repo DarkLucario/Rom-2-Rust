@@ -3,7 +3,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use rom2rust::common::{self, Res};
-use rom2rust::{bench, compare, controller, doctor, emulate, flame, game, history, intake, leash, platforms, record, relatives, start_page};
+use rom2rust::{batch, bench, compare, controller, doctor, emulate, finish, flame, game, history, intake, leash, platforms, record, relatives, runner, split, start_page, translate};
 
 type Work<'a> = Box<dyn FnOnce() -> Res<u32> + 'a>;
 
@@ -18,6 +18,15 @@ fn command<'a>(root: &'a Path, args: &'a [OsString], paths: &'a [PathBuf]) -> Op
         ("history", [folder, on]) if on == Path::new("on") => Box::new(|| history::enable(folder).map(say)),
         ("identify", [rom, places @ ..]) => Box::new(|| relatives::identify(root, rom, places).map(say)),
         ("intake", [path]) => Box::new(|| intake::intake(root, path, None).map(|_| 0)),
+        ("original", [folder, card, project, _more @ ..]) => {
+            let more: Vec<String> = args[4..].iter().map(|x| x.to_string_lossy().into_owned()).collect();
+            Box::new(move || finish::original(folder, &card.to_string_lossy(), project, &more, None).map(say))
+        }
+        ("run", [_, ..]) => Box::new(|| runner::start(root, &args[1..])),
+        ("split", [source]) => Box::new(|| split::split(source, None, split::BUDGET).map(|_| 0)),
+        ("split", [source, dest]) => Box::new(|| split::split(source, Some(dest), split::BUDGET).map(|_| 0)),
+        ("translate", _) => Box::new(|| translate::translate(root, &args[1..])),
+        ("work", _) => Box::new(|| finish::work(&args[1..].iter().map(|x| x.to_string_lossy().into_owned()).collect::<Vec<_>>()).map(say)),
         ("platforms", _) => Box::new(|| platforms::list(root).map(|()| 0)),
         ("doctor", _) => Box::new(|| doctor::show(root)),
         (name @ ("home" | "report"), _) => {
@@ -44,6 +53,9 @@ fn main() {
     if args.first().is_some_and(|a| a == "--probe") { // a helper process of the comparison
         let done = std::thread::Builder::new().stack_size(2_000_000).spawn(move || compare::probe_here(&args[1..])).map(|t| t.join());
         std::process::exit(if matches!(done, Ok(Ok(Ok(())))) { 0 } else { 1 });
+    }
+    if args.first().is_some_and(|a| a == "--kits") { // a helper process that writes comparisons
+        std::process::exit(if batch::kits_here(&args[1..]).is_ok() { 0 } else { 1 });
     }
     let done = common::root().and_then(|root| {
         let forced = std::env::var_os("ROM2RUST_PYTHON").is_some_and(|x| !x.is_empty());
