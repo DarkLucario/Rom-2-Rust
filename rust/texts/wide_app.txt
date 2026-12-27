@@ -1,0 +1,5 @@
+This program had no fixed screen, or had a list of sizes.
+1. Take the size from the display each time it changes. Remove fixed window sizes, resolution lists and 4:3 checks.
+2. Android manifest: `resizeableActivity="true"`, no `maxAspectRatio`, and draw beside the camera hole.
+3. Layouts: let the content grow. Do not scale the whole window. On a wide screen, put panels next to each other.
+4. If it has a 3D camera: `wide::projection`, and `wide::angle` for culling. If it is a 2D game: draw more of the world, with `wide::side` and `wide::camera`.

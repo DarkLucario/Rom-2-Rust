@@ -1,0 +1,10 @@
+This is a 2D machine. The game has to draw more columns of its world.
+1. Renderer: draw `io.screen.width` columns, not the original number. The world starts `wide::side()` pixels further left.
+2. Background maps: the original loads only the columns that were visible, and its map memory wraps around (256 or 512 pixels).
+   Load the extra columns on both sides, and use a map buffer wider than the picture. Otherwise the level repeats at the sides.
+3. Sprites: add `wide::side()` to the x of everything in the world. Use `wide::visible` in every check that skips or removes things off screen.
+4. Camera: use `wide::camera`, so the view stops at the level's edges.
+5. Score, life bars and text: `wide::hud` with Left, Center or Right.
+6. Line effects, windows and fades must cover the full width.
+7. Full-screen pictures, such as titles and menus, have no extra art. Draw them at the original width with `set_width`, or repeat or extend their border.
+8. Enemies that start when they come into view would now start earlier. Keep the original distance for that rule, and only draw further.

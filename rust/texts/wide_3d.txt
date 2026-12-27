@@ -1,0 +1,10 @@
+This is a 3D machine. The camera has to see further to the left and right. The height stays the same.
+1. Projection: `wide::projection` for each camera, or `wide::projection_rows` for GameCube and Wii. Do not stretch the finished picture.
+2. Viewport and scissor: the full display width. If the original moves the centre of the screen by a fixed number, use half the new width.
+3. Culling: whatever decides what is in view needs the wider angle, `wide::angle`. Otherwise objects vanish near the sides.
+4. 2D parts drawn over the 3D picture: keep their shape, and place them with `wide::hud`. Full-screen fades must cover the full width.
+5. Render targets, shadows and post effects: make them for the new width.
+6. Films and still pictures keep their own shape.
+7. Cutscenes may show things that were hidden beside the picture. Check each one, and keep the original shape for those that break.
+8. If the game has its own widescreen option, port it and use it before you change anything else.
+`rom2rust game` draws 2D only. A 3D port needs its own renderer.

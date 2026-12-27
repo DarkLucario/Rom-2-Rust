@@ -1,0 +1,5 @@
+Check, in this order:
+- [ ] WIDE-01 At the original width everything is still the same: run every comparison with the original again. `wide::set` is never called there.
+- [ ] WIDE-02 On a 16:9 and on a 20:9 display, gameplay fills the screen. Nothing is stretched, missing or repeated at the sides.
+- [ ] WIDE-03 Nothing appears or vanishes in view at the sides. Scores and menus are in the right place.
+WIDE-02 and WIDE-03 need a person or a screenshot from a real run. Compiling is no proof.

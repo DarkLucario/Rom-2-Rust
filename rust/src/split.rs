@@ -23,7 +23,7 @@ const BRACE_LANGS: [&str; 12] = [".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hh
 const INDENT_LANGS: [&str; 2] = [".py", ".rb"];
 const RUST_ANYTHING: [(&str, &str); 12] = [(".c", "c"), (".go", "go"), (".java", "java"), (".kt", "kotlin"), (".cs", "csharp"), (".swift", "swift"), (".php", "php"),
     (".py", "python"), (".rb", "ruby"), (".js", "js"), (".mjs", "js"), (".ts", "ts")];
-const SKIP: [&str; 16] = [".git", ".gradle", ".idea", "build", "target", "node_modules", "out", "dist", "__pycache__", "vendor", "third_party", "test", "tests", "androidTest", "tools", "docs"];
+pub const SKIP: [&str; 16] = [".git", ".gradle", ".idea", "build", "target", "node_modules", "out", "dist", "__pycache__", "vendor", "third_party", "test", "tests", "androidTest", "tools", "docs"];
 const KEYWORDS: [&str; 18] = ["if", "for", "while", "switch", "return", "sizeof", "do", "else", "case", "catch", "synchronized", "new", "throw", "using", "lock", "foreach", "when", "defined"];
 re!(PLATFORM, concat!(
     r"\b(?:REG_\w+|Dma\w*Copy\w*|gMain\.vblank\w*|SetVBlankCallback|LoadPalette|sce(?:Gu|Ge|Ctrl|Audio|Display|Mpeg|Atrac|Power|Utility)\w*",
@@ -152,7 +152,7 @@ fn kind(code: &str, ext: &str) -> &'static str {
     if hits >= 3 && hits * 400 > code.chars().count() { "platform" } else { "logic" }
 }
 
-fn files(root: &Path, out: &mut Vec<PathBuf>) {
+pub fn files(root: &Path, out: &mut Vec<PathBuf>) {
     let (mut dirs, mut names) = (vec![], vec![]);
     for e in std::fs::read_dir(root).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();

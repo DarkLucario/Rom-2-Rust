@@ -53,6 +53,19 @@ pub fn rust_anything(root: &Path) -> PathBuf {
     if !own.is_file() && beside.is_file() { beside } else { own }
 }
 
+/// A text from a .toml file: `key = "..."` below [section].
+pub fn toml_text(text: &str, section: &str, key: &str) -> Option<String> {
+    let mut here = false;
+    text.lines().map(str::trim).find_map(|line| {
+        if line.starts_with('[') {
+            here = line.split('#').next()?.trim() == format!("[{section}]");
+        }
+        let value = line.strip_prefix(key).filter(|_| here)?.trim_start().strip_prefix('=')?.trim_start();
+        let quote = value.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+        Some(value[1..].split(quote).next()?.to_owned())
+    })
+}
+
 /// The program that plays a game with this ending without a window.
 pub fn emulator(root: &Path, ending: &str) -> Option<PathBuf> {
     let console = match ending.to_lowercase().as_str() {

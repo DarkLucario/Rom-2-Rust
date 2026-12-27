@@ -187,7 +187,7 @@ impl Pair {
         let place = self.place(which).to_str().unwrap().to_owned();
         let mut text = text.replace("\r\n", "\n").replace(&place.replace('\\', "\\\\"), "PLACE").replace(&place, "PLACE").replace(&place.replace('\\', "/"), "PLACE");
         for (find, put) in [(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d)?(\.\d+)?([+-]\d\d:\d\d)?", "TIME"), (r"(?m)^\d\d-\d\d \d\d:\d\d", "TIME"), (r"(?m)^[0-9a-f]{7}  TIME", "SNAPSHOT  TIME"), (r"count: \d+, size: [\d.]+", "count"),
-            (r"rom2rust-\w+", "TEMP"), (r"(`?)(?:rust/src/events\.rs(`?) in the pipeline|pipeline/events\.py(`?))", "EVENTS"), (r"(?m)^# Test of the whole program, .*", "# TEST"), (r"thread 'main' \(\d+\)", "thread 'main' (N)"), (r"finished in [\d.]+s", "finished"), (r"\b[\d.]+ min\b", "N min"), (r"\b\d+ s\b", "N s"), (r"\b[\d.]+ hours\b", "N hours"), (r#""(at|seconds|pid)": ?[\d.e-]+"#, "\"$1\":N")] {
+            (r"rom2rust-\w+", "TEMP"), (r"(?m)^ +(Blocking waiting for|Locking) .*\n", ""), (r"(`?)(?:rust/src/events\.rs(`?) in the pipeline|pipeline/events\.py(`?))", "EVENTS"), (r"(?m)^# Test of the whole program, .*", "# TEST"), (r"thread 'main' \(\d+\)", "thread 'main' (N)"), (r"finished in [\d.]+s", "finished"), (r"\b[\d.]+ min\b", "N min"), (r"\b\d+ s\b", "N s"), (r"\b[\d.]+ hours\b", "N hours"), (r#""(at|seconds|pid)": ?[\d.e-]+"#, "\"$1\":N")] {
             text = regex::Regex::new(find).unwrap().replace_all(&text, put).into_owned();
         }
         text

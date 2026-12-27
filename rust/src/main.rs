@@ -3,7 +3,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use rom2rust::common::{self, Res};
-use rom2rust::{batch, bench, compare, controller, doctor, emulate, events, finish, flame, game, history, intake, leash, platforms, qa, record, relatives, runner, split, start_page, swarm, translate};
+use rom2rust::{batch, bench, compare, console, controller, doctor, emulate, events, finish, flame, game, history, intake, leash, platforms, qa, record, relatives, runner, split, start_page, swarm, translate, widescreen};
 
 type Work<'a> = Box<dyn FnOnce() -> Res<u32> + 'a>;
 
@@ -11,6 +11,7 @@ type Work<'a> = Box<dyn FnOnce() -> Res<u32> + 'a>;
 fn command<'a>(root: &'a Path, args: &'a [OsString], paths: &'a [PathBuf]) -> Option<Work<'a>> {
     Some(match (args.first().map_or("home", |a| a.to_str().unwrap_or_default()), paths) {
         ("bench", [base, rust]) => Box::new(|| bench::compare(base, rust)),
+        ("console", [project]) => Box::new(|| console::install(root, project).map(say)),
         ("controller", [project]) => Box::new(|| controller::install(root, project).map(say)),
         ("emulate", [_, ..]) => Box::new(|| emulate::emulate(root, &args[1..])),
         ("events", [project, ..]) => {
@@ -38,6 +39,10 @@ fn command<'a>(root: &'a Path, args: &'a [OsString], paths: &'a [PathBuf]) -> Op
         ("split", [source, dest]) => Box::new(|| split::split(source, Some(dest), split::BUDGET).map(|_| 0)),
         ("translate", _) => Box::new(|| translate::translate(root, &args[1..])),
         ("work", _) => Box::new(|| finish::work(&args[1..].iter().map(|x| x.to_string_lossy().into_owned()).collect::<Vec<_>>()).map(say)),
+        ("widescreen", [project, more @ ..]) if more.len() < 3 => {
+            let more: Vec<String> = args[2..].iter().map(|x| x.to_string_lossy().into_owned()).collect();
+            Box::new(move || widescreen::prepare(root, project, &more).map(say))
+        }
         ("platforms", _) => Box::new(|| platforms::list(root).map(|()| 0)),
         ("doctor", _) => Box::new(|| doctor::show(root)),
         (name @ ("home" | "report"), _) => {
