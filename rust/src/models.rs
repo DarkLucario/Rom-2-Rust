@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::cards::{list, text};
 use crate::common::tools;
-use crate::{cmd, json as python};
+use crate::json as python;
 
 pub const FIRST: &str = "Swift-Qwen4-35B-A3B-Q4_K_XL";
 
@@ -103,9 +103,7 @@ pub fn known(root: &Path) -> Result<Vec<Value>, Silent> {
         return Err(Silent::Stop(format!("No local model server answers at {}. Start one, or name its address in ROM2RUST_MODELS.", router())));
     }
     println!("Starting the local model server...");
-    // Not on the leash: the local AI stays on after this. It gets nothing of this program's: it would keep a pipe open.
-    let done = std::process::Command::new("powershell").args(cmd!["-NoProfile", "-File", &start]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
-    if !done.is_ok_and(|x| x.success()) {
+    if !crate::leash::leave_on(&start) {
         return Err(Silent::Stop(format!("The local model server did not start. Run {} to see why.", start.display())));
     }
     ask()

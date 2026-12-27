@@ -88,6 +88,22 @@ unsafe extern "system" fn let_the_other_decide(event: u32) -> i32 {
     (event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT) as i32
 }
 
+/// Runs a script that starts something which stays on after this program, such as the local model server: that is not on the leash.
+/// It gets nothing of this program's, because it would keep a pipe open. Says whether it worked, within two minutes.
+pub fn leave_on(script: &Path) -> bool {
+    let Ok(mut child) = Command::new("powershell").args(["-NoProfile", "-File"]).arg(script).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return false };
+    let end = Instant::now() + Duration::from_secs(120);
+    while Instant::now() < end {
+        match child.try_wait() {
+            Ok(Some(done)) => return done.success(),
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Err(_) => return false,
+        }
+    }
+    let _ = child.kill();
+    false
+}
+
 /// Ctrl+C is for the program that this one started and waits for.
 pub fn step_back() {
     unsafe { SetConsoleCtrlHandler(Some(let_the_other_decide), 1) };

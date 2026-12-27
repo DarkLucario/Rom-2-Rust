@@ -389,7 +389,7 @@ struct Best {
 /// Tries, checks and repairs.
 fn translate_code(ask: &Ask, models: &[String], text: &str, language: &str, recorded: &Recorded, name: &str, work: &Path) -> Fit<Best> {
     re!(STARTS, r"(?i)subprocess|child_process|os\.system|popen|\bexec|\bsystem\s*\(|ProcessBuilder|Process\.Start|Start-Process|getRuntime");
-    re!(COMMAND, r"process::Command|Command::new");
+    re!(COMMAND, r"process::Comman[d]|Command::ne[w]");
     re!(SHORT, r"-Q[0-9].*$");
     re!(ERRORS, r"(?m)^error");
     let base = format!("Translate this {language} program to Rust.\n\n```\n{text}\n```{}", hints(language).map_or(String::new(), |x| format!("\n\n{language} compared with Rust:\n{x}")));
