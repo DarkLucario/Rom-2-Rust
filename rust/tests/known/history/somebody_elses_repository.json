@@ -1,0 +1,12 @@
+{
+  "history TEMP\\new\\game on": [
+    1,
+    "Check failed: TEMP/new/game is a Git repository of your own. The pipeline does not make commits in it.\n",
+    ""
+  ],
+  "history TEMP\\new\\game\\src on": [
+    1,
+    "Check failed: TEMP/new/game is a Git repository of your own. The pipeline does not make commits in it.\n",
+    ""
+  ]
+}

@@ -18,9 +18,9 @@ use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, 
 use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next};
 use windows_sys::Win32::System::JobObjects::*;
-use windows_sys::Win32::System::Threading::{CREATE_SUSPENDED, OpenThread, THREAD_TERMINATE, TerminateThread, WaitForSingleObject};
+use windows_sys::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, CREATE_SUSPENDED, OpenThread, THREAD_TERMINATE, TerminateThread, WaitForSingleObject};
 
-use crate::common::{Res, which};
+use crate::common::Res;
 use crate::record;
 
 #[link(name = "ntdll")]
@@ -48,8 +48,8 @@ impl Job {
     }
 
     /// The program waits until it is inside the job, so nothing that it starts can slip out.
-    fn start(&self, command: &mut Command, ready: impl FnOnce(HANDLE)) -> io::Result<Child> {
-        let mut child = command.creation_flags(CREATE_SUSPENDED).spawn()?;
+    fn start(&self, command: &mut Command, more: u32, ready: impl FnOnce(HANDLE)) -> io::Result<Child> {
+        let mut child = command.creation_flags(CREATE_SUSPENDED | more).spawn()?;
         if unsafe { AssignProcessToJobObject(self.0, child.as_raw_handle()) } == 0 {
             let error = io::Error::last_os_error();
             let _ = child.kill();
@@ -82,7 +82,7 @@ impl Drop for Job {
     }
 }
 
-/// Ctrl+C goes to every program in the window. Python ends by itself after its own clean-up, and this program waits for that.
+/// Ctrl+C goes to every program in the window. The copy that does a run ends by itself after its own clean-up, and this program waits for that.
 /// A handler and not SetConsoleCtrlHandler(NULL, TRUE): other programs inherit that one, and then nothing could be stopped any more.
 unsafe extern "system" fn let_the_other_decide(event: u32) -> i32 {
     (event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT) as i32
@@ -109,23 +109,6 @@ pub fn step_back() {
     unsafe { SetConsoleCtrlHandler(Some(let_the_other_decide), 1) };
 }
 
-/// Runs the Python version with the same arguments, in the same window, and gives its exit code.
-///
-/// It does not get ROM2RUST_ROOT: for Python that means that it is the copy a long run works with already. It finds its folder by itself.
-/// Python ends when this program does. What Python starts is not in this job (that is the breakaway): pipeline/leash.py has jobs of its own for
-/// those, and the local model server, which it starts without one, has to stay on.
-pub fn pass_on(root: &Path, args: &[OsString]) -> Res<u32> {
-    let python = which("python").ok_or("Python is missing from PATH. This command still needs it.")?;
-    if std::env::var_os("ROM2RUST_TRACE").is_some() {
-        eprintln!("passed on");
-    }
-    let failed = |e: io::Error| format!("Python did not start: {e}");
-    let job = Job::new(JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK).map_err(failed)?;
-    step_back();
-    let mut child = job.start(Command::new(python).args(["-I", "-X", "utf8"]).arg(root.join("rom2rust.py")).args(args).env_remove("ROM2RUST_ROOT"), |_| ()).map_err(failed)?;
-    Ok(child.wait().map_err(failed)?.code().unwrap_or(1) as u32)
-}
-
 /// Where the program's text goes.
 pub enum Out { Shown, Nothing, Kept, /** Errors go into the normal output. */ Together, /** The normal output, and the errors. */ Files(std::fs::File, std::fs::File) }
 
@@ -146,13 +129,14 @@ pub struct Program {
     input: Option<Vec<u8>>,
     out: Out,
     at_most: Option<Duration>,
+    low: bool,
     wanted: Option<Box<dyn Fn() -> bool + Send>>,
 }
 
 impl Program {
     /// It gets no input and its text is shown, unless something else is asked for.
     pub fn new(exe: impl AsRef<OsStr>) -> Self {
-        Program { exe: exe.as_ref().into(), command: Command::new(exe), input: None, out: Out::Shown, at_most: None, wanted: None }
+        Program { exe: exe.as_ref().into(), command: Command::new(exe), input: None, out: Out::Shown, at_most: None, low: false, wanted: None }
     }
 
     pub fn args<S: AsRef<OsStr>>(mut self, a: impl IntoIterator<Item = S>) -> Self {
@@ -188,13 +172,18 @@ impl Program {
         Program { at_most: Some(t), ..self }
     }
 
+    /// Everything else on this PC goes first.
+    pub fn low(self) -> Self {
+        Program { low: true, ..self }
+    }
+
     /// Asked every second. When the answer is not wanted any more, the program ends as if it had been too slow.
     pub fn while_wanted(self, f: impl Fn() -> bool + Send + 'static) -> Self {
         Program { wanted: Some(Box::new(f)), ..self }
     }
 
     pub fn run(self) -> Result<Done, Problem> {
-        let Program { exe, mut command, input, out, at_most, wanted } = self;
+        let Program { exe, mut command, input, out, at_most, low, wanted } = self;
         command.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
         let mut together = None;
         match out {
@@ -215,7 +204,7 @@ impl Program {
             note
         });
         let job = Job::new(0).map_err(Problem::Other)?;
-        let mut child = job.start(&mut command, |job| if let (Some(w), Some(n)) = (&watch, note) { w.began(job, n) }).map_err(|e| match e.kind() {
+        let mut child = job.start(&mut command, if low { BELOW_NORMAL_PRIORITY_CLASS } else { 0 }, |job| if let (Some(w), Some(n)) = (&watch, note) { w.began(job, n) }).map_err(|e| match e.kind() {
             io::ErrorKind::NotFound => Problem::NotFound(exe.to_string_lossy().into_owned()),
             _ => Problem::Other(e),
         })?;

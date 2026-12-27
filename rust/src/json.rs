@@ -1,4 +1,4 @@
-//! JSON as Python's json.dumps writes it, so that both versions make the same files.
+//! JSON as Python's json.dumps writes it, because the first version of this program was written in Python and its projects go on.
 use serde_json::Value;
 
 /// Between two things, and after a name: `", "` and `": "` when Python is not asked for something else.
@@ -129,12 +129,10 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// Python itself says what is right.
+    /// The file is what Python writes.
     #[test]
     fn the_same_as_in_python() {
         let v = json!({"a": [1, 2.0, 0.1, 1e-5, 1e-4, 1.5e16, 1e15, -0.0, 123456789012i64], "é \"\\\n\u{1}\u{7f}😀": {}, "n": null, "l": [], "b": [true, {"x": "y"}]});
-        let code = "import json,sys; v=json.loads(sys.stdin.buffer.read()); sys.stdout.reconfigure(encoding='utf8',newline='\\n'); print(json.dumps(v)); print(json.dumps(v,separators=(',',':'))); print(json.dumps(v,ensure_ascii=False)); print(json.dumps(v,indent=1,ensure_ascii=False))";
-        let done = crate::leash::Program::new("python").args(["-I", "-c", code]).input(v.to_string().into()).out(crate::leash::Out::Kept).run().unwrap();
-        assert_eq!(format!("{}\n{}\n{}\n{}\n", dumps(&v), compact(&v), readable(&v), indented(&v, 1, false)), String::from_utf8(done.out).unwrap());
+        assert_eq!(format!("{}\n{}\n{}\n{}\n", dumps(&v), compact(&v), readable(&v), indented(&v, 1, false)), include_str!("../tests/json.txt"));
     }
 }

@@ -18,7 +18,7 @@ use crate::common::{Res, any_text, ending, plain, stem, tail, write_plain, write
 use crate::leash::{Out, Problem, Program as Run};
 use crate::lift::{self, Known, Program};
 use crate::source::re;
-use crate::{cmd, common, compare, json as python, leash, roms};
+use crate::{cmd, common, compare, json as python, leash, packed, roms};
 
 /// Functions that one recorder does, one after the other.
 const PIECE: usize = 12;
@@ -42,8 +42,8 @@ pub struct Function {
     pub c: String,
     /// Name, address, size and kind of what the pseudo-C names.
     pub memory: Vec<(String, u64, u64, String)>,
-    gives: Vec<String>,
-    takes: Vec<String>,
+    pub gives: Vec<String>,
+    pub takes: Vec<String>,
 }
 
 pub type Functions = BTreeMap<u64, Function>;
@@ -59,7 +59,7 @@ pub fn engine() -> Res<PathBuf> {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let root = common::root()?;
     let processor = root.join("headless").join("gba").join("mgba");
-    let code: Vec<PathBuf> = std::iter::once(root.join("rom_engine").join("record.c")).chain(["arm.c", "isa-arm.c", "isa-thumb.c"].map(|n| processor.join("src").join("arm").join(n))).collect();
+    let code: Vec<PathBuf> = std::iter::once(packed::folder(&root)?.join("rom_engine").join("record.c")).chain(["arm.c", "isa-arm.c", "isa-thumb.c"].map(|n| processor.join("src").join("arm").join(n))).collect();
     if let Some(missing) = code.iter().find(|x| !x.is_file()) {
         let place = processor.parent().unwrap();
         return Err(format!("{} is missing. The recorder needs the source of the GBA emulator in {}: python {}", missing.display(), place.display(), place.join("build.py").display()));
@@ -760,7 +760,7 @@ fn drafts(whole: &Whole, mine: &[&Function]) -> Value {
 /// The console's memory, and the same guide as the local models get, for whoever ports a card by hand. Only what changed is written: cargo goes by the time of a file.
 pub fn shared_files(project: &Path) -> Res<()> {
     let guide = &SYSTEM[SYSTEM.find("How the Rust project works:").unwrap()..SYSTEM.find("\n- Answer with one").unwrap()];
-    let gba = common::root()?.join("rom_files/gba.rs");
+    let gba = packed::folder(&common::root()?)?.join("rom_files").join("gba.rs");
     for (file, text) in [("gba.rs", std::fs::read(&gba).map_err(said(&gba))?), ("GUIDE.md", format!("# How to port a function of the ROM\n\n{guide}\n").into_bytes())] {
         let file = project.join("src").join(file);
         if std::fs::read(&file).ok().as_ref() != Some(&text) {
@@ -810,3 +810,7 @@ pub fn keep_whole(data: &mut Value, made: &mut Value) {
     }
     part(data, "why_manual");
 }
+
+#[cfg(test)]
+#[path = "rom_calls_tests.rs"]
+mod tests;

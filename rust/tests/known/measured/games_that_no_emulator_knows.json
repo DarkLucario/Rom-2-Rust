@@ -1,0 +1,12 @@
+{
+  "emulate game.sfc": [
+    1,
+    "Check failed: Give the ROM first. It can be a file with one of these endings: .gba .nds .iso .cso .pbp .3ds .cci .cxi .3dsx .chd .zso\n",
+    ""
+  ],
+  "emulate game.gba --out x": [
+    1,
+    "Check failed: TEMP\\headless\\gba\\gba-headless.exe is missing. Make it with: python TEMP\\headless\\gba\\build.py\n",
+    ""
+  ]
+}

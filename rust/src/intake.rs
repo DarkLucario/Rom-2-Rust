@@ -15,13 +15,13 @@ use sha2::{Digest, Sha256};
 use crate::bytes::{cut, hex, short, u16_at, u32_at, u32_be};
 use crate::common::{self, Res, ending, file_name, stem, tail, write_text};
 use crate::emulate::disc_system;
-use crate::{flame, json as text, record};
+use crate::{flame, json as text, packed, record};
 
 pub type Facts = Map<String, Value>;
 
 /// What platforms.json says about it.
-pub fn platform(root: &Path, id: &str) -> Res<Value> {
-    let all: Value = serde_json::from_str(&common::read_text(&root.join("platforms.json"))?).map_err(|e| format!("platforms.json: {e}"))?;
+pub fn platform(id: &str) -> Res<Value> {
+    let all: Value = serde_json::from_str(packed::text("platforms.json")?).map_err(|e| format!("platforms.json: {e}"))?;
     all["platforms"].as_array().into_iter().flatten().find(|p| p["id"] == id).cloned().ok_or_else(|| format!("platforms.json has no {id}."))
 }
 
@@ -414,7 +414,7 @@ pub fn write_intake(root: &Path, path: &Path, folder: Option<&Path>) -> Res<Path
     }
     let sha = sha256_file(&src)?;
     let (id, mut facts) = detect_platform(&src)?;
-    let meta = platform(root, id)?;
+    let meta = platform(id)?;
     let aapt = common::android_sdk()?.join("build-tools/36.0.0/aapt.exe");
     if id == "apk" && aapt.is_file() {
         facts.extend(apk_facts(root, &src, &aapt)?);

@@ -1,0 +1,33 @@
+{
+  "split @game.gba @work": [
+    0,
+    "\nData: 49 pieces, 0 of them packed (0 bytes, 0 unpacked).  bytes.\nlogic     0/1 done (matches the original), about 1,928 tokens of source\nWork folder: PLACE\\work\nProgress map for the user (updates itself): PLACE\\work\\PROGRESS.html\n",
+    ""
+  ],
+  "run @work @port --models none": [
+    0,
+    "TIME  Run: without a model\nTIME  recovered-c-001\nTIME    Written without a model: 12 of 12 functions. 12 of the card's 12 match now\nTIME    Done: recovered-c-001, all of it matches the original.\nTIME    done, N min\nTIME  No cards are left. This run: 1 done, 0 set aside, N hours.\nEvery card had its turn. When none is set aside any more, the last step of the pipeline is to test the whole program: see \"The last step\" in the README.\nlogic     1/1 done (matches the original), about 1,928 tokens of source\n",
+    ""
+  ],
+  "console @port": [
+    0,
+    "Written: src/console/, the GBA around the port, and src/bin/headless.rs, which plays it without a window.\nPlay: cargo run --release --bin headless -- game.gba --out port --frames 3000 --input keys.txt   (in \"PLACE\\port\")\nThe original, with the same files: rom2rust emulate game.gba --out original --frames 3000 --input keys.txt\n",
+    ""
+  ],
+  "files port/src": {
+    "GUIDE.md": "d6ffcbdfa84e",
+    "bin/headless.rs": "e339c77f64c6",
+    "console/mod.rs": "259e07990479",
+    "console/picture.rs": "a packed file as it is",
+    "console/sound.rs": "a packed file as it is",
+    "gba.rs": "f3e0a08d3231",
+    "lib.rs": "7cb33137f265",
+    "port_recovered_c_001.rs": "52582bbe4d1d",
+    "rom_calls.rs": "ec5fc63c87d9"
+  },
+  "console @port (2)": [
+    0,
+    "Written: src/console/, the GBA around the port, and src/bin/headless.rs, which plays it without a window.\nPlay: cargo run --release --bin headless -- game.gba --out port --frames 3000 --input keys.txt   (in \"PLACE\\port\")\nThe original, with the same files: rom2rust emulate game.gba --out original --frames 3000 --input keys.txt\n",
+    ""
+  ]
+}

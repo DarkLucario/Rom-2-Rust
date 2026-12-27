@@ -1,0 +1,21 @@
+{
+  "translate @double.py --model Quick --yes": [
+    3,
+    "Language: Python\nRunning the original to see what it does...\n  4 test run(s) recorded\nTranslating...\n  Quick, attempt 1: writing...\n    written in N s, compiling...\n    compiles; 2 of 4 test runs match. For example:\n      Arguments: [\"7\"]\n      Standard input: \"\"\n      First difference, output line 1:\n        original: \"14\"\n        Rust:     \"11\"\n  Quick, attempt 2: writing...\n    written in N s, compiling...\n    compiles; 2 of 4 test runs match. For example:\n      Arguments: [\"7\"]\n      Standard input: \"\"\n      First difference, output line 1:\n        original: \"14\"\n        Rust:     \"11\"\n  Quick, attempt 3: writing...\n    written in N s, compiling...\n    compiles; 2 of 4 test runs match. For example:\n      Arguments: [\"7\"]\n      Standard input: \"\"\n      First difference, output line 1:\n        original: \"14\"\n        Rust:     \"11\"\n\nDIFFERENT: It builds, but 2 of 4 test runs differ from the original.\nSaved: PLACE\\double_rs\n",
+    ""
+  ],
+  "questions": [
+    "f9fac3ef943b",
+    "bc0390ec41e3",
+    "aa9fa7f32eee",
+    "aa9fa7f32eee"
+  ],
+  "files ": {
+    "double.py": "30e0eca90f9e",
+    "double_rs/Cargo.toml": "e944baf124bb",
+    "double_rs/REPORT.md": "693cf33f3019",
+    "double_rs/cases.jsonl": "ebcd7e514e6c",
+    "double_rs/original/double.py": "30e0eca90f9e",
+    "double_rs/src/main.rs": "193fe20cd26b"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "translate @double.py --model Quick --no-run": [
+    2,
+    "Language: Python\nTranslating...\n  Quick, attempt 1: writing...\n    written in N s, compiling...\n    compiles\n\nCOMPILES ONLY: It builds, but it was not compared with the original. Nothing was run because of --no-run.\nSaved: PLACE\\double_rs\n",
+    ""
+  ],
+  "questions": [
+    "bc0390ec41e3"
+  ],
+  "files ": {
+    "double.py": "30e0eca90f9e",
+    "double_rs/Cargo.toml": "e944baf124bb",
+    "double_rs/REPORT.md": "e385313176b8",
+    "double_rs/original/double.py": "30e0eca90f9e",
+    "double_rs/src/main.rs": "e99d046f7f00"
+  }
+}

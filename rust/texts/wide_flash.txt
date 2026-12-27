@@ -1,0 +1,5 @@
+Flash draws shapes, so it can show more without losing sharpness.
+1. Use the stage's height for the scale. The extra room is left and right of the stage.
+2. Things that wait beside the stage become visible. Hide them until they enter, or extend the background.
+3. Place buttons and scores with `wide::hud`.
+4. If the background ends at the stage's edge, extend it with its own colour or pattern.

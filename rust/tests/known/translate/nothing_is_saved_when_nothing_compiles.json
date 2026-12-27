@@ -1,0 +1,15 @@
+{
+  "translate @double.py --model Quick --no-run": [
+    1,
+    "Language: Python\nTranslating...\n  Quick, attempt 1: writing...\n    written in N s, compiling...\n    2 compiler error(s)\n  Quick, attempt 2: writing...\n    written in N s, compiling...\n    2 compiler error(s)\n  Quick, attempt 3: writing...\n    written in N s, compiling...\n    2 compiler error(s)\n\nFAILED: no version compiled. Nothing was saved.\nLast problem: No attempt compiled.\n",
+    ""
+  ],
+  "questions": [
+    "bc0390ec41e3",
+    "f64b85a471f6",
+    "f64b85a471f6"
+  ],
+  "files ": {
+    "double.py": "30e0eca90f9e"
+  }
+}

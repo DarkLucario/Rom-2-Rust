@@ -700,13 +700,19 @@ fn free_disk(folder: &Path) -> u64 {
 }
 
 /// The original and the shared files must be as the pipeline left them, and the drive must not fill up.
-fn guard(dest: &Path, project: &Path, say: &Say) -> Fit<()> {
+/// Old test programs, if there are more bytes of them than this.
+fn clear_old(project: &Path, most: u64, say: &Say) -> Fit<()> {
     let built: u64 = crate::common::all_below(&project.join("target").join("debug")).iter().filter_map(|p| p.metadata().ok()).map(|m| m.len()).sum();
-    if built > BUILT || built > BUILT / 8 && free_disk(project) < 2 * FREE {
+    if built > most || built > most / 8 && free_disk(project) < 2 * FREE {
         let done = leash::apart(&cmd!["cargo", "clean", "--offline", "--profile", "dev"], project, 600)?;
         say(&if done.code == 0 { format!("  Cleared {:.0} GB of old test programs. Cargo builds them again when they are needed.", built as f64 / (1u64 << 30) as f64) }
             else { format!("  Could not clear old test programs: {}", head(leash::lines(&done.err).trim(), 300)) });
     }
+    Ok(())
+}
+
+fn guard(dest: &Path, project: &Path, say: &Say) -> Fit<()> {
+    clear_old(project, BUILT, say)?;
     let free = free_disk(project);
     if free < FREE {
         return Err(Trouble::Stop(format!("Only {:.0} GB is free on this drive. Make room, then start the run again.", free as f64 / (1u64 << 30) as f64)));
@@ -1289,5 +1295,44 @@ mod tests {
         for (word, there) in [("pub x:", true), ("pub y:", false), ("zed", false), ("filler3:", false), ("//   GetConfig_SPEED() -> u32", true), ("GetConfig_SLOW() -> u32", false), ("GetConfig(SLOW)", false)] {
             assert_eq!(text.contains(word), there, "{word}: {text}");
         }
+    }
+
+    #[test]
+    fn the_question_has_what_a_macro_stands_for_and_the_new_names() {
+        let t = tempfile::tempdir().unwrap();
+        let types = t.path().join("c_types.rs");
+        std::fs::write(&types, "").unwrap();
+        let port = Port::new("use crate::x;\n//   sColors__x.get(): *mut [u8; 3]   // sColors in the C\n//   sOther__x.get(): *mut u8\n//   Make_(size: u32) -> u8\n//   Take(size: u32) -> u8\n//   #define Make(size) Make_(size, 1)\n//   Fill(0, gMen(1), 8) => { Set(1 | 4); }\nconst A_B: i32 = 1;\n// The original, line 1:\n//   int F(int a) { return a; }\npub unsafe extern \"C-unwind\" fn F(a: i32) -> i32 {\n    todo!(\"port F\")\n}\n");
+        let text = Guide::new(&port, serde_json::json!({"F": [1, "int F(int a) { return Make(sColors[a]); Fill(0, gMen(1),\n 8); }"]}), &types).unwrap().about(&port, &["F".into()], None);
+        for (word, there) in [("sColors__x.get()", true), ("//   Make_(size", true), ("//   Fill(0, gMen(1), 8) => { Set(1 | 4); }", true), ("sOther", false), ("Take(", false)] {
+            assert_eq!(text.contains(word), there, "{word}: {text}");
+        }
+    }
+
+    #[test]
+    fn old_test_programs_are_cleared() {
+        let t = tempfile::tempdir().unwrap();
+        let (toy, said) = (t.path().join("toy"), Mutex::new(vec![]));
+        assert!(std::process::Command::new("cargo").args(["new", "--lib", "--vcs", "none"]).arg(&toy).output().unwrap().status.success());
+        let old = toy.join("target").join("debug").join("old-program.exe");
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        std::fs::write(toy.join("target").join("CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55\n").unwrap();
+        std::fs::write(&old, [b'x'; 1000]).unwrap();
+        let say = |x: &str| said.lock().unwrap().push(x.to_owned());
+        assert!(clear_old(&toy, BUILT, &say).is_ok() && old.is_file());
+        assert!(clear_old(&toy, 500, &say).is_ok() && !old.exists(), "{said:?}");
+        assert!(said.lock().unwrap()[0].contains("Cleared") && toy.join("src/lib.rs").is_file());
+    }
+
+    #[test]
+    fn the_startup_entry_only_starts_the_same_run() {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(t.path().join("Microsoft/Windows/Start Menu/Programs/Startup")).unwrap();
+        unsafe { std::env::set_var("APPDATA", t.path()) }; // nothing else in these tests asks for it
+        let dest = t.path().join("My Game").join("cards");
+        let file = after_reboot(Path::new("C:/tools"), &dest, &["x", "C:/My Game/port", "--after-reboot"].map(String::from)).unwrap();
+        assert_eq!(file_name(&file), "rom2rust My-Game.cmd");
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains(&format!("rom2rust.cmd\" run \"{}\" \"C:/My Game/port\" --after-reboot", dest.display())), "{text}");
     }
 }

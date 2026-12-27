@@ -1,0 +1,7 @@
+{
+  "bench TEMP\\a.json TEMP\\b.json": [
+    0,
+    "Metric                       Baseline         Rust   Speedup/Ratio  Status\n--------------------------------------------------------------------------\na                                1.00         1.00           1.00x  EQUAL\nb                                2.00         1.00           2.00x  FASTER\né                             3000.00         1.00        3000.00x  FASTER\n",
+    ""
+  ]
+}

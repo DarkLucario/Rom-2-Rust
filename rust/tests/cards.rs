@@ -6,21 +6,21 @@ use serde_json::{Value, json};
 const STATUS: &str = "cards/.rom2rust/status.json";
 const CARDS: &str = "cards/.rom2rust/cards.json";
 
-fn split(p: &Pair) -> Vec<Value> {
+fn split(p: &Project) -> Vec<Value> {
     let said = p.go(&["split", "@src", "@cards"]);
     assert_eq!(said.code, 0, "{said:?}");
     p.same_files("cards");
     p.json(CARDS)["cards"].as_array().unwrap().clone()
 }
 
-fn made(files: &[(&str, &str)]) -> (Pair, Vec<Value>) {
-    let p = Pair::new();
+fn made(files: &[(&str, &str)]) -> (Project, Vec<Value>) {
+    let p = Project::new();
     files.iter().for_each(|(f, text)| p.write(&format!("src/{f}"), text));
     let cards = split(&p);
     (p, cards)
 }
 
-fn game() -> (Pair, Vec<Value>) {
+fn game() -> (Project, Vec<Value>) {
     made(&[("a_main.c", "#include \"math.h\"\nint run_game(int x)\n{\n    return clamp_it(x) + 1;\n}\n"), ("z_math.c", "int clamp_it(int v)\n{\n    if (v > 9) { return 9; }\n    return v;\n}\n"),
         ("draw.c", "void draw_all(void)\n{\n    REG_DISPCNT = 1; REG_BG0CNT = 2; REG_BLDCNT = run_game(1);\n}\n"), ("table.c", &format!("const short gCurve[] = {{\n{}}};\n", "    1, 2, 3, 4,\n".repeat(50)))])
 }
@@ -29,14 +29,14 @@ fn id<'a>(cards: &'a [Value], file: &str) -> &'a str {
     cards.iter().find(|c| c["file"] == file).unwrap()["id"].as_str().unwrap()
 }
 
-fn work(p: &Pair, args: &[&str]) -> Said {
+fn work(p: &Project, args: &[&str]) -> Said {
     let args: Vec<&str> = ["work", "@cards"].into_iter().chain(args.iter().copied()).collect();
     let said = p.go(&args);
     p.same_files("cards");
     said
 }
 
-fn mark(p: &Pair, all: &[(&str, Value)]) {
+fn mark(p: &Project, all: &[(&str, Value)]) {
     let all: serde_json::Map<String, Value> = all.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
     p.write(STATUS, &Value::Object(all).to_string());
 }
@@ -143,12 +143,10 @@ fn a_new_rule_opens_the_cards_it_changes() {
     mark(&p, &cards.iter().map(|c| (c["id"].as_str().unwrap(), json!({"state": "done", "proven": true}))).collect::<Vec<_>>());
     let rule = |more: &str| p.write("prepare.py", &format!("import sys\nt=open(sys.argv[1]).read()\n{more}open(sys.argv[2],\"w\").write(t)\n"));
     rule("");
-    for which in ["new", "old"] {
-        let file = p.place(which).join(CARDS);
-        let mut data: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-        data["prepare"] = p.place(which).join("prepare.py").to_str().unwrap().into();
-        std::fs::write(file, data.to_string()).unwrap();
-    }
+    let file = p.place().join(CARDS);
+    let mut data: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    data["prepare"] = p.place().join("prepare.py").to_str().unwrap().into();
+    std::fs::write(file, data.to_string()).unwrap();
     p.crate_at("toy");
     let run = || { let said = p.go(&["run", "@cards", "@toy", "--models", "none", "--cards", "0"]); p.same_files("cards"); said.out };
     run();

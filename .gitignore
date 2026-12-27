@@ -2,7 +2,7 @@ __pycache__/
 target/
 /output/
 /tools/
-# ROMs and saves never go in here. tests/test_no_roms.py looks at the content too
+# ROMs and saves never go in here. rust/tests/no_roms.rs looks at the content too
 *.gba
 *.agb
 *.mb

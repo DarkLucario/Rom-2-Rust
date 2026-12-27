@@ -1,0 +1,102 @@
+{
+  "split @orig @cards": [
+    0,
+    "logic     0/1 done (matches the original), about 115 tokens of source\nWork folder: PLACE\\cards\nProgress map for the user (updates itself): PLACE\\cards\\PROGRESS.html\n",
+    ""
+  ],
+  "history @ on": [
+    0,
+    "PLACE has a history now. It stays on this PC.\nSNAPSHOT  TIME  Start of the history\ncount KiB, in-pack: 0, packs: 0, size-pack: 0 bytes, prune-packable: 0, garbage: 0, size-garbage: 0 bytes\nSee a change:      git -C \"PLACE\" show NUMBER\nGet one file back: git -C \"PLACE\" restore --source NUMBER -- FILE\n",
+    ""
+  ],
+  "run @cards @toy --models Quick --group Rom": [
+    0,
+    "TIME  Run: Quick. Only the group Rom.\nTIME  src-rom-c-001 with Quick\nTIME    3 of 4 functions match. Low: Return value: original 0 (0x0), port 7 (0x7)\nTIME    3 of 4 functions match. Low: Return value: original 0 (0x0), port 7 (0x7)\nTIME    3 of 4 functions match. Low: Return value: original 0 (0x0), port 7 (0x7)\nTIME    3 of 4 functions match. Low: Return value: original 0 (0x0), port 7 (0x7)\nTIME    3 of 4 functions match. Low: Return value: original 0 (0x0), port 7 (0x7)\nTIME    3 of 4 functions match. Low: Return value: original 0 (0x0), port 7 (0x7)\nTIME    failed, N min\nTIME  No cards are left. This run: 0 done, 1 set aside, N hours.\nEvery card had its turn. When none is set aside any more, the last step of the pipeline is to test the whole program: see \"The last step\" in the README.\nlogic     0/1 done (matches the original), 1 blocked, about 115 tokens of source\n",
+    ""
+  ],
+  "questions": [
+    "4131e7590af8",
+    "b7ce6ad48663",
+    "b7ce6ad48663",
+    "c0adbaf3d800",
+    "c0adbaf3d800",
+    "b7ce6ad48663"
+  ],
+  "run @cards @toy --models Quick,Slow": [
+    0,
+    "TIME  Run: Quick, then Slow\nTIME  src-rom-c-001 with Slow\nTIME    3 of 4 functions match. Low: Return value: original 0 (0x0), port 7 (0x7)\nTIME    3 of 4 functions match. Low: Return value: original 0 (0x0), port 7 (0x7)\nTIME    3 of 4 functions match. Low: Return value: original 0 (0x0), port 7 (0x7)\nTIME    3 of 4 functions match. Low: Return value: original 0 (0x0), port 7 (0x7)\nTIME    3 of 4 functions match. Low: Return value: original 0 (0x0), port 7 (0x7)\nTIME    failed, N min\nTIME  No cards are left. This run: 0 done, 1 set aside, N hours.\nEvery card had its turn. When none is set aside any more, the last step of the pipeline is to test the whole program: see \"The last step\" in the README.\nlogic     0/1 done (matches the original), 1 blocked, about 115 tokens of source\n",
+    ""
+  ],
+  "questions (2)": [
+    "3fef669b8955",
+    "3fef669b8955",
+    "3d4dd259c25b",
+    "3fef669b8955"
+  ],
+  "files ": {
+    ".gitattributes": "705fd4d6451a",
+    ".gitignore": "c938fcf5cd21",
+    "cards/.rom2rust/aside/port_src_rom_c_001.rs": "ba623e4bb589",
+    "cards/.rom2rust/cards.json": "fe97562309dd",
+    "cards/.rom2rust/compare/src-rom-c-001/code.json": "a8e388bbeacd",
+    "cards/.rom2rust/compare/src-rom-c-001/drafts.json": "8320eb3eb94e",
+    "cards/.rom2rust/compare/src-rom-c-001/original_src_rom_c_001.rs": "0c13a7bd27d7",
+    "cards/.rom2rust/compare/src-rom-c-001/stub.rs": "1f49379d9931",
+    "cards/.rom2rust/lock": "e3b0c44298fc",
+    "cards/.rom2rust/log.jsonl": "76bae882bf81",
+    "cards/.rom2rust/now.js": "4ae13210814f",
+    "cards/.rom2rust/progress.js": "9ff6ac1e9247",
+    "cards/.rom2rust/run/src-rom-c-001.json": "c83562d3baa9",
+    "cards/.rom2rust/run.lock": "e3b0c44298fc",
+    "cards/.rom2rust/run.log": "782ba3f8ff66",
+    "cards/.rom2rust/status.json": "cba2563cd0da",
+    "cards/PROGRESS.html": "82dce08430e2",
+    "cards/START-HERE.md": "905459611aa8",
+    "opencode.json": "fe41b4b6e619",
+    "orig/src/rom.c": "0ebd4badcbcd",
+    "toy/Cargo.lock": "ed6ef14733ba",
+    "toy/Cargo.toml": "3a973e0535fe",
+    "toy/src/c_calls.rs": "6515d86f469b",
+    "toy/src/c_globals.rs": "18fcea196384",
+    "toy/src/c_types.rs": "978e549afef1",
+    "toy/src/lib.rs": "42c2e9da6b60"
+  },
+  "run @cards @toy --models Quick,Slow (2)": [
+    0,
+    "TIME  Run: Quick, then Slow\nTIME  src-rom-c-001 with Quick\nTIME    3 of 4 functions match. Low: Return value: original 0 (0x0), port 7 (0x7)\nTIME    Done: src-rom-c-001, all of it matches the original.\nTIME    done, N min\nTIME  No cards are left. This run: 1 done, 0 set aside, N hours.\nEvery card had its turn. When none is set aside any more, the last step of the pipeline is to test the whole program: see \"The last step\" in the README.\nlogic     1/1 done (matches the original), about 115 tokens of source\n",
+    ""
+  ],
+  "questions (3)": [
+    "b7ce6ad48663"
+  ],
+  "files  (2)": {
+    ".gitattributes": "705fd4d6451a",
+    ".gitignore": "c938fcf5cd21",
+    "cards/.rom2rust/aside/port_src_rom_c_001.rs": "ba623e4bb589",
+    "cards/.rom2rust/cards.json": "66e30e8979bc",
+    "cards/.rom2rust/compare/src-rom-c-001/code.json": "a8e388bbeacd",
+    "cards/.rom2rust/compare/src-rom-c-001/drafts.json": "8320eb3eb94e",
+    "cards/.rom2rust/compare/src-rom-c-001/original_src_rom_c_001.rs": "0c13a7bd27d7",
+    "cards/.rom2rust/compare/src-rom-c-001/stub.rs": "1f49379d9931",
+    "cards/.rom2rust/lock": "e3b0c44298fc",
+    "cards/.rom2rust/log.jsonl": "c9ee7956371c",
+    "cards/.rom2rust/now.js": "4ae13210814f",
+    "cards/.rom2rust/progress.js": "d74609195851",
+    "cards/.rom2rust/run/src-rom-c-001.json": "2bd1f380d564",
+    "cards/.rom2rust/run.lock": "e3b0c44298fc",
+    "cards/.rom2rust/run.log": "9381919c0245",
+    "cards/.rom2rust/status.json": "75ef493ec64d",
+    "cards/PROGRESS.html": "82dce08430e2",
+    "cards/START-HERE.md": "905459611aa8",
+    "opencode.json": "fe41b4b6e619",
+    "orig/src/rom.c": "0ebd4badcbcd",
+    "toy/Cargo.lock": "ed6ef14733ba",
+    "toy/Cargo.toml": "3a973e0535fe",
+    "toy/src/c_calls.rs": "6515d86f469b",
+    "toy/src/c_globals.rs": "18fcea196384",
+    "toy/src/c_types.rs": "978e549afef1",
+    "toy/src/lib.rs": "6bc39bed401d",
+    "toy/src/port_src_rom_c_001.rs": "0dc1e8c3dbdc",
+    "toy/tests/original_src_rom_c_001.rs": "0c13a7bd27d7"
+  }
+}

@@ -706,7 +706,7 @@ static int isBridge(u32 pc) {
 }
 
 /* BITS says which parts that the function should not look at get a second kind of garbage: registers 0 to 12, the free stack, the stack above.
- * With PORT the registers that a function has to give back are 0, as in the Rust of lift.py. */
+ * With PORT the registers that a function has to give back are 0, as in the Rust of lift.rs. */
 enum { PORT = 1 << 15 };
 static void play(const struct Case* c, u32 bits) {
 	static u8 real[DEEPEST + ABOVE], old[MAX_POKES][4];

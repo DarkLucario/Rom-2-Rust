@@ -1,0 +1,800 @@
+{
+  "psp.iso": [
+    "psp",
+    {
+      "container_bytes": 75776,
+      "container_format": "ISO 9660 (PSP)",
+      "main_program": {
+        "EBOOT.BIN": "encrypted",
+        "BOOT.BIN": "blank"
+      },
+      "readable_modules": 1,
+      "readable_module_bytes": 3004,
+      "encrypted_modules": 1,
+      "note": "BLOCKED: the main program is encrypted. This pipeline does not decrypt it. Only the readable modules can be studied."
+    }
+  ],
+  "ps3.iso": [
+    "ps3",
+    {
+      "container_bytes": 67584,
+      "container_format": "ISO 9660 (PS3)",
+      "note": "BLOCKED: retail PS3 programs (EBOOT.BIN) are encrypted. This pipeline does not decrypt them."
+    }
+  ],
+  "ps2.iso": [
+    "ps2",
+    {
+      "container_bytes": 67584,
+      "iso9660": true,
+      "volume_id": "VOLUME ONE"
+    }
+  ],
+  "ps1.bin": [
+    "ps1",
+    {
+      "container_bytes": 67584,
+      "iso9660": true,
+      "volume_id": "VOLUME ONE"
+    }
+  ],
+  "none.iso": [
+    "generic",
+    {
+      "container_bytes": 67584,
+      "iso9660": true,
+      "volume_id": "VOLUME ONE",
+      "note": "Disc image with no known console marker. Name the system before choosing a route."
+    }
+  ],
+  "box.iso": [
+    "xbox",
+    {
+      "container_bytes": 69632,
+      "container_format": "Xbox disc image"
+    }
+  ],
+  "a.gba": [
+    "gba",
+    {
+      "container_bytes": 1024,
+      "title": "TESTGAME",
+      "game_code": "",
+      "maker_code": ""
+    }
+  ],
+  "a.nds": [
+    "nds",
+    {
+      "container_bytes": 17408,
+      "title": "TESTGAME",
+      "game_code": "",
+      "maker_code": ""
+    }
+  ],
+  "a.nes": [
+    "nes",
+    {
+      "container_bytes": 16400,
+      "prg_banks_16k": 1,
+      "chr_banks_8k": 0,
+      "mapper": 4
+    }
+  ],
+  "a.md": [
+    "genesis",
+    {
+      "container_bytes": 16384,
+      "title": "",
+      "product_code": ""
+    }
+  ],
+  "h0.bin2": [
+    "swf",
+    {
+      "container_bytes": 4,
+      "swf_compression": "none",
+      "swf_version": 9
+    }
+  ],
+  "h1.bin2": [
+    "swf",
+    {
+      "container_bytes": 3,
+      "swf_compression": "zlib",
+      "swf_version": null
+    }
+  ],
+  "h2.bin2": [
+    "wasm",
+    {
+      "container_bytes": 8,
+      "wasm_version": 1
+    }
+  ],
+  "h3.bin2": [
+    "wasm",
+    {
+      "container_bytes": 4,
+      "wasm_version": null
+    }
+  ],
+  "h4.bin2": [
+    "exe",
+    {
+      "container_bytes": 100,
+      "arch": "x86_64"
+    }
+  ],
+  "h5.bin2": [
+    "exe",
+    {
+      "container_bytes": 72
+    }
+  ],
+  "h6.bin2": [
+    "ps1",
+    {
+      "container_bytes": 8
+    }
+  ],
+  "h7.bin2": [
+    "psp",
+    {
+      "container_bytes": 4,
+      "note": "BLOCKED: this PlayStation program is encrypted. The pipeline does not decrypt it."
+    }
+  ],
+  "h8.bin2": [
+    "ps3",
+    {
+      "container_bytes": 4,
+      "note": "BLOCKED: this PlayStation program is encrypted. The pipeline does not decrypt it."
+    }
+  ],
+  "h9.bin2": [
+    "macho",
+    {
+      "container_bytes": 4
+    }
+  ],
+  "h10.bin2": [
+    "wii",
+    {
+      "container_bytes": 4,
+      "container_format": "WBFS"
+    }
+  ],
+  "h11.bin2": [
+    "wii",
+    {
+      "container_bytes": 4,
+      "container_format": "RVZ"
+    }
+  ],
+  "h12.bin2": [
+    "switch",
+    {
+      "container_bytes": 4,
+      "container_format": "NSP/PFS0 (encrypted titles require user-supplied keys)"
+    }
+  ],
+  "h13.bin2": [
+    "psp",
+    {
+      "container_bytes": 4,
+      "container_format": "CSO"
+    }
+  ],
+  "h14.bin2": [
+    "psp",
+    {
+      "container_bytes": 4,
+      "container_format": "PBP (PS1/PSP container)"
+    }
+  ],
+  "h15.bin2": [
+    "n64",
+    {
+      "container_bytes": 84,
+      "byte_order": "byteswapped (v64)",
+      "title": "title here N64 game"
+    }
+  ],
+  "h16.bin2": [
+    "xbox",
+    {
+      "container_bytes": 72,
+      "note": "BLOCKED: this Xbox 360 program is encrypted. The pipeline does not decrypt it."
+    }
+  ],
+  "h17.bin2": [
+    "xbox",
+    {
+      "container_bytes": 64,
+      "container_format": "XEX2"
+    }
+  ],
+  "h18.bin2": [
+    "gamecube",
+    {
+      "container_bytes": 152,
+      "game_id": "",
+      "maker_code": "",
+      "disc_id": 0,
+      "version": 0,
+      "title": "CubeCubeCubeCubeCubeCubeCubeCubeCubeCubeCubeCubeCubeCubeCubeCube",
+      "region_code": ""
+    }
+  ],
+  "h19.bin2": [
+    "wii",
+    {
+      "container_bytes": 148,
+      "game_id": "",
+      "disc_id": 0,
+      "version": 0,
+      "title": "Wii Wii Wii Wii Wii Wii Wii Wii Wii Wii Wii Wii Wii Wii Wii Wii"
+    }
+  ],
+  "h20.bin2": [
+    "3ds",
+    {
+      "container_bytes": 260,
+      "container_format": "BIN2"
+    }
+  ],
+  "h21.bin2": [
+    "switch",
+    {
+      "container_bytes": 260,
+      "container_format": "XCI (encrypted titles require user-supplied keys)"
+    }
+  ],
+  "h22.bin2": [
+    "generic",
+    {
+      "container_bytes": 0
+    }
+  ],
+  "h23.bin2": [
+    "generic",
+    {
+      "container_bytes": 1
+    }
+  ],
+  "h24.bin2": [
+    "psp",
+    {
+      "container_bytes": 60,
+      "arch": "MIPS",
+      "elf_class": "32-bit",
+      "endian": "little"
+    }
+  ],
+  "h25.bin2": [
+    "ps2",
+    {
+      "container_bytes": 60,
+      "arch": "MIPS",
+      "elf_class": "32-bit",
+      "endian": "little"
+    }
+  ],
+  "h26.bin2": [
+    "ps3",
+    {
+      "container_bytes": 60,
+      "arch": "0x15",
+      "elf_class": "32-bit",
+      "endian": "big"
+    }
+  ],
+  "h27.bin2": [
+    "elf",
+    {
+      "container_bytes": 60,
+      "arch": "ARM32",
+      "elf_class": "32-bit",
+      "endian": "little"
+    }
+  ],
+  "h28.bin2": [
+    "elf",
+    {
+      "container_bytes": 60,
+      "arch": "0x63",
+      "elf_class": "32-bit",
+      "endian": "little"
+    }
+  ],
+  "e0.apk": [
+    "apk",
+    {
+      "container_bytes": 2304
+    }
+  ],
+  "s0.apk": [
+    "apk",
+    {
+      "container_bytes": 2
+    }
+  ],
+  "e1.aab": [
+    "apk",
+    {
+      "container_bytes": 2816
+    }
+  ],
+  "s1.aab": [
+    "apk",
+    {
+      "container_bytes": 2
+    }
+  ],
+  "e2.ipa": [
+    "macho",
+    {
+      "container_bytes": 2304
+    }
+  ],
+  "s2.ipa": [
+    "macho",
+    {
+      "container_bytes": 2
+    }
+  ],
+  "e3.dol": [
+    "gamecube",
+    {
+      "container_bytes": 2816
+    }
+  ],
+  "s3.dol": [
+    "gamecube",
+    {
+      "container_bytes": 2
+    }
+  ],
+  "e4.wbfs": [
+    "wii",
+    {
+      "container_bytes": 2304,
+      "container_format": "WBFS"
+    }
+  ],
+  "s4.wbfs": [
+    "wii",
+    {
+      "container_bytes": 2,
+      "container_format": "WBFS"
+    }
+  ],
+  "e5.rvz": [
+    "wii",
+    {
+      "container_bytes": 2816,
+      "container_format": "RVZ"
+    }
+  ],
+  "s5.rvz": [
+    "wii",
+    {
+      "container_bytes": 2,
+      "container_format": "RVZ"
+    }
+  ],
+  "e6.nro": [
+    "switch",
+    {
+      "container_bytes": 2304,
+      "container_format": "NRO (homebrew executable)"
+    }
+  ],
+  "s6.nro": [
+    "switch",
+    {
+      "container_bytes": 2,
+      "container_format": "NRO (homebrew executable)"
+    }
+  ],
+  "e7.nso": [
+    "switch",
+    {
+      "container_bytes": 2816,
+      "container_format": "NSO0"
+    }
+  ],
+  "s7.nso": [
+    "switch",
+    {
+      "container_bytes": 2,
+      "container_format": "NSO0"
+    }
+  ],
+  "e8.nsp": [
+    "switch",
+    {
+      "container_bytes": 2304,
+      "container_format": "NSP/PFS0 (encrypted titles require user-supplied keys)"
+    }
+  ],
+  "s8.nsp": [
+    "switch",
+    {
+      "container_bytes": 2,
+      "container_format": "NSP/PFS0 (encrypted titles require user-supplied keys)"
+    }
+  ],
+  "e9.xci": [
+    "switch",
+    {
+      "container_bytes": 2816,
+      "container_format": "XCI (encrypted titles require user-supplied keys)"
+    }
+  ],
+  "s9.xci": [
+    "switch",
+    {
+      "container_bytes": 2,
+      "container_format": "XCI (encrypted titles require user-supplied keys)"
+    }
+  ],
+  "e10.xex": [
+    "xbox",
+    {
+      "container_bytes": 2304,
+      "container_format": "XEX2"
+    }
+  ],
+  "s10.xex": [
+    "xbox",
+    {
+      "container_bytes": 2,
+      "container_format": "XEX2"
+    }
+  ],
+  "e11.xiso": [
+    "xbox",
+    {
+      "container_bytes": 2816,
+      "container_format": "XISO"
+    }
+  ],
+  "s11.xiso": [
+    "xbox",
+    {
+      "container_bytes": 2,
+      "container_format": "XISO"
+    }
+  ],
+  "e12.3ds": [
+    "3ds",
+    {
+      "container_bytes": 2304,
+      "container_format": "3DS"
+    }
+  ],
+  "s12.3ds": [
+    "3ds",
+    {
+      "container_bytes": 2,
+      "container_format": "3DS"
+    }
+  ],
+  "e13.cia": [
+    "3ds",
+    {
+      "container_bytes": 2816,
+      "container_format": "CIA"
+    }
+  ],
+  "s13.cia": [
+    "3ds",
+    {
+      "container_bytes": 2,
+      "container_format": "CIA"
+    }
+  ],
+  "e14.iso": [
+    "generic",
+    {
+      "container_bytes": 2304,
+      "note": "Disc image with no known console marker. Name the system before choosing a route."
+    }
+  ],
+  "s14.iso": [
+    "generic",
+    {
+      "container_bytes": 2,
+      "note": "Disc image with no known console marker. Name the system before choosing a route."
+    }
+  ],
+  "e15.cso": [
+    "psp",
+    {
+      "container_bytes": 2816,
+      "container_format": "CSO"
+    }
+  ],
+  "s15.cso": [
+    "psp",
+    {
+      "container_bytes": 2,
+      "container_format": "CSO"
+    }
+  ],
+  "e16.pbp": [
+    "psp",
+    {
+      "container_bytes": 2304,
+      "container_format": "PBP (PS1/PSP container)"
+    }
+  ],
+  "s16.pbp": [
+    "psp",
+    {
+      "container_bytes": 2,
+      "container_format": "PBP (PS1/PSP container)"
+    }
+  ],
+  "e17.dsi": [
+    "nds",
+    {
+      "container_bytes": 2816,
+      "title": "`m A L     O",
+      "game_code": "z",
+      "maker_code": "V"
+    }
+  ],
+  "s17.dsi": [
+    "generic",
+    {
+      "container_bytes": 2
+    }
+  ],
+  "e18.gbc": [
+    "gbc",
+    {
+      "container_bytes": 2304,
+      "title": "/  I  {n",
+      "cgb_flag": "0x45"
+    }
+  ],
+  "s18.gbc": [
+    "generic",
+    {
+      "container_bytes": 2
+    }
+  ],
+  "e19.gb": [
+    "gbc",
+    {
+      "container_bytes": 2816,
+      "title": "L   8Z    $  l",
+      "cgb_flag": "0x98"
+    }
+  ],
+  "s19.gb": [
+    "generic",
+    {
+      "container_bytes": 2
+    }
+  ],
+  "e20.z64": [
+    "n64",
+    {
+      "container_bytes": 2304,
+      "byte_order": "unknown",
+      "title": "S   E     /     <sYt"
+    }
+  ],
+  "s20.z64": [
+    "n64",
+    {
+      "container_bytes": 2,
+      "byte_order": "unknown",
+      "title": ""
+    }
+  ],
+  "e21.sfc": [
+    "snes",
+    {
+      "container_bytes": 2816,
+      "copier_header": false
+    }
+  ],
+  "s21.sfc": [
+    "snes",
+    {
+      "container_bytes": 2,
+      "copier_header": false
+    }
+  ],
+  "e22.smc": [
+    "snes",
+    {
+      "container_bytes": 2304,
+      "copier_header": false
+    }
+  ],
+  "s22.smc": [
+    "snes",
+    {
+      "container_bytes": 2,
+      "copier_header": false
+    }
+  ],
+  "e23.md": [
+    "genesis",
+    {
+      "container_bytes": 2816,
+      "title": "?    ?  +o XK  F |K R  1 '   X       ~    ;h 8",
+      "product_code": ";  oyK5 <X"
+    }
+  ],
+  "s23.md": [
+    "genesis",
+    {
+      "container_bytes": 2
+    }
+  ],
+  "e24.cdi": [
+    "dreamcast",
+    {
+      "container_bytes": 2304
+    }
+  ],
+  "s24.cdi": [
+    "dreamcast",
+    {
+      "container_bytes": 2
+    }
+  ],
+  "e25.gdi": [
+    "dreamcast",
+    {
+      "container_bytes": 2816
+    }
+  ],
+  "s25.gdi": [
+    "dreamcast",
+    {
+      "container_bytes": 2
+    }
+  ],
+  "e26.saturn": [
+    "saturn",
+    {
+      "container_bytes": 2304
+    }
+  ],
+  "s26.saturn": [
+    "saturn",
+    {
+      "container_bytes": 2
+    }
+  ],
+  "e27.cue": [
+    "ps1",
+    {
+      "container_bytes": 2816
+    }
+  ],
+  "s27.cue": [
+    "ps1",
+    {
+      "container_bytes": 2
+    }
+  ],
+  "e28.chd": [
+    "ps1",
+    {
+      "container_bytes": 2304
+    }
+  ],
+  "s28.chd": [
+    "ps1",
+    {
+      "container_bytes": 2
+    }
+  ],
+  "e29.bin": [
+    "ps1",
+    {
+      "container_bytes": 2816
+    }
+  ],
+  "s29.bin": [
+    "ps1",
+    {
+      "container_bytes": 2
+    }
+  ],
+  "e30.txt": [
+    "generic",
+    {
+      "container_bytes": 2304
+    }
+  ],
+  "s30.txt": [
+    "generic",
+    {
+      "container_bytes": 2
+    }
+  ],
+  "e31.GBA": [
+    "gba",
+    {
+      "container_bytes": 2816,
+      "title": "u   0 R   !",
+      "game_code": "*",
+      "maker_code": ""
+    }
+  ],
+  "s31.GBA": [
+    "generic",
+    {
+      "container_bytes": 2
+    }
+  ],
+  "e32.NDS": [
+    "nds",
+    {
+      "container_bytes": 2304,
+      "title": "Hp   K",
+      "game_code": "- =C",
+      "maker_code": "z"
+    }
+  ],
+  "s32.NDS": [
+    "generic",
+    {
+      "container_bytes": 2
+    }
+  ],
+  "intake TEMP\\a.gba": [
+    0,
+    "[gba] Game Boy Advance (GBA) | TESTGAME | strategy=static-recomp / asset-extract-plus-emu\nSHA-256: 2db6dd07bcf7a1411f2dccb8fddba217d7ad60c03c832a9fd116a93bc10d1efb\nFacts: {\"container_bytes\": 1024, \"title\": \"TESTGAME\", \"game_code\": \"\", \"maker_code\": \"\"}\nRE tools ready: rea (ghidra ARM)\nNot installed: mgba (oracle)\nWrote: TEMP\\output\\intake\\2db6dd07bcf7a1411f2dccb8fddba217d7ad60c03c832a9fd116a93bc10d1efb\n",
+    ""
+  ],
+  "intake of a.gba": {
+    "2db6dd07bcf7a1411f2dccb8fddba217d7ad60c03c832a9fd116a93bc10d1efb/oracle-schema.md": "f3c0972e2f04",
+    "2db6dd07bcf7a1411f2dccb8fddba217d7ad60c03c832a9fd116a93bc10d1efb/parity.md": "c21b642108f3",
+    "2db6dd07bcf7a1411f2dccb8fddba217d7ad60c03c832a9fd116a93bc10d1efb/port.toml": "d143ef3875e3",
+    "2db6dd07bcf7a1411f2dccb8fddba217d7ad60c03c832a9fd116a93bc10d1efb/reference.json": "d3370f446db4"
+  },
+  "intake TEMP\\psp.iso": [
+    0,
+    "[psp] PlayStation Portable (ISO / CSO / PBP) | psp | strategy=hle-runtime / recomp\nSHA-256: 7aefe931e43da549467e32ffaf3ddba47248e1f0bac421992370327ebb945aa1\nFacts: {\"container_bytes\": 75776, \"container_format\": \"ISO 9660 (PSP)\", \"main_program\": {\"EBOOT.BIN\": \"encrypted\", \"BOOT.BIN\": \"blank\"}, \"readable_modules\": 1, \"readable_module_bytes\": 3004, \"encrypted_modules\": 1, \"note\": \"BLOCKED: the main program is encrypted. This pipeline does not decrypt it. Only the readable modules can be studied.\"}\nRE tools ready: rea (ghidra MIPS)\nNot installed: ppsspp (oracle)\nWrote: TEMP\\output\\intake\\7aefe931e43da549467e32ffaf3ddba47248e1f0bac421992370327ebb945aa1\n",
+    ""
+  ],
+  "intake of psp.iso": {
+    "7aefe931e43da549467e32ffaf3ddba47248e1f0bac421992370327ebb945aa1/oracle-schema.md": "f3c0972e2f04",
+    "7aefe931e43da549467e32ffaf3ddba47248e1f0bac421992370327ebb945aa1/parity.md": "62e227582e64",
+    "7aefe931e43da549467e32ffaf3ddba47248e1f0bac421992370327ebb945aa1/port.toml": "91606fc4c8c3",
+    "7aefe931e43da549467e32ffaf3ddba47248e1f0bac421992370327ebb945aa1/reference.json": "e4379fd00039"
+  },
+  "intake TEMP\\h0.bin2": [
+    0,
+    "[swf] Adobe Flash (SWF) | h0 | strategy=bytecode-lift\nSHA-256: 8c6e19534198101dac9ef0e746798ed783214814f936bd988a85979f9426cada\nFacts: {\"container_bytes\": 4, \"swf_compression\": \"none\", \"swf_version\": 9}\nRE tools ready: ffdec\nNot installed: ruffle (oracle)\nWrote: TEMP\\output\\intake\\8c6e19534198101dac9ef0e746798ed783214814f936bd988a85979f9426cada\n",
+    ""
+  ],
+  "intake of h0.bin2": {
+    "8c6e19534198101dac9ef0e746798ed783214814f936bd988a85979f9426cada/oracle-schema.md": "f3c0972e2f04",
+    "8c6e19534198101dac9ef0e746798ed783214814f936bd988a85979f9426cada/parity.md": "ba048501fb03",
+    "8c6e19534198101dac9ef0e746798ed783214814f936bd988a85979f9426cada/port.toml": "d3c58ac0a400",
+    "8c6e19534198101dac9ef0e746798ed783214814f936bd988a85979f9426cada/reference.json": "c82c96922712"
+  },
+  "intake TEMP\\h22.bin2": [
+    0,
+    "[generic] Generic ISO / Binary | h22 | strategy=inspect-first\nSHA-256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\nFacts: {\"container_bytes\": 0}\nRE tools ready: rea (ghidra)\nWrote: TEMP\\output\\intake\\e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n",
+    ""
+  ],
+  "intake of h22.bin2": {
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855/oracle-schema.md": "f3c0972e2f04",
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855/parity.md": "d02ffc931f4f",
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855/port.toml": "ddbd780f0671",
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855/reference.json": "e36f78401b0a"
+  }
+}

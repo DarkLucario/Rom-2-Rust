@@ -1,12 +1,11 @@
 //! The list of platforms.
-use std::path::Path;
-
 use serde_json::Value;
 
-use crate::common::{Res, read_text};
+use crate::common::Res;
+use crate::packed;
 
-pub fn list(root: &Path) -> Res<()> {
-    let data: Value = serde_json::from_str(&read_text(&root.join("platforms.json"))?).map_err(|e| format!("platforms.json: {e}"))?;
+pub fn list() -> Res<()> {
+    let data: Value = serde_json::from_str(packed::text("platforms.json")?).map_err(|e| format!("platforms.json: {e}"))?;
     println!("{:<11} {:<38} {:<34} Extensions", "ID", "Platform", "Strategy");
     println!("{}", "-".repeat(104));
     for p in data["platforms"].as_array().ok_or("platforms.json has no list of platforms.")? {

@@ -16,7 +16,7 @@ use crate::listing;
 use crate::source::re;
 
 const EXTERNAL: u32 = 0x8000_0000;
-const RUNTIME: &str = include_str!("../../pipeline/c_data.rs");
+const RUNTIME: &str = include_str!("../texts/c_data.rs");
 /// What assembly files are written for.
 const CONSOLE_CPU: [(&str, &str); 1] = [("include/gba/io_reg.h", "armv4t-none-eabi")];
 
@@ -476,7 +476,7 @@ pub fn make(clang: &Path, flags: &[std::ffi::OsString], root: &Path, unit: &str,
         base.extend(listing::TARGET[1..].iter().map(Into::into));
         base.extend(cmd!["-w", "-iquote", main.parent().unwrap_or(root)]);
         base.extend_from_slice(flags);
-        base.extend(cmd!["-isystem", crate::common::root()?.join("compare_engine").join("compat")]);
+        base.extend(cmd!["-isystem", crate::packed::folder(&crate::common::root()?)?.join("compare_engine").join("compat")]);
         let source = work.join("unit.i");
         listing::ready(&base, &main, &source, root, prepare)?;
         (found, names) = declarations(&any_text(&source)?, cards, root)?;

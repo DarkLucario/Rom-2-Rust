@@ -1,0 +1,26 @@
+{
+  "split @src @cards": [
+    0,
+    "types     nothing to do: the pipeline writes them (3 header cards skipped)\nlogic     0/2 done (matches the original), about 39 tokens of source\ndata      0/1 done (matches the original), about 49,942 tokens of source\nWork folder: PLACE\\cards\nProgress map for the user (updates itself): PLACE\\cards\\PROGRESS.html\n",
+    ""
+  ],
+  "files cards": {
+    ".rom2rust/cards.json": "5d30ae0f1737",
+    ".rom2rust/progress.js": "49c829b09bd1",
+    ".rom2rust/status.json": "44136fa355b3",
+    "PROGRESS.html": "82dce08430e2",
+    "START-HERE.md": "905459611aa8"
+  },
+  "work @cards show z-c-001": [
+    0,
+    "CARD z-c-001  (logic, about 25 tokens)\nPort this logic with the same results, including overflow and error cases. Add tests with known inputs and outputs.\nRead only: PLACE\\src\\z.c\n  offset 1, limit 4\nDefines: zone\nUses: e-h-001 (written by the pipeline)\nFor anything it uses that is not done, declare the function signature and pass a small fake in the test. Do not port it here.\nNOT DEFINED in the split source: MAP_SECRET. Never invent a value. Find the file that defines them and finish with: done ID --values FILE -- cargo test NAME. If there is none, block the card.\nFIRST run: rom2rust original \"PLACE\\cards\" z-c-001 RUST_PROJECT\nIt writes the Rust function stubs, the types and a test that compares with the real original. Then you write only the bodies.\nBefore finishing, compare your port with the original line by line: every variable name, constant and table entry.\nNot finished until this prints Done: rom2rust work \"PLACE\\cards\" done z-c-001 -- cargo test --test original_z_c_001    (run in the Rust project)\nCannot be done: rom2rust work \"PLACE\\cards\" block z-c-001 REASON\n",
+    ""
+  ],
+  "files cards (2)": {
+    ".rom2rust/cards.json": "5d30ae0f1737",
+    ".rom2rust/progress.js": "49c829b09bd1",
+    ".rom2rust/status.json": "44136fa355b3",
+    "PROGRESS.html": "82dce08430e2",
+    "START-HERE.md": "905459611aa8"
+  }
+}

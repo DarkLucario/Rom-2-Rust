@@ -12,7 +12,7 @@ use crate::bytes::hex;
 use crate::cards::{DATA, load, needs, progress, save, strs, text, write_whole};
 use crate::common::{Res, any_text, ending, head, inside, resolve, resolve_new, stem, tail, write_text};
 use crate::source::re;
-use crate::{cmd, common, intake, json as plain, leash, relatives, rom_data, roms, sources};
+use crate::{cmd, common, intake, json as plain, leash, packed, relatives, rom_data, roms, sources};
 
 /// Tokens of original source for each card.
 pub const BUDGET: u64 = 5000;
@@ -23,7 +23,7 @@ const BRACE_LANGS: [&str; 12] = [".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hh
 const INDENT_LANGS: [&str; 2] = [".py", ".rb"];
 const RUST_ANYTHING: [(&str, &str); 12] = [(".c", "c"), (".go", "go"), (".java", "java"), (".kt", "kotlin"), (".cs", "csharp"), (".swift", "swift"), (".php", "php"),
     (".py", "python"), (".rb", "ruby"), (".js", "js"), (".mjs", "js"), (".ts", "ts")];
-const SKIP: [&str; 16] = [".git", ".gradle", ".idea", "build", "target", "node_modules", "out", "dist", "__pycache__", "vendor", "third_party", "test", "tests", "androidTest", "tools", "docs"];
+pub const SKIP: [&str; 16] = [".git", ".gradle", ".idea", "build", "target", "node_modules", "out", "dist", "__pycache__", "vendor", "third_party", "test", "tests", "androidTest", "tools", "docs"];
 const KEYWORDS: [&str; 18] = ["if", "for", "while", "switch", "return", "sizeof", "do", "else", "case", "catch", "synchronized", "new", "throw", "using", "lock", "foreach", "when", "defined"];
 re!(PLATFORM, concat!(
     r"\b(?:REG_\w+|Dma\w*Copy\w*|gMain\.vblank\w*|SetVBlankCallback|LoadPalette|sce(?:Gu|Ge|Ctrl|Audio|Display|Mpeg|Atrac|Power|Utility)\w*",
@@ -152,7 +152,7 @@ fn kind(code: &str, ext: &str) -> &'static str {
     if hits >= 3 && hits * 400 > code.chars().count() { "platform" } else { "logic" }
 }
 
-fn files(root: &Path, out: &mut Vec<PathBuf>) {
+pub fn files(root: &Path, out: &mut Vec<PathBuf>) {
     let (mut dirs, mut names) = (vec![], vec![]);
     for e in std::fs::read_dir(root).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
@@ -403,7 +403,7 @@ fn processors_ready(ghidra: &Path) {
 }
 
 /// A line of the plan for Ghidra, with the function's name when a related ROM has told it. Parts that share their addresses stay as they are.
-fn named(line: &str, known: &std::collections::BTreeMap<u64, String>) -> String {
+pub fn named(line: &str, known: &std::collections::BTreeMap<u64, String>) -> String {
     let mut parts: Vec<&str> = line.split('\t').collect();
     if parts[0] == "code" && parts.get(1) == Some(&"-") && parts.get(4) == Some(&"-") {
         parts[4] = u64::from_str_radix(parts[2].trim_start_matches("0x"), 16).ok().and_then(|at| known.get(&at)).map_or("-", |x| x);
@@ -447,7 +447,7 @@ pub fn decompile(binary: &Path, out: &Path, minutes: u64) -> Res<PathBuf> {
             notes.push(format!("{} functions have their names from the symbols of this ROM, or of a related one. `rom2rust identify` found them.", known.len()));
         }
     }
-    let mut cmd: Vec<OsString> = cmd![ghidra, tmp, "split", "-import", binary, "-scriptPath", root.join("ghidra_scripts")];
+    let mut cmd: Vec<OsString> = cmd![ghidra, tmp, "split", "-import", binary, "-scriptPath", packed::folder(&root)?.join("ghidra_scripts")];
     cmd.extend(before.into_iter().chain(after).map(OsString::from));
     cmd.extend(cmd!["-postScript", "ExportPseudoC.java", &target]);
     cmd.extend(is_rom.then(|| "rom".into()));
@@ -495,18 +495,24 @@ pub fn split(source: &Path, dest: Option<&Path>, budget: u64) -> Res<PathBuf> {
     if source.is_dir() && inside(&dest, &source) {
         return Err("Choose a work folder outside the original source.".into());
     }
+    let root = if source.is_file() { decompile(&source, &dest.join("recovered"), 60)? } else { source.clone() };
+    split_from(&source, &root, &dest, budget)?;
+    Ok(dest)
+}
+
+/// The same with the C that is already in `root`: that of the source itself, or what was recovered from it.
+pub fn split_from(source: &Path, root: &Path, dest: &Path, budget: u64) -> Res<()> {
     std::fs::create_dir_all(dest.join(DATA)).map_err(|e| format!("{}: {e}", dest.display()))?;
     let recovered = source.is_file();
-    let root = if recovered { decompile(&source, &dest.join("recovered"), 60)? } else { source.clone() };
-    let mut cards = make_cards(&root, budget, recovered)?;
+    let mut cards = make_cards(root, budget, recovered)?;
     if recovered {
-        rom_data::parts(&root, &source, &mut cards)?;
+        rom_data::parts(root, source, &mut cards)?;
     }
     if cards.is_empty() {
         return Err("No source files in a known language were found there.".into());
     }
     let had = dest.join(DATA).join("cards.json").is_file();
-    let (was, old) = if had { load(&dest)? } else { (json!({}), json!({})) };
+    let (was, old) = if had { load(dest)? } else { (json!({}), json!({})) };
     let key = |c: &Value| format!("{}{}", text(c, "sha256"), text(c, "file"));
     let before: HashMap<String, &str> = was["cards"].as_array().into_iter().flatten().map(|c| (key(c), text(c, "id"))).collect();
     let status: serde_json::Map<String, Value> = cards.iter().filter_map(|c| Some((text(c, "id").to_owned(), old.get(before.get(&key(c))?)?.clone()))).collect();
@@ -518,9 +524,9 @@ pub fn split(source: &Path, dest: Option<&Path>, budget: u64) -> Res<PathBuf> {
     write_whole(&dest.join(DATA).join("cards.json"), &plain::indented(&data, 1, true))?;
     write_text(&dest.join("START-HERE.md"), &format!("Run this to see the next card, and again after each one:\n\nrom2rust work \"{}\"\n\n\
         Do not port from memory or read the whole source. A card counts only when its `done` command prints Done.\n", dest.display()))?;
-    save(&dest, &status.into())?;
-    println!("{}", progress(&dest)?);
+    save(dest, &status.into())?;
+    println!("{}", progress(dest)?);
     println!("Work folder: {}", dest.display());
     println!("Progress map for the user (updates itself): {}", dest.join("PROGRESS.html").display());
-    Ok(dest)
+    Ok(())
 }

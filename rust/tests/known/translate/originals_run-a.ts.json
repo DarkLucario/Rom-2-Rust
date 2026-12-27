@@ -1,0 +1,19 @@
+{
+  "translate @a.ts --model Quick --yes --cases @cases.jsonl": [
+    0,
+    "Language: TypeScript\nRunning the original to see what it does...\n  1 test run(s) recorded\nTranslating...\n  Quick, attempt 1: writing...\n    written in N s, compiling...\n    compiles; 1 of 1 test runs match\n\nMATCHES: Same output and exit code as the original on all 1 test run(s).\nSaved: PLACE\\a_rs\n",
+    ""
+  ],
+  "questions": [
+    "6f425748a71f"
+  ],
+  "files ": {
+    "a.ts": "94bc51d2e3ff",
+    "a_rs/Cargo.toml": "65c493e92b38",
+    "a_rs/REPORT.md": "78c6d26b7216",
+    "a_rs/cases.jsonl": "6f2acdfd68de",
+    "a_rs/original/a.ts": "94bc51d2e3ff",
+    "a_rs/src/main.rs": "9ec2cbefa566",
+    "cases.jsonl": "8433d888f56a"
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "controller TEMP/./app/": [
+    1,
+    "Check failed: TEMP\\app is not a Rust project (no Cargo.toml and src).\n",
+    ""
+  ],
+  "game src/": [
+    1,
+    "Check failed: That folder is not empty. Choose a new one.\n",
+    ""
+  ]
+}

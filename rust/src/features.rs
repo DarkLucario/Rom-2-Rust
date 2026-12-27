@@ -180,5 +180,5 @@ pub fn of_project(dest: &Path, cards: &[&Value]) -> Value {
 
 /// The drawing part, for a page that has <!--FEATURES-->.
 pub fn page() -> String {
-    format!("<section id=\"features\" hidden></section>\n<script>\n{}</script>", include_str!("../../pipeline/features_draw.js"))
+    format!("<section id=\"features\" hidden></section>\n<script>\n{}</script>", include_str!("../texts/features_draw.js"))
 }

@@ -57,7 +57,7 @@ type Function = (u64, String, String, usize);
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Known {
     version: u32,
-    sha1: String,
+    pub sha1: String,
     file: String,
     platform: String,
     title: String,

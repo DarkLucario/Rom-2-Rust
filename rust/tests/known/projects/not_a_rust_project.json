@@ -1,0 +1,10 @@
+{
+  "controller TEMP\\new\\app": [
+    1,
+    "Check failed: TEMP\\new\\app is not a Rust project (no Cargo.toml and src).\n",
+    ""
+  ],
+  "files of controller app": {
+    "app/mine.txt": "2d711642b726"
+  }
+}

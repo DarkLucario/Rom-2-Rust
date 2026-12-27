@@ -1,0 +1,14 @@
+{
+  "game TEMP\\new\\2048": [
+    1,
+    "Check failed: The folder name becomes the app's name, so it must start with a letter.\n",
+    ""
+  ],
+  "files of game 2048": {},
+  "game TEMP\\new\\---": [
+    1,
+    "Check failed: The folder name becomes the app's name, so it must start with a letter.\n",
+    ""
+  ],
+  "files of game ---": {}
+}

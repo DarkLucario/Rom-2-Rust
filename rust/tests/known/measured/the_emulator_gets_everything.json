@@ -1,0 +1,20 @@
+{
+  "emulate TEMP\\test.gba --frames 20 --at 20 --input TEMP\\keys.txt --out TEMP\\new": [
+    0,
+    "20 frames in 0.N s\n",
+    ""
+  ],
+  "what it writes": [
+    "000020.png",
+    "000020.sav",
+    "end.sav",
+    "frames.tsv",
+    "log.txt",
+    "sound.wav"
+  ],
+  "emulate missing.gba --frames 5 --out TEMP\\new": [
+    1,
+    "",
+    "gba-headless: cannot open: missing.gba\n"
+  ]
+}

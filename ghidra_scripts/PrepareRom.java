@@ -1,4 +1,4 @@
-// Lays out a cartridge ROM in memory and marks where functions start. The plan is written by pipeline/roms.py.
+// Lays out a cartridge ROM in memory and marks where functions start. The plan is written by rust/src/roms.rs.
 //@category Rom-2-Rust
 import ghidra.app.cmd.disassemble.ArmDisassembleCommand;
 import ghidra.app.script.GhidraScript;
@@ -22,7 +22,7 @@ public class PrepareRom extends GhidraScript {
         spaces.put("-", normal);
         int functions = 0, failed = 0;
         // Graphics and sound are full of numbers that look like pointer tables or the start of a function. On a large ROM these
-        // searches take data for code, never finish or run out of memory. roms.py and FinishRom.java look more carefully.
+        // searches take data for code, never finish or run out of memory. roms.rs and FinishRom.java look more carefully.
         if (currentProgram.getLanguageID().getIdAsString().startsWith("ARM"))
             for (String search : new String[] { "Create Address Tables", "Function Start Search" }) setAnalysisOption(currentProgram, search, "false");
         for (String line : Files.readAllLines(Path.of(getScriptArgs()[0]), StandardCharsets.UTF_8)) {

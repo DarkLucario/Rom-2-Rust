@@ -1,5 +1,5 @@
 //! Looks for crashes: plays with random buttons and touches, on a random display, and is sent away and started again now and then.
-//! `rom2rust.py swarm THIS_FOLDER` runs many of these at once and sums up what they found. One again: swarm SEED FRAMES. The same seed does the same again.
+//! `rom2rust swarm THIS_FOLDER` runs many of these at once and sums up what they found. One again: swarm SEED FRAMES. The same seed does the same again.
 //!
 //! Random buttons alone rarely get far. Once the game runs, add under YOUR GAME what takes it to other places: a random level, a random enemy, all items.
 use game_base::{base::{saves::Saves, Machine}, game::MyGame};

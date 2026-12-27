@@ -1,0 +1,12 @@
+{
+  "split @orig @cards": [
+    0,
+    "logic     0/1 done (matches the original), about 115 tokens of source\nWork folder: PLACE\\cards\nProgress map for the user (updates itself): PLACE\\cards\\PROGRESS.html\n",
+    ""
+  ],
+  "history @ on": [
+    0,
+    "PLACE has a history now. It stays on this PC.\nSNAPSHOT  TIME  Start of the history\ncount KiB, in-pack: 0, packs: 0, size-pack: 0 bytes, prune-packable: 0, garbage: 0, size-garbage: 0 bytes\nSee a change:      git -C \"PLACE\" show NUMBER\nGet one file back: git -C \"PLACE\" restore --source NUMBER -- FILE\n",
+    ""
+  ]
+}

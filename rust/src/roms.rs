@@ -708,3 +708,7 @@ pub fn ghidra_arguments(rom: &Rom, name: &str, folder: &Path) -> Res<(PathBuf, V
     let import = ["-loader", "BinaryLoader", "-loader-baseAddr", &format!("0x{:x}", rom.base), "-processor", rom.processor, "-preScript", "PrepareRom.java", &plan.to_string_lossy()].map(str::to_owned).to_vec();
     Ok((image, import, vec!["-postScript".into(), "FinishRom.java".into()]))
 }
+
+#[cfg(test)]
+#[path = "roms_tests.rs"]
+mod tests;

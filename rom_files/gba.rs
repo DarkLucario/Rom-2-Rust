@@ -385,7 +385,7 @@ impl Gba {
     }
 
     /// What the processor's own instructions do at an address that does not fit the size: they turn the bytes of the number around, or write to the place before it.
-    /// `lift.py` writes these. Some games count on it, one to find out whether it runs from a copied cartridge.
+    /// `lift.rs` writes these. Some games count on it, one to find out whether it runs from a copied cartridge.
     pub fn load16(&self, a: impl Word) -> u32 { let a = a.word(); self.load(a, 2).rotate_right((a & 1) * 8) }
     pub fn load16s(&self, a: impl Word) -> u32 { let a = a.word(); if a & 1 == 0 { self.load(a, 2) as u16 as i16 as u32 } else { self.load(a, 1) as u8 as i8 as u32 } }
     pub fn load32(&self, a: impl Word) -> u32 { let a = a.word(); self.load(a, 4).rotate_right((a & 3) * 8) }
@@ -422,7 +422,7 @@ impl Gba {
         r
     }
 
-    // ---- For ports that the pipeline writes by itself (lift.py). They use the stack as the original does.
+    // ---- For ports that the pipeline writes by itself (lift.rs). They use the stack as the original does.
 
     /// What a register holds that nobody gave anything in. Some functions save it, and a few use it by mistake. A test has the original's garbage.
     pub fn left_over(&self, register: u32) -> u32 { self.test.as_ref().map_or(self.kept[register as usize & 15], |t| mix(t.number, register + 5000) | 0x4000_0000) }

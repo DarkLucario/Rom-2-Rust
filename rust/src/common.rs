@@ -1,4 +1,4 @@
-//! Where things are on this PC, and small helpers. The same as pipeline/common.py.
+//! Where things are on this PC, and small helpers.
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -9,16 +9,18 @@ use crate::leash::{Out, Problem, Program};
 /// The error is the text after "Check failed: ".
 pub type Res<T> = Result<T, String>;
 
-/// The pipeline's folder. A run works with a copy of it.
+/// The pipeline's folder, for its emulators and for what it writes. A copy of only the program has one of its own in the user's folder.
 pub fn root() -> Res<PathBuf> {
     if let Some(given) = setting("ROM2RUST_ROOT") {
         return Ok(plain(&given));
     }
     let exe = std::env::current_exe().and_then(|exe| resolve(&exe)).map_err(|e| e.to_string())?; // it may have been started through a link
-    exe.ancestors()
-        .find(|p| p.join("platforms.json").is_file() && p.join("rom2rust.py").is_file())
-        .map(Path::to_path_buf)
-        .ok_or_else(|| format!("The files of the pipeline are not in a folder above {}. ROM2RUST_ROOT can say where they are.", exe.display()))
+    if let Some(found) = exe.ancestors().find(|p| p.join("platforms.json").is_file() && p.join("headless").is_dir()) {
+        return Ok(found.to_path_buf());
+    }
+    let own = plain(&setting("LOCALAPPDATA").ok_or("LOCALAPPDATA is not set.")?).join("rom2rust");
+    std::fs::create_dir_all(&own).map_err(|e| format!("{}: {e}", own.display()))?;
+    Ok(own)
 }
 
 /// An environment variable that is there and not empty.
@@ -30,7 +32,10 @@ fn setting(name: &str) -> Option<PathBuf> {
 pub fn tools(root: &Path) -> PathBuf {
     match setting("ROM2RUST_TOOLS") {
         Some(given) => plain(&given),
-        None => root.ancestors().find(|p| p.join("tools").join("ghidra").is_dir()).unwrap_or(root).join("tools"),
+        None => {
+            let exe = std::env::current_exe().unwrap_or_default(); // a copy of only the program may lie next to them
+            root.ancestors().chain(exe.ancestors()).find(|p| p.join("tools").join("ghidra").is_dir()).unwrap_or(root).join("tools")
+        }
     }
 }
 
@@ -51,6 +56,19 @@ pub fn rust_anything(root: &Path) -> PathBuf {
     let own = tools.join("rust-anything").join("rust-anything.exe");
     let beside = tools.parent().unwrap_or(&tools).join("MCPs").join("rust-anything").join("rust-anything.exe");
     if !own.is_file() && beside.is_file() { beside } else { own }
+}
+
+/// A text from a .toml file: `key = "..."` below [section].
+pub fn toml_text(text: &str, section: &str, key: &str) -> Option<String> {
+    let mut here = false;
+    text.lines().map(str::trim).find_map(|line| {
+        if line.starts_with('[') {
+            here = line.split('#').next()?.trim() == format!("[{section}]");
+        }
+        let value = line.strip_prefix(key).filter(|_| here)?.trim_start().strip_prefix('=')?.trim_start();
+        let quote = value.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+        Some(value[1..].split(quote).next()?.to_owned())
+    })
 }
 
 /// The program that plays a game with this ending without a window.
@@ -294,7 +312,7 @@ mod tests {
         assert_eq!(which("cargo").unwrap().file_stem().unwrap(), "cargo");
         assert_eq!(which("no-such-program-here"), None);
         let root = root().unwrap();
-        assert!(root.join("rom2rust.py").is_file());
+        assert!(root.join("platforms.json").is_file());
         assert_eq!(emulator(&root, ".gba"), Some(root.join("headless").join("gba").join("gba-headless.exe")));
         assert_eq!(emulator(&root, ".CHD"), emulator(&root, ".zso"));
         assert_eq!(emulator(&root, ".sfc"), None);

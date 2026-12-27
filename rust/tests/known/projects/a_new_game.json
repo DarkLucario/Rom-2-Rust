@@ -1,0 +1,35 @@
+{
+  "game TEMP\\new\\My Test Game": [
+    0,
+    "Made TEMP\\new\\My Test Game\n\nYour game goes in src/game.rs. It starts as a small demo that uses everything. README.md explains each part.\nIn that folder:\n  cargo test             test on this PC\n  .\\build.ps1            build the APK\n  rom2rust swarm FOLDER   look for crashes: many games at once, with random buttons\n  .\\build.ps1 -Install   build it, then start it on the connected device\n",
+    ""
+  ],
+  "files of game My Test Game": {
+    "My Test Game/.cargo/config.toml": "ddceb0f8e9ed",
+    "My Test Game/.gitignore": "a packed file as it is",
+    "My Test Game/Cargo.lock": "b109ad99e48f",
+    "My Test Game/Cargo.toml": "2c078726e3de",
+    "My Test Game/README.md": "a packed file as it is",
+    "My Test Game/android/AndroidManifest.xml": "52c49b52e57d",
+    "My Test Game/android/java/rom2rust/game/GameActivity.java": "10cb47c74bfd",
+    "My Test Game/android/java/rom2rust/input/GamepadBridge.java": "3d8fe62159ac",
+    "My Test Game/build.ps1": "a packed file as it is",
+    "My Test Game/examples/swarm.rs": "2d23c8cd8316",
+    "My Test Game/src/base/aaudio.rs": "9cc92d44acb6",
+    "My Test Game/src/base/android.rs": "cb48e0f502a7",
+    "My Test Game/src/base/clock.rs": "2133ad41e48e",
+    "My Test Game/src/base/font.rs": "59408f6a73f3",
+    "My Test Game/src/base/gl.rs": "9cf48d5e7c7e",
+    "My Test Game/src/base/menu.rs": "768a90e92eda",
+    "My Test Game/src/base/mod.rs": "d0278a8c4c86",
+    "My Test Game/src/base/saves.rs": "561b50cff376",
+    "My Test Game/src/base/screen.rs": "0c865ecfbc4c",
+    "My Test Game/src/base/sound.rs": "4cbd8f50882d",
+    "My Test Game/src/base/touch.rs": "166bec14e301",
+    "My Test Game/src/game.rs": "a packed file as it is",
+    "My Test Game/src/gamepad.rs": "951cbbb9da44",
+    "My Test Game/src/gamepad_android.rs": "c6b49cda0375",
+    "My Test Game/src/lib.rs": "a packed file as it is",
+    "My Test Game/src/wide.rs": "c38c8b287e95"
+  }
+}

@@ -231,7 +231,7 @@ pub fn load(folder: &Path) -> Fit<Program> {
             _ => {}
         }
     }
-    let Some(cpu) = processor(kind) else { return Err(format!("the writer does not know yet how programs for the processor {kind} pass arguments: add it to PROCESSORS in lift.py")) };
+    let Some(cpu) = processor(kind) else { return Err(format!("the writer does not know yet how programs for the processor {kind} pass arguments: add it to PROCESSORS in lift.rs")) };
     for (a, c) in &functions { // a bridge to code of another kind, such as `bx pc`: calls go to its other end
         let mut to = c.jumps.values().flatten();
         if let (Some(to), None) = (to.next(), to.next())

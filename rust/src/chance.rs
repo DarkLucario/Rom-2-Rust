@@ -156,18 +156,19 @@ mod tests {
 
     #[test]
     fn the_same_as_in_python() {
-        let code = "import random\nfor s in (0, 1, 5):\n r = random.Random(s)\n print([r.randint(8, 70) for _ in range(700)], [r.choice(range(17)) for _ in range(9)], r.sample(range(30), 24), r.sample(range(5000), 200), r.sample(range(9), 4), r.sample(range(90), 5))";
-        let done = crate::leash::Program::new("python").args(["-I", "-c", code]).out(crate::leash::Out::Kept).run().unwrap();
-        let said: Vec<String> = String::from_utf8(done.out).unwrap().lines().map(str::to_owned).collect();
         let all = |n: usize| (0..n).collect::<Vec<_>>();
-        for (s, line) in [0, 1, 5].into_iter().zip(&said) {
-            let mut r = Chance::new(s);
-            let a: Vec<usize> = (0..700).map(|_| r.from_to(8, 70)).collect();
-            let b: Vec<usize> = (0..9).map(|_| r.one(&all(17))).collect();
-            let mine = format!("{a:?} {b:?} {:?} {:?} {:?} {:?}", r.some(&all(30), 24), r.some(&all(5000), 200), r.some(&all(9), 4), r.some(&all(90), 5));
-            assert_eq!(&mine, line);
+        let sum_of = |x: &[usize]| x.iter().enumerate().map(|(i, x)| i * x).sum::<usize>();
+        let known = [(0, 9371103, [10, 10, 1, 16, 4, 8, 4, 12, 9], [22, 29, 25, 15, 2, 27], 45675412, [4, 5, 0, 1], [56, 80, 47, 81, 67]),
+            (1, 9471903, [6, 5, 9, 13, 5, 1, 7, 8, 2], [21, 14, 25, 13, 17, 8], 53228850, [7, 2, 3, 4], [5, 34, 65, 12, 75]),
+            (5, 9743823, [14, 4, 5, 5, 13, 5, 2, 6, 1], [17, 3, 21, 12, 23, 2], 46059791, [0, 4, 5, 3], [28, 70, 14, 17, 39])];
+        for (seed, many, choices, first, more, four, five) in known {
+            let mut r = Chance::new(seed);
+            assert_eq!(sum_of(&(0..700).map(|_| r.from_to(8, 70)).collect::<Vec<_>>()), many);
+            assert_eq!((0..9).map(|_| r.one(&all(17))).collect::<Vec<_>>(), choices);
+            assert_eq!(r.some(&all(30), 24)[..6], first);
+            assert_eq!(sum_of(&r.some(&all(5000), 200)), more);
+            assert_eq!((r.some(&all(9), 4), r.some(&all(90), 5)), (four.to_vec(), five.to_vec()));
         }
-        assert_eq!(said.len(), 3);
         assert_eq!(sum([1e16, 1.0, -1e16]), 1.0);
         assert_eq!(Count::of("abcbc".chars()).first(), Some(('b', 2.0)));
     }

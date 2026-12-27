@@ -1,0 +1,49 @@
+{
+  "split @orig @cards": [
+    0,
+    "logic     0/1 done (matches the original), about 115 tokens of source\nWork folder: PLACE\\cards\nProgress map for the user (updates itself): PLACE\\cards\\PROGRESS.html\n",
+    ""
+  ],
+  "history @ on": [
+    0,
+    "PLACE has a history now. It stays on this PC.\nSNAPSHOT  TIME  Start of the history\ncount KiB, in-pack: 0, packs: 0, size-pack: 0 bytes, prune-packable: 0, garbage: 0, size-garbage: 0 bytes\nSee a change:      git -C \"PLACE\" show NUMBER\nGet one file back: git -C \"PLACE\" restore --source NUMBER -- FILE\n",
+    ""
+  ],
+  "run @cards @toy --models Quick,Slow": [
+    0,
+    "TIME  Run: Quick, then Slow\nTIME  src-rom-c-001 with Quick\nTIME    Done: src-rom-c-001, all of it matches the original.\nTIME    done, N min\nTIME  No cards are left. This run: 1 done, 0 set aside, N hours.\nEvery card had its turn. When none is set aside any more, the last step of the pipeline is to test the whole program: see \"The last step\" in the README.\nlogic     1/1 done (matches the original), about 115 tokens of source\n",
+    ""
+  ],
+  "questions": [
+    "4131e7590af8"
+  ],
+  "files ": {
+    ".gitattributes": "705fd4d6451a",
+    ".gitignore": "c938fcf5cd21",
+    "cards/.rom2rust/cards.json": "66e30e8979bc",
+    "cards/.rom2rust/compare/src-rom-c-001/code.json": "a8e388bbeacd",
+    "cards/.rom2rust/compare/src-rom-c-001/drafts.json": "8320eb3eb94e",
+    "cards/.rom2rust/compare/src-rom-c-001/original_src_rom_c_001.rs": "0c13a7bd27d7",
+    "cards/.rom2rust/compare/src-rom-c-001/stub.rs": "1f49379d9931",
+    "cards/.rom2rust/lock": "e3b0c44298fc",
+    "cards/.rom2rust/log.jsonl": "4f6198024967",
+    "cards/.rom2rust/now.js": "4ae13210814f",
+    "cards/.rom2rust/progress.js": "8791211e7b88",
+    "cards/.rom2rust/run/src-rom-c-001.json": "0719656646ae",
+    "cards/.rom2rust/run.lock": "e3b0c44298fc",
+    "cards/.rom2rust/run.log": "2c53a24f3502",
+    "cards/.rom2rust/status.json": "75ef493ec64d",
+    "cards/PROGRESS.html": "82dce08430e2",
+    "cards/START-HERE.md": "905459611aa8",
+    "opencode.json": "fe41b4b6e619",
+    "orig/src/rom.c": "0ebd4badcbcd",
+    "toy/Cargo.lock": "ed6ef14733ba",
+    "toy/Cargo.toml": "3a973e0535fe",
+    "toy/src/c_calls.rs": "6515d86f469b",
+    "toy/src/c_globals.rs": "18fcea196384",
+    "toy/src/c_types.rs": "978e549afef1",
+    "toy/src/lib.rs": "fd58b55468f0",
+    "toy/src/port_src_rom_c_001.rs": "edede35f4362",
+    "toy/tests/original_src_rom_c_001.rs": "0c13a7bd27d7"
+  }
+}

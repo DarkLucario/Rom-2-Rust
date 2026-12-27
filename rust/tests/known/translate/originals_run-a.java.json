@@ -1,0 +1,19 @@
+{
+  "translate @a.java --model Quick --yes --cases @cases.jsonl": [
+    0,
+    "Language: Java\nRunning the original to see what it does...\n  1 test run(s) recorded\nTranslating...\n  Quick, attempt 1: writing...\n    written in N s, compiling...\n    compiles; 1 of 1 test runs match\n\nMATCHES: Same output and exit code as the original on all 1 test run(s).\nSaved: PLACE\\a_rs\n",
+    ""
+  ],
+  "questions": [
+    "af81a9be5f6e"
+  ],
+  "files ": {
+    "a.java": "e952f1010e41",
+    "a_rs/Cargo.toml": "65c493e92b38",
+    "a_rs/REPORT.md": "45338cd27b84",
+    "a_rs/cases.jsonl": "6f2acdfd68de",
+    "a_rs/original/a.java": "e952f1010e41",
+    "a_rs/src/main.rs": "9ec2cbefa566",
+    "cases.jsonl": "8433d888f56a"
+  }
+}

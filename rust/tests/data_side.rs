@@ -1,31 +1,20 @@
-//! Tables that the pipeline carries over by itself, and values from the real game: the same as in the Python version, and a wrong byte is caught.
+//! Tables that the pipeline carries over by itself, and values from the real game: all of it is known, and a wrong byte is caught.
 mod both;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
 use indexmap::IndexMap;
 use rom2rust::real::{self, Real, Said};
 use rom2rust::tables::{self, Card, Wrong};
-use rom2rust::{common, leash};
+use rom2rust::common;
 use serde_json::{Value, json};
 
 fn put(file: PathBuf, text: &str) {
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(file, text).unwrap();
-}
-
-/// A file with the script, because "-c" cannot read all of this on Windows. The last line that it prints is its answer.
-fn python(script: &str, given: &Value) -> Value {
-    let folder = tempfile::tempdir().unwrap();
-    put(folder.path().join("given.json"), &given.to_string());
-    put(folder.path().join("ask.py"), &format!("import sys, json\nfrom pathlib import Path\nsys.path.insert(0, sys.argv[1])\ngiven = json.loads(Path(sys.argv[2]).read_text('utf-8'))\nfrom pipeline import cards, common, real, tables\n{script}"));
-    let p = Command::new("python").args(["-X", "utf8"]).arg(folder.path().join("ask.py")).arg(both::repo()).arg(folder.path().join("given.json")).output().unwrap();
-    let out = String::from_utf8(p.stdout).unwrap();
-    serde_json::from_str(out.lines().last().unwrap_or_default()).unwrap_or_else(|_| panic!("{out}\n{}", String::from_utf8_lossy(&p.stderr)))
 }
 
 const HEADER: &str = "struct Item { const char *name; unsigned short price; void (*use)(int); const unsigned char *icon; int kind:3; };\nextern const struct Item gItems[];\nextern int gCounter;\nvoid Heal(int amount);\n";
@@ -69,23 +58,6 @@ fn all(root: &Path, flags: &[String], prepare: &str, keep: &Path, units: &Units,
     out.into_iter().map(|x| x.into_inner().unwrap()).collect()
 }
 
-const MAKE: &str = r#"
-from concurrent.futures import ThreadPoolExecutor
-def one(x):
-    try:
-        r = tables.make(common.clang(), cards._flags(Path(given["root"]), given.get("flags", [])), Path(given["root"]), *x, given.get("prepare", ""), Path(given["keep"]), given["numbers"])
-        r.pop("unit")
-        return r
-    except tables.Later as e: return {"later": str(e)}
-    except RuntimeError as e: return {"wrong": str(e)}
-with ThreadPoolExecutor(5) as pool: print(json.dumps(list(pool.map(one, given["units"]))))
-"#;
-const INSTALL: &str = r#"
-lost = []
-units = tables.install(Path(given["project"]), Path(given["keep"]), lost)
-print(json.dumps([units, sorted(lost)]))
-"#;
-
 fn new_crate(folder: &Path) {
     put(folder.join("Cargo.toml"), "[package]\nname = \"toy-game\"\nversion = \"0.1.0\"\nedition = \"2024\"\n");
     put(folder.join("src/lib.rs"), "//! A toy.\n#![allow(dead_code)]\n\npub fn one() -> i32 { 1 }\n");
@@ -117,11 +89,10 @@ fn tables_are_the_same_and_a_wrong_one_is_caught() {
     ];
     let mut numbers = IndexMap::new();
     for round in 0..2 {
-        let (new, old) = (top.join(format!("new{round}")), top.join(format!("old{round}")));
+        let new = top.join(format!("new{round}"));
         let made = all(&root, &[], "", &new, &units, &numbers, 4);
-        let python = python(MAKE, &json!({"root": root, "keep": old, "units": units, "numbers": numbers}));
-        assert_eq!(json!(made), python, "Rust is left, Python is right");
-        both::same_files(&new, &old);
+        both::known(&format!("round {round}"), &json!(made));
+        both::known_files(&format!("files of round {round}"), &new, |_| true, both::steady);
         assert_eq!(made[0]["cards"]["potions-1"]["ok"], true, "{made:?}");
         assert_eq!(made[2]["cards"]["never-1"]["seen"], false);
         assert_eq!(made[5].get("later").is_some(), round == 0, "the number has a name in another file: {}", made[5]);
@@ -129,17 +100,23 @@ fn tables_are_the_same_and_a_wrong_one_is_caught() {
     }
     // the same files in the project
     let keep = top.join("new1");
-    let (new, old) = (top.join("new/toy"), top.join("old/toy"));
+    let new = top.join("new/toy");
     for ports in [false, true] {
-        for p in [&new, &old] {
-            if ports { with_ports(p) } else { new_crate(p) }
-        }
+        if ports { with_ports(&new) } else { new_crate(&new) }
         let mut lost = vec![];
         let units = tables::install(&new, &keep, &mut lost).unwrap();
         lost.sort();
-        assert_eq!(json!([units, lost]), python(INSTALL, &json!({"project": old, "keep": keep})));
-        both::same_files(&new, &old);
+        both::known(&format!("installed, ports {ports}"), &json!([units, lost]));
+        both::known_files(&format!("the project, ports {ports}"), &new, |_| true, both::steady);
     }
+    // a program that uses them
+    let toy = top.join("use/toy");
+    new_crate(&toy);
+    tables::install(&toy, &keep, &mut vec![]).unwrap();
+    put(toy.join("tests/use.rs"), include_str!("data_side/use.rs"));
+    let ran = std::process::Command::new("cargo").args(["test", "--offline", "--test", "use"]).current_dir(&toy).output().unwrap();
+    assert!(ran.status.success(), "{}{}", String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr));
+    assert!(rom2rust::sources::private_names(&root).unwrap().iter().eq(["sRates"]), "names that two files share stay apart");
     // the proof
     let toy = top.join("proof");
     new_crate(&toy);
@@ -157,59 +134,19 @@ fn tables_are_the_same_and_a_wrong_one_is_caught() {
     }
 }
 
-/// Emerald's own tables, which the Python version made and proved: ROM2RUST_CARDS is the work folder of a project.
+/// Item 255 ("none") of a list with 65: harmless in C on the console, so it must not reach another variable or crash here. A restart clears it too.
 #[test]
-fn tables_of_a_real_project() {
-    let Some(work) = std::env::var_os("ROM2RUST_CARDS").map(PathBuf::from) else { return };
-    let data: Value = serde_json::from_slice(&std::fs::read(work.join(".rom2rust/cards.json")).unwrap()).unwrap();
-    let (root, kept, folder) = (PathBuf::from(data["root"].as_str().unwrap()), work.join(".rom2rust/data"), tempfile::tempdir().unwrap());
-    let part = std::env::var("ROM2RUST_PART").unwrap_or("1/1".into());
-    let (n, of) = part.split_once('/').map(|(a, b)| (a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap())).unwrap();
-    let mut units: Units = vec![];
-    for f in rom2rust::sources::files(&root, &[".c", ".s"]) {
-        let file = rom2rust::sources::below(&f, &root);
-        if kept.join(tables::unit_name(&file) + ".bin").is_file() && !units.iter().any(|x| x.0 == file) {
-            units.push((file, vec![]));
-        }
-    }
-    units.sort_by(|a, b| a.0.cmp(&b.0));
-    let units: Units = units.into_iter().enumerate().filter(|(i, _)| i % of == n - 1).map(|x| x.1).collect();
-    let flags: Vec<String> = data["flags"].as_array().into_iter().flatten().map(|x| x.as_str().unwrap().into()).collect();
-    let began = std::time::Instant::now();
-    let made = all(&root, &flags, data["prepare"].as_str().unwrap_or(""), folder.path(), &units, &IndexMap::new(), 5);
-    println!("{} files in {:.1?}", units.len(), began.elapsed());
-    // Those that are not as they were kept: the program may have changed since. Then Python has to make them again.
-    let ends = |unit: &str| [".bin", ".proof"].map(|end| tables::unit_name(unit) + end);
-    let content = |folder: &Path, unit: &str| ends(unit).map(|n| std::fs::read(folder.join(n)).ok());
-    let (other, said): (Units, Vec<Value>) = units.into_iter().zip(made).filter(|((unit, _), _)| content(folder.path(), unit) != content(&kept, unit)).unzip();
-    let again = folder.path().join("again");
-    let old = python(MAKE, &json!({"root": root, "flags": flags, "prepare": data["prepare"].as_str().unwrap_or(""), "keep": again, "units": other, "numbers": {}}));
-    println!("{} of them were made again", other.len());
-    assert_eq!(json!(said), old);
-    let wrong: Vec<&String> = other.iter().map(|x| &x.0).filter(|unit| content(folder.path(), unit) != content(&again, unit)).collect();
-    assert!(wrong.is_empty(), "these differ: {wrong:?}");
-}
-
-/// The project's Rust side again, on two copies of its port.
-#[test]
-fn install_in_a_real_project() {
-    let Some(work) = std::env::var_os("ROM2RUST_CARDS").map(PathBuf::from) else { return };
-    let (port, folder) = (work.parent().unwrap().join("port"), tempfile::tempdir().unwrap());
-    let (new, old) = (folder.path().join("new"), folder.path().join("old"));
-    for to in [&new, &old] {
-        std::fs::create_dir_all(to.join("src")).unwrap();
-        std::fs::copy(port.join("Cargo.toml"), to.join("Cargo.toml")).unwrap();
-        for (name, data) in both::files(&port.join("src")).into_iter().filter(|x| x.0.extension().is_some_and(|e| e == "rs")) {
-            std::fs::create_dir_all(to.join("src").join(&name).parent().unwrap()).unwrap();
-            std::fs::write(to.join("src").join(&name), data).unwrap();
-        }
-    }
-    let (keep, mut lost, began) = (work.join(".rom2rust/data"), vec![], std::time::Instant::now());
-    let units = tables::install(&new, &keep, &mut lost).unwrap();
-    println!("{} units in {:.1?}, {} names without an answer", units.len(), began.elapsed(), lost.len());
-    lost.sort();
-    assert_eq!(json!([units, lost]), python(INSTALL, &json!({"project": old, "keep": keep})));
-    both::same_files(&new, &old);
+fn variables_have_room_behind_them() {
+    let t = tempfile::tempdir().unwrap();
+    let globals = t.path().join("c_globals.rs");
+    let items = [("LIST", "pub static LIST: Global<[[u64; 12]; 65]> = Global::new();"), ("ONE", "pub static ONE: Global<u8> = Global::new();")];
+    rom2rust::stubs::add_items(&globals, &items.map(|(a, b)| (a.to_owned(), b.to_owned())).into_iter().collect()).unwrap();
+    put(t.path().join("c_types.rs"), "pub type B = u8;\n");
+    put(t.path().join("main.rs"), include_str!("data_side/room.rs"));
+    let ran = std::process::Command::new("rustc").args(["--edition", "2024", "-Awarnings", "main.rs"]).current_dir(t.path()).output().unwrap();
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    let ran = std::process::Command::new(t.path().join("main.exe")).output().unwrap();
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
 }
 
 #[test]
@@ -257,44 +194,7 @@ fn memory_as_a_program_file() {
     put(top.path().join("play/000600.iwram.bin"), "fastfas");
     assert_eq!(real::moments(top.path()), [top.path().join("play").join("000600")]);
     real::as_program(&top.path().join("play/000600"), &top.path().join("new.elf")).unwrap();
-    python("real._file(Path(given[0]), Path(given[1])); print(1)", &json!([top.path().join("play/000600"), top.path().join("old.elf")]));
-    assert_eq!(std::fs::read(top.path().join("new.elf")).unwrap(), std::fs::read(top.path().join("old.elf")).unwrap());
+    let data = std::fs::read(top.path().join("new.elf")).unwrap();
+    both::known("the program", &json!(rom2rust::bytes::hex(&data)));
     assert_eq!(real::of(&top.path().join("inputs/src/a.c").to_string_lossy()), None);
-}
-
-/// Some variables of the real game, at its moments.
-#[test]
-fn values_of_a_real_project() {
-    let Some(work) = std::env::var_os("ROM2RUST_CARDS").map(PathBuf::from) else { return };
-    let (inputs, folder) = (work.join("inputs/src/a.c"), tempfile::tempdir().unwrap());
-    let Some(game) = real::of(&inputs.to_string_lossy()) else { return };
-    let source: Value = serde_json::from_slice(&std::fs::read(work.join(".rom2rust/cards.json")).unwrap()).unwrap();
-    let code = common::any_text(&Path::new(source["root"].as_str().unwrap()).join("src/task.c")).unwrap() + &common::any_text(&Path::new(source["root"].as_str().unwrap()).join("src/party_menu.c")).unwrap();
-    let words: HashSet<String> = regex::Regex::new(r"\w+").unwrap().find_iter(&code).map(|x| x.as_str().to_owned()).collect();
-    let names = IndexMap::from([("First".to_owned(), vec!["gTasks".to_owned(), "gMain".into()]), ("Second".into(), vec!["gSprites".into(), "gPartyMenu".into(), "gNope".into()]), ("Third".into(), vec!["gSaveBlock1Ptr".into(), "sPartyMenuInternal".into(), "sPartyMenuBoxes".into()]), ("None".into(), vec!["gNope".into()])]);
-    let variables = HashMap::from([("gTasks".to_owned(), true), ("gSprites".into(), true), ("gMain".into(), false), ("gPartyMenu".into(), false)]);
-    let functions = set(&["CB2_UpdatePartyMenu", "VBlankCB_PartyMenu", "SpriteCallbackDummy", "Task_HandleChooseMonInput"]);
-    let given = json!({"game": game, "work": folder.path(), "functions": functions, "variables": variables, "words": words, "names": names});
-    let old = python("r = real.Real(Path(given['game']), Path(given['work']), set(given['functions']), given['variables'], set(given['words']))\nt, d = r.functions_with(given['names'])\nprint(json.dumps([t, sorted(d)]))", &given);
-    let began = std::time::Instant::now();
-    let (text, done) = Real::new(&game, folder.path(), functions, variables, words).unwrap().functions_with(&names).unwrap();
-    let mut done: Vec<String> = done.into_iter().collect();
-    done.sort();
-    println!("{} letters of C in {:.1?}, for {done:?}", text.len(), began.elapsed());
-    for (new, old) in text.lines().zip(old[0].as_str().unwrap().lines()) {
-        assert!(new == old, "new {}\nold {}", common::head(new, 900), common::head(old, 900));
-    }
-    assert_eq!(json!([text, done]), old);
-    assert!(text.len() > 1000);
-}
-
-// ---- Programs ----
-
-#[test]
-fn an_error_is_said_in_words() {
-    let here = std::env::temp_dir();
-    assert!(leash::output(&rom2rust::cmd!["no-such-program-here"], &here, 5).is_err_and(|e| e.contains("was not found")));
-    let p = leash::output(&rom2rust::cmd!["cmd", "/c", "echo one& echo an error 1>&2& exit 3"], &here, 20).unwrap();
-    assert_eq!((p.code, p.errors().trim()), (3, "an error"));
-    assert!(leash::output(&rom2rust::cmd!["ping", "-n", "9", "127.0.0.1"], &here, 1).is_err_and(|e| e.contains("more than 1 seconds")));
 }

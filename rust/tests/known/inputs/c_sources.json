@@ -1,0 +1,51 @@
+{
+  "files": [
+    "z.c",
+    "asm/m.s",
+    "asm/n.inc",
+    "asm/o.inc",
+    "data/x.inc",
+    "data/y.s",
+    "include/deep/c.h",
+    "src/a.c",
+    "src/b.h"
+  ],
+  "assembly": [
+    "asm/m.s",
+    "data/y.s"
+  ],
+  "private names": [
+    "sBuf",
+    "x"
+  ],
+  "z.c": [
+    "z.c"
+  ],
+  "asm/m.s": [
+    "asm/m.s"
+  ],
+  "asm/n.inc": [
+    "asm/m.s"
+  ],
+  "asm/o.inc": [
+    "data/y.s",
+    "asm/m.s"
+  ],
+  "data/x.inc": [
+    "data/y.s"
+  ],
+  "data/y.s": [
+    "data/y.s"
+  ],
+  "include/deep/c.h": [
+    "src/a.c",
+    "z.c"
+  ],
+  "src/a.c": [
+    "src/a.c"
+  ],
+  "src/b.h": [
+    "z.c",
+    "src/a.c"
+  ]
+}

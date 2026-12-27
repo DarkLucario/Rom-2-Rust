@@ -331,12 +331,20 @@ struct Tried {
 
 /// What functions of the game do with chosen arguments, after the game has started. A call: the function, four arguments, and how many instructions it gets.
 fn call(rom: &Path, calls: &[Vec<u32>]) -> Res<Vec<Tried>> {
+    #[cfg(test)]
+    if let Some(answers) = tests::made_up(calls) {
+        return Ok(answers);
+    }
+    call_each(calls, &|calls, limit| call_once(rom, calls, limit))
+}
+
+fn call_each(calls: &[Vec<u32>], once: &(dyn Fn(&[Vec<u32>], f64) -> Result<Vec<Tried>, Bad> + Sync)) -> Res<Vec<Tried>> {
     let mut by: IndexMap<u32, Vec<Vec<u32>>> = IndexMap::new();
     calls.iter().for_each(|c| by.entry(c[0]).or_default().push(c.clone()));
     if by.len() > 1 { // a function with senseless arguments can stop the emulator itself, for example by what it writes to the hardware. Then only that function is out
         let alone = |i: usize| {
             let own = &by[i];
-            match call_once(rom, own, 30.0 + own.iter().map(|c| c[5] as u64).sum::<u64>() as f64 / 1_000_000.0) {
+            match once(own, 30.0 + own.iter().map(|c| c[5] as u64).sum::<u64>() as f64 / 1_000_000.0) {
                 Err(Bad::TooSlow) => Ok(vec![Tried::default(); own.len()]),
                 x => x.map_err(String::from),
             }
@@ -349,9 +357,9 @@ fn call(rom: &Path, calls: &[Vec<u32>]) -> Res<Vec<Tried>> {
     }
     if calls.len() > 200 { // three emulators at the same time
         let parts: Vec<&[Vec<u32>]> = calls.chunks(calls.len().div_ceil(3)).collect();
-        return Ok(compare::each(3, parts.len(), |i| call_once(rom, parts[i], 300.0).map_err(String::from)).into_iter().collect::<Res<Vec<_>>>()?.concat());
+        return Ok(compare::each(3, parts.len(), |i| once(parts[i], 300.0).map_err(String::from)).into_iter().collect::<Res<Vec<_>>>()?.concat());
     }
-    if calls.is_empty() { Ok(vec![]) } else { Ok(call_once(rom, calls, 300.0)?) }
+    if calls.is_empty() { Ok(vec![]) } else { Ok(once(calls, 300.0)?) }
 }
 
 fn call_once(rom: &Path, calls: &[Vec<u32>], limit: f64) -> Result<Vec<Tried>, Bad> {
@@ -1327,17 +1335,5 @@ pub fn parts(folder: &Path, rom: &Path, cards: &mut [Value]) -> Res<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_file_stands_for_exactly_its_bytes() {
-        let b: Vec<u8> = (0..198u32).map(|x| (x * 37 % 251) as u8).collect();
-        for kind in ["tiles", "sprites", "sound", "colours", "maps", "text", "table", "unknown"] {
-            for n in [2, 6, 32, 64, 66, 96, 128, 198] {
-                let (ending, file) = export(kind, &b[..n]);
-                assert_eq!(back(ending, &file).as_deref(), Some(&b[..n]), "{kind}, {n} bytes, {ending}");
-            }
-        }
-    }
-}
+#[path = "rom_data_tests.rs"]
+pub(crate) mod tests;

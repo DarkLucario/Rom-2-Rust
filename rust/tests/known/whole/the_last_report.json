@@ -1,0 +1,86 @@
+{
+  "qa @": [
+    1,
+    "Nothing is missing: NOT passed\nPictures: passed\nMemory: NOT passed\nRandom play: NOT passed\nRound 0: 21 of 30 pieces of scripts have run, 5 crashes so far (N s)\nRound 1: 22 of 30 pieces of scripts have run, 10 crashes so far (N s)\nEvery event: NOT passed\nWritten by `rom2rust qa`. Not finished: Nothing is missing, Memory, Random play, Every event.\nThe report: PLACE\\QA.md\n",
+    ""
+  ],
+  "files ": {
+    "Cargo.lock": "5e319f763440",
+    "Cargo.toml": "eb583ad54915",
+    "QA.md": "c01403269c45",
+    "buttons.txt": "70f7f3bb1947",
+    "examples/parts/memory.rs": "ef7c38a674ee",
+    "examples/play.rs": "58912aee981f",
+    "port/Cargo.toml": "2fb5e127783f",
+    "port/src/lib.rs": "01f7ef926bb8",
+    "qa.json": "785fa67d95c7",
+    "rom/game.c": "9b851ba8822a",
+    "rom/game.elf": "1152d79c4b1b",
+    "rom/game.gba": "f66271b52448",
+    "rom/game.ld": "f90891805246",
+    "src/lib.rs": "b44410616cde"
+  },
+  "qa @ (2)": [
+    1,
+    "Nothing is missing: NOT passed\nPictures: NOT passed\nMemory: NOT passed\nRandom play: NOT passed\nRound 0: 21 of 30 pieces of scripts have run, 5 crashes so far (N s)\nRound 1: 22 of 30 pieces of scripts have run, 10 crashes so far (N s)\nEvery event: NOT passed\nWritten by `rom2rust qa`. Not finished: Nothing is missing, Pictures, Memory, Random play, Every event.\nThe report: PLACE\\QA.md\n",
+    ""
+  ],
+  "files  (2)": {
+    "Cargo.lock": "5e319f763440",
+    "Cargo.toml": "eb583ad54915",
+    "QA.md": "1a3e34053c6c",
+    "buttons.txt": "70f7f3bb1947",
+    "examples/parts/memory.rs": "ef7c38a674ee",
+    "examples/play.rs": "58912aee981f",
+    "port/Cargo.toml": "2fb5e127783f",
+    "port/src/lib.rs": "01f7ef926bb8",
+    "qa.json": "fe9c65ffd825",
+    "rom/game.c": "9b851ba8822a",
+    "rom/game.elf": "1152d79c4b1b",
+    "rom/game.gba": "f66271b52448",
+    "rom/game.ld": "f90891805246",
+    "src/lib.rs": "b44410616cde"
+  },
+  "qa @ (3)": [
+    1,
+    "Nothing is missing: not done\nPictures: not done\nRandom play: NOT passed\nEvery event: not done\nWritten by `rom2rust qa`. Not finished: Nothing is missing, Pictures, Random play, Every event.\nThe report: PLACE\\QA.md\n",
+    ""
+  ],
+  "files  (3)": {
+    "Cargo.lock": "5e319f763440",
+    "Cargo.toml": "eb583ad54915",
+    "QA.md": "800e890d0bcf",
+    "buttons.txt": "70f7f3bb1947",
+    "examples/parts/memory.rs": "ef7c38a674ee",
+    "examples/play.rs": "7dc3c74b8f88",
+    "port/Cargo.toml": "2fb5e127783f",
+    "port/src/lib.rs": "01f7ef926bb8",
+    "qa.json": "9cd0f5621c68",
+    "rom/game.c": "9b851ba8822a",
+    "rom/game.elf": "1152d79c4b1b",
+    "rom/game.gba": "f66271b52448",
+    "rom/game.ld": "f90891805246",
+    "src/lib.rs": "b44410616cde"
+  },
+  "qa @ (4)": [
+    1,
+    "Nothing is missing: not done\nPictures: not done\nRandom play: NOT passed\nEvery event: not done\nWritten by `rom2rust qa`. Not finished: Nothing is missing, Pictures, Random play, Every event.\nThe report: PLACE\\QA.md\n",
+    ""
+  ],
+  "files  (4)": {
+    "Cargo.lock": "5e319f763440",
+    "Cargo.toml": "eb583ad54915",
+    "QA.md": "7b2abf77989c",
+    "buttons.txt": "70f7f3bb1947",
+    "examples/parts/memory.rs": "ef7c38a674ee",
+    "examples/play.rs": "7dc3c74b8f88",
+    "port/Cargo.toml": "2fb5e127783f",
+    "port/src/lib.rs": "01f7ef926bb8",
+    "qa.json": "85e31898d93f",
+    "rom/game.c": "9b851ba8822a",
+    "rom/game.elf": "1152d79c4b1b",
+    "rom/game.gba": "f66271b52448",
+    "rom/game.ld": "f90891805246",
+    "src/lib.rs": "b44410616cde"
+  }
+}

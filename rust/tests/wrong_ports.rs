@@ -43,7 +43,7 @@ fn done(cards: &Path, port: &Path, text: &str) -> Said {
 fn a_right_port_passes_and_wrong_ones_do_not() {
     let t = tempfile::tempdir().unwrap();
     let root = rom2rust::common::resolve(t.path()).unwrap();
-    let (sample, cards, toy) = (repo().join("tests/compare_sample"), root.join("cards"), root.join("toy"));
+    let (sample, cards, toy) = (repo().join("rust/tests/compare_sample"), root.join("cards"), root.join("toy"));
     copy(&sample, &root.join("orig"));
     std::fs::remove_file(root.join("orig/port.rs")).unwrap();
     assert!(Command::new("cargo").args(["new", "--lib", "--vcs", "none", "--name", "toy-game"]).arg(&toy).output().unwrap().status.success());

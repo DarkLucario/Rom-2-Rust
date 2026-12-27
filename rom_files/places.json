@@ -1,5 +1,5 @@
 {
- "about": "Where unchanged games keep things in memory, for pipeline/memory.py when there are no symbols. Hexadecimal, as --follow of the headless emulators wants it: ADDRESS, or POINTER+OFFSET. The names are those of the C of the pret projects.",
+ "about": "Where unchanged games keep things in memory, for rust/src/memory.rs when there are no symbols. Hexadecimal, as --follow of the headless emulators wants it: ADDRESS, or POINTER+OFFSET. The names are those of the C of the pret projects.",
  "games": [
   {
    "name": "Pokemon Emerald (USA, Europe)",
