@@ -3,7 +3,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use rom2rust::common::{self, Res};
-use rom2rust::{batch, bench, compare, controller, doctor, emulate, finish, flame, game, history, intake, leash, platforms, record, relatives, runner, split, start_page, translate};
+use rom2rust::{batch, bench, compare, controller, doctor, emulate, events, finish, flame, game, history, intake, leash, platforms, record, relatives, runner, split, start_page, swarm, translate};
 
 type Work<'a> = Box<dyn FnOnce() -> Res<u32> + 'a>;
 
@@ -13,6 +13,16 @@ fn command<'a>(root: &'a Path, args: &'a [OsString], paths: &'a [PathBuf]) -> Op
         ("bench", [base, rust]) => Box::new(|| bench::compare(base, rust)),
         ("controller", [project]) => Box::new(|| controller::install(root, project).map(say)),
         ("emulate", [_, ..]) => Box::new(|| emulate::emulate(root, &args[1..])),
+        ("events", [project, ..]) => {
+            let given = numbers(&args[2..], 3)?;
+            let at = move |i: usize, usual: usize| given.get(i).copied().unwrap_or(usual);
+            Box::new(move || events::look(project, at(0, 4), at(1, 1), at(2, events::AT_ONCE)).map(|(text, facts)| say(text) + (facts["kinds of crash"] != 0) as u32))
+        }
+        ("swarm", [project, ..]) => {
+            let given = numbers(&args[2..], 4)?;
+            let at = move |i: usize, usual: usize| given.get(i).copied().unwrap_or(usual);
+            Box::new(move || swarm::look(project, at(0, 24), at(1, 30000), at(2, 1), at(3, 10)).map(|(text, fine)| say(text) + !fine as u32))
+        }
         ("game", [folder]) => Box::new(|| game::create(root, folder).map(say)),
         ("history", [folder]) => Box::new(|| history::show(folder).map(say)),
         ("history", [folder, on]) if on == Path::new("on") => Box::new(|| history::enable(folder).map(say)),
@@ -41,6 +51,12 @@ fn command<'a>(root: &'a Path, args: &'a [OsString], paths: &'a [PathBuf]) -> Op
         }
         _ => return None,
     })
+}
+
+/// At most so many whole numbers, and nothing else.
+fn numbers(args: &[OsString], most: usize) -> Option<Vec<usize>> {
+    if args.len() > most { return None }
+    args.iter().map(|x| x.to_str().filter(|x| x.bytes().all(|c| c.is_ascii_digit()))?.parse().ok()).collect()
 }
 
 fn say(text: String) -> u32 {
