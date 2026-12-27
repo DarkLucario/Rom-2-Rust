@@ -3,6 +3,9 @@
 Turns a program into Rust in small pieces, and checks each piece against the original. It never changes the original and never decrypts anything.
 No games are included. Use only games that you may use.
 
+**New here? [INSTRUCTIONS.md](INSTRUCTIONS.md) goes through everything step by step, with a small game to try.**
+[RESULTS.md](RESULTS.md) shows four finished conversions, Pokemon Emerald and the Goku trilogy, with their maps and times.
+
 ## Set up
 
 Windows only. You need Rust, Visual Studio's C++ tools with the Windows SDK, an Android NDK (for clang), and Java with [Ghidra](https://github.com/NationalSecurityAgency/ghidra) in `tools/ghidra`.

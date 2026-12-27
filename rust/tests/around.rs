@@ -4,8 +4,8 @@ use both::*;
 use std::path::Path;
 use std::process::Command;
 
-const HEAD: &str = include_str!("around/io_reg.h");
-const GAME: &str = include_str!("around/game.c");
+const HEAD: &str = include_str!("../../example/include/gba/io_reg.h");
+const GAME: &str = include_str!("../../example/game.c");
 /// From this frame on, these buttons are held.
 const KEYS: [(i32, u32); 8] = [(20, 16), (60, 0), (70, 128 | 16), (110, 2), (130, 1), (150, 32), (200, 64 | 1), (240, 0)];
 const PICTURES: &str = r#"use small_game::{base::{saves::Saves, Machine}, game::MyGame, gba};
