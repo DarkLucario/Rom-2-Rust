@@ -13,6 +13,7 @@ pub mod history;
 pub mod intake;
 pub mod json;
 pub mod leash;
+pub mod lift;
 pub mod listing;
 pub mod platforms;
 pub mod real;
