@@ -18,7 +18,7 @@
   "files ": [
     ".gitattributes 705fd4d6451a",
     ".gitignore c938fcf5cd21",
-    "cards/.rom2rust/cards.json 980105423390",
+    "cards/.rom2rust/cards.json 64e7da05f001",
     "cards/.rom2rust/compare/f0-c-001/code.json 8f05c34e51fc",
     "cards/.rom2rust/compare/f0-c-001/drafts.json 052f6510345c",
     "cards/.rom2rust/compare/f0-c-001/original_f0_c_001.rs a78788a644ca",

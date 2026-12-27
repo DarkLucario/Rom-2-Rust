@@ -260,7 +260,7 @@ fn play(rom: &Path, out: &Path, frames: usize, more: &[std::ffi::OsString], limi
     args.extend_from_slice(more);
     let done = Program::new(emulator()?).args(args).out(Out::Together).at_most(Duration::from_secs_f64(limit)).run().map_err(|e| match e {
         Problem::TooSlow => Bad::TooSlow,
-        e => Bad::Other(format!("The emulator does not start: {e:?}")),
+        e => Bad::Other(format!("The emulator does not start: {e}")),
     })?;
     if ![0, 3].contains(&done.code) { // 3: the game crashed, which still shows something
         return Err(Bad::Other(format!("The emulator cannot play this ROM: {}", tail(&String::from_utf8_lossy(&done.out).replace("\r\n", "\n"), 300))));

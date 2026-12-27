@@ -99,7 +99,7 @@ struct Found {
 pub fn look(project: &Path, rounds: usize, seed: usize, at_once: usize) -> Res<(String, Value)> {
     re!(NAMED, r"^(\d+) (.+)");
     if at_once == 0 {
-        return Err("max_workers must be greater than 0".into());
+        return Err("At least one game has to play at a time.".into());
     }
     let (project, began) = (resolve_new(project).unwrap_or_else(|_| plain(project)), Instant::now());
     let exe = swarm::build(&project)?.0;

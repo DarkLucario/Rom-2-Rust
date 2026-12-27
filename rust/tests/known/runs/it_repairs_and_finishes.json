@@ -27,7 +27,7 @@
   "files ": {
     ".gitattributes": "705fd4d6451a",
     ".gitignore": "c938fcf5cd21",
-    "cards/.rom2rust/cards.json": "66e30e8979bc",
+    "cards/.rom2rust/cards.json": "083887f9486a",
     "cards/.rom2rust/compare/src-rom-c-001/code.json": "a8e388bbeacd",
     "cards/.rom2rust/compare/src-rom-c-001/drafts.json": "8320eb3eb94e",
     "cards/.rom2rust/compare/src-rom-c-001/original_src_rom_c_001.rs": "0c13a7bd27d7",

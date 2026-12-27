@@ -455,7 +455,7 @@ impl Recorder<'_> {
         let (code, out, err) = match Run::new(&self.program).args(args).out(Out::Kept).at_most(Duration::from_secs(60 + 8 * mine.len() as u64)).run() {
             Ok(done) => (done.code, done.out, done.err),
             Err(Problem::TooSlow) => (0xC000_0000, vec![], vec![]), // it hangs: just as with a crash, only one function pays for that
-            Err(e) => return Err(format!("The recorder does not start: {e:?}")),
+            Err(e) => return Err(format!("The recorder does not start: {e}")),
         };
         if code == 0 {
             return Ok(String::from_utf8_lossy(&out).lines().map(Into::into).collect());

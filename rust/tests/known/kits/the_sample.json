@@ -9,7 +9,7 @@
     "exports": {
       "game__clamp": "clamp"
     },
-    "kit": 34,
+    "kit": 35,
     "ask": 39,
     "rules": "e3b0c44298fc1c14",
     "coverage": 100
@@ -101,7 +101,7 @@
       "Pack": "Pack",
       "Step": "Step"
     },
-    "kit": 34,
+    "kit": 35,
     "ask": 39,
     "rules": "e3b0c44298fc1c14",
     "coverage": 100

@@ -164,4 +164,5 @@ fn inputs_that_make_sense() {
     let said = String::from_utf8_lossy(&ran.stdout).replace("\r\n", "\n");
     assert_eq!(failed(&said), mistakes.iter().map(|x| x.0).collect(), "{said}");
     assert!(said.contains("The chip on port"), "{said}");
+    assert!(said.contains("Fill differs from the original"), "{said}"); // the address of its own variable is another one in every run, but the number beside it is not
 }

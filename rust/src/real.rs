@@ -156,7 +156,7 @@ impl Real {
             lines += &format!("echo \\n@@{k}\\n\n{q}\n");
         }
         lines += "echo \\n@@end\\n\n";
-        let p = Program::new(&self.gdb).args(["-nx", "-q"]).input(lines.into_bytes()).out(Out::Kept).at_most(Duration::from_secs(120)).run().map_err(|e| format!("The debugger did not answer: {e:?}"))?;
+        let p = Program::new(&self.gdb).args(["-nx", "-q"]).input(lines.into_bytes()).out(Out::Kept).at_most(Duration::from_secs(120)).run().map_err(|e| format!("The debugger did not answer: {e}"))?;
         let said = String::from_utf8_lossy(&p.out).replace("\r\n", "\n").replace('\r', "\n");
         let mut out = vec![String::new(); questions.len()];
         for part in said.split("\n@@").skip(1) {

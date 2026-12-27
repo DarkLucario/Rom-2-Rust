@@ -46,7 +46,7 @@ pub fn names<S: AsRef<str>>(exe: &Path, places: &[S]) -> Res<Vec<String>> {
     }
     let input = places.iter().map(|p| format!("0x{}", p.as_ref())).collect::<Vec<_>>().join("\n");
     let done = Program::new(clang()?.with_file_name("llvm-symbolizer.exe")).args([format!("--obj={}", exe.display()).as_str(), "--relative-address", "--no-demangle"]).input(input.into_bytes()).out(Out::Kept).run()
-        .map_err(|e| format!("llvm-symbolizer: {e:?}"))?;
+        .map_err(|e| format!("llvm-symbolizer: {e}"))?;
     // A function and its place, by turns.
     Ok(leash::lines(&done.out).split("\n\n").filter_map(|x| x.trim().split('\n').skip(1).step_by(2).find_map(|line| {
         let m = PLACE.captures(line).filter(|_| !NOT_OURS.is_match(line) && line.contains("src"))?;
@@ -75,7 +75,7 @@ pub fn play(exe: &Path, args: &[String], seconds: u64, fast: bool) -> Res<String
     let late = match program.run() {
         Ok(_) => "",
         Err(Problem::TooSlow) => "\nout of time",
-        Err(e) => return Err(format!("{} did not start: {e:?}", exe.display())),
+        Err(e) => return Err(format!("{} did not start: {e}", exe.display())),
     };
     let mut text = vec![];
     said.rewind().and_then(|()| said.read_to_end(&mut text)).map_err(failed)?;
@@ -93,7 +93,7 @@ struct Crash<'a> {
 pub fn look(project: &Path, copies: usize, frames: usize, seed: usize, at_once: usize) -> Res<(String, bool)> {
     re!(DID, r"^\d+ \w");
     if at_once == 0 {
-        return Err("max_workers must be greater than 0".into());
+        return Err("At least one game has to play at a time.".into());
     }
     let project = resolve_new(project).unwrap_or_else(|_| plain(project));
     let (exe, first) = build(&project)?;

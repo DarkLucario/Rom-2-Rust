@@ -659,9 +659,18 @@ static int apart(const u8 *got, const u8 *want, int k, int n) { while (k + 72 <=
 static void settle(u8 *got, const u8 *want, int n) {
     ULONG_PTR low, high; GetCurrentThreadStackLimits(&low, &high);
     if (memcmp(got, want, n)) for (int k = 0; (k = apart(got, want, k, n)) + 8 <= n; k += 2) { u64 a, b; memcpy(&a, got + k, 8); memcpy(&b, want + k, 8); if (a != b && (b == CODE || a - low < high - low && b - low < high - low || paired(a) == paired(b))) memcpy(got + k, &b, 8); }
-    if (memcmp(got, want, n)) for (int k = 0; (k = apart(got, want, k, n)) + 4 <= n; k += 2) {  // a function, or a variable of the function itself, given to the hardware or a script in 32 bits
+    if (memcmp(got, want, n)) for (int k = 0; (k = apart(got, want, k, n)) + 4 <= n; k += 2) {  // a function given to the hardware or a script in 32 bits
         unsigned a, b; memcpy(&a, got + k, 4); memcpy(&b, want + k, 4);
-        if (a != b && (a - (unsigned)low < (unsigned)(high - low) && b - (unsigned)low < (unsigned)(high - low) || half(a) == half(b) || half(a << 16 | a >> 16) == half(b << 16 | b >> 16))) memcpy(got + k, &b, 4);  // also with its upper half first
+        if (a != b && (half(a) == half(b) || half(a << 16 | a >> 16) == half(b << 16 | b >> 16))) memcpy(got + k, &b, 4);  // also with its upper half first
+    }
+}
+// The same for a variable of the function itself whose address is kept in 32 bits. Any number can look like one, so OTHER decides: there the original ran with its
+// stack in another place, and only such an address is another one then.
+static void spots(u8 *got, const u8 *want, const u8 *other, int n) {
+    ULONG_PTR low, high; GetCurrentThreadStackLimits(&low, &high); unsigned size = (unsigned)(high - low);
+    if (memcmp(got, want, n)) for (int k = 0; (k = apart(got, want, k, n)) + 4 <= n; k += 2) {
+        unsigned a, b, c; memcpy(&a, got + k, 4); memcpy(&b, want + k, 4); memcpy(&c, other + k, 4);
+        if (a != b && b != c && a - (unsigned)low < size && b - (unsigned)low < size && c - (unsigned)low < size) memcpy(got + k, &b, 4);
     }
 }
 // An input from the folder inputs can hold the address of a real function: `task->func = Task_Fade`. The port gets the address of its own.
@@ -854,21 +863,28 @@ __declspec(dllexport) int rom2rust_run(int which, int cases, int (*port)(void *,
             goto once_more;
         }
         // Does the original agree with itself? If not, it read memory outside its own data, and this input proves nothing.
-        u8 *got = malloc(ARENA), *ggot = malloc(gsize);
-        if (!got || !ggot) { snprintf(report, nreport, "%s", no); return -1; }
+        u8 *got = malloc(ARENA), *ggot = malloc(gsize), *other = malloc(ARENA), *gother = malloc(gsize);
+        if (!got || !ggot || !other || !gother) { snprintf(report, nreport, "%s", no); return -1; }
         memcpy(got, mem, ARENA); EACH((memcpy(ggot + o, g->at, z), memcpy(g->at, gbefore + o, z)))
         memcpy(mem, before, ARENA);
         START(); steps = 0; counting = 2; smear(0xEE); device_begin(); int again = deeper(fn->call, args, ret); device_end(); counting = 0; now = 0; if (stops && again == (int)STOPS) again = 0; r->text[r->len = len] = 0;
+        memcpy(other, mem, ARENA); EACH(memcpy(gother + o, g->at, z))
+#define SPOTS() { spots(mem, want, other, ARENA); EACH(spots(g->at, gwant + o, gother + o, z)) }
+        SPOTS()
         int agrees = !again && !memcmp(want, mem, ARENA); EACH(if (memcmp(gwant + o, g->at, z)) agrees = 0)
         if (agrees) {  // and in the port's place? A wild index can also lead into the memory of this engine, which is not the same there
             const Fn *was = mirror; mirror = fn; memcpy(mem, before, ARENA); EACH(memcpy(g->at, gbefore + o, z))
             START(); since = spent(); watched = r; smear(0x77); device_begin(); int third = guard_port(as_port, args, ret); device_end(); watched = 0; now = 0; mirror = was;
             if (stops && third == 3) third = 0; r->text[r->len = len] = 0;
+            SPOTS()
             agrees = !third && !memcmp(want, mem, ARENA); EACH(if (memcmp(gwant + o, g->at, z)) agrees = 0)
         }
         memcpy(mem, got, ARENA); EACH(memcpy(g->at, ggot + o, z))
-        free(got); free(ggot);
+        SPOTS()
+        free(got); free(ggot); free(other); free(gother);
         if (!agrees) { good--; continue; }
+        gbad = -1; EACH(if (gbad < 0 && memcmp(gwant + o, g->at, z)) gbad = k)
+        if (!p && gbad < 0 && rbad < 0 && !memcmp(want, mem, ARENA)) continue;
         bad = 1;
         int n = snprintf(report, nreport, "%s differs from the original on test input %d.\nInputs: %s\n", fn->name, i, r->text);
         if (n > nreport - 700) n = nreport - 700;

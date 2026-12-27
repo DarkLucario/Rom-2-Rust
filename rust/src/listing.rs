@@ -262,7 +262,7 @@ pub fn listing(cmd: &[OsString], root: &Path, work: &Path) -> Res<Vec<u8>> {
     });
     drop(reader);
     let _ = std::fs::remove_file(&file);
-    let done = done.map_err(|e| match e { Problem::TooSlow => "The compiler took more than 180 seconds to list this file.".to_owned(), e => format!("The compiler did not start: {e:?}") })?;
+    let done = done.map_err(|e| match e { Problem::TooSlow => "The compiler took more than 180 seconds to list this file.".to_owned(), e => format!("The compiler did not start: {e}") })?;
     if done.code != 0 {
         return Err(explain(&any_text(&errors)?.lines().filter(|x| x.contains("error")).take(4).collect::<Vec<_>>().join("\n")));
     }
