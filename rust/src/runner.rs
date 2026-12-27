@@ -968,7 +968,7 @@ pub fn start(root: &Path, args: &[OsString]) -> Res<u32> {
     let copy = tmp.path().join("rom2rust.exe");
     std::fs::copy(own_exe(), &copy).map_err(|e| format!("{}: {e}", copy.display()))?;
     leash::step_back();
-    Program::new(&copy).args(cmd!["run"]).args(args).env("ROM2RUST_ROOT", root).out(Out::Shown).run().map(|x| x.code).map_err(|e| format!("The run did not start: {e:?}"))
+    Program::new(&copy).args(cmd!["run"]).args(args).env("ROM2RUST_ROOT", root).out(Out::Shown).run().map(|x| x.code).map_err(|e| format!("The run did not start: {e}"))
 }
 
 pub fn run(root: &Path, args: &[String], ask: &Ask) -> Res<String> {

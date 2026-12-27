@@ -123,6 +123,16 @@ pub struct Done {
 #[derive(Debug)]
 pub enum Problem { TooSlow, NotFound(String), Other(io::Error) }
 
+impl std::fmt::Display for Problem {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Problem::TooSlow => write!(f, "it took too long"),
+            Problem::NotFound(name) => write!(f, "{name} was not found"),
+            Problem::Other(e) => write!(f, "{e}"),
+        }
+    }
+}
+
 pub struct Program {
     exe: OsString,
     command: Command,

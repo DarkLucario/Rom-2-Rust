@@ -72,6 +72,6 @@ pub fn emulate(root: &Path, args: &[OsString]) -> Res<u32> {
     match Program::new(&program).args(&args).run() {
         Ok(done) => Ok(done.code),
         Err(Problem::Other(e)) => Err(format!("{}: {e}", program.display())),
-        Err(e) => Err(format!("{}: {e:?}", program.display())),
+        Err(e) => Err(format!("{}: {e}", program.display())),
     }
 }

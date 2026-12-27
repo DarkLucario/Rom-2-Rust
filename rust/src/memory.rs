@@ -60,7 +60,7 @@ fn fields(root: &Path, elf: &Path, wants: &[(&String, Part)]) -> Res<IndexMap<St
         let at = if arrow.is_empty() { "0".into() } else { format!("(int)&{c}{arrow}{field} - (int){}{c}", if *arrow == "->" { "" } else { "&" }) };
         args.extend(["-ex".into(), format!(r#"printf "%s %d %d\n", "{name}", {at}, (int)sizeof({}{c}{arrow}{field})"#, if *star { "*" } else { "" })]);
     }
-    let done = Program::new(&gdb).args(args).args([elf]).out(Out::Kept).at_most(Duration::from_secs(120)).run().map_err(|e| format!("{}: {e:?}", gdb.display()))?;
+    let done = Program::new(&gdb).args(args).args([elf]).out(Out::Kept).at_most(Duration::from_secs(120)).run().map_err(|e| format!("{}: {e}", gdb.display()))?;
     Ok(ROW.captures_iter(&leash::lines(&done.out)).filter_map(|m| Some((m[1].to_owned(), (m[2].parse().ok()?, m[3].parse().ok()?)))).collect())
 }
 
@@ -137,7 +137,7 @@ pub fn arguments(wants: &Map<String, Value>, found: &IndexMap<String, Place>, si
 
 pub fn port_sizes(exe: &Path) -> Res<IndexMap<String, usize>> {
     re!(ROW, r"(?m)^([\w-]+) ([0-9a-f]+)$");
-    let done = Program::new(exe).args(["memory"]).out(Out::Kept).at_most(Duration::from_secs(60)).run().map_err(|e| format!("{}: {e:?}", exe.display()))?;
+    let done = Program::new(exe).args(["memory"]).out(Out::Kept).at_most(Duration::from_secs(60)).run().map_err(|e| format!("{}: {e}", exe.display()))?;
     Ok(ROW.captures_iter(&leash::lines(&done.out)).filter_map(|m| Some((m[1].to_owned(), usize::from_str_radix(&m[2], 16).ok()?))).collect())
 }
 

@@ -110,6 +110,8 @@ fn folder_and_environment() {
 #[test]
 fn a_program_that_is_not_there() {
     assert!(matches!(Program::new("no-such-program-here").run(), Err(Problem::NotFound(name)) if name == "no-such-program-here"));
+    assert_eq!(Program::new("no-such-program-here").run().err().unwrap().to_string(), "no-such-program-here was not found");
+    assert_eq!(Problem::TooSlow.to_string(), "it took too long");
 }
 
 #[test]

@@ -195,7 +195,7 @@ fn play(root: &Path, project: &Path, exe: &Path, wants: &mut Wants, [rom, emulat
         }
     }
     if let Err(e) = port.run() {
-        return Ok(Err(format!("{}: {e:?}", exe.display())));
+        return Ok(Err(format!("{}: {e}", exe.display())));
     }
     let two = match hashes(&t.join("port").join("frames.tsv")) {
         Ok(x) => x,

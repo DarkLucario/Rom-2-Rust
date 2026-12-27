@@ -138,7 +138,7 @@ fn run_case(command: &[OsString], case: &Case, folder: &Path, seconds: u64) -> R
     let done = match done {
         Ok(done) => done,
         Err(Problem::TooSlow) => return Ok(None),
-        Err(e) => return Err(format!("{} did not start: {e:?}", command[0].to_string_lossy())),
+        Err(e) => return Err(format!("{} did not start: {e}", command[0].to_string_lossy())),
     };
     let text = |raw: &[u8]| String::from_utf8_lossy(raw).replace("\r\n", "\n");
     Ok((done.out.len() <= MAX_OUTPUT).then(|| Did { stdout: text(&done.out), exit: done.code, stderr: tail(&text(&done.err), 1500).into() }))
@@ -338,7 +338,7 @@ fn compile(project: &Path, name: &str, code: &str, deps: &[String], target: &Pat
     write(&project.join("src").join("main.rs"), code)?;
     let env = environment().into_iter().chain([("CARGO_TARGET_DIR".into(), target.into()), ("RUSTFLAGS".into(), "-Awarnings".into())]);
     let p = Program::new(which("cargo").unwrap_or("cargo".into())).args(["build", "--release", "--quiet", "--color", "never"]).folder(project).only_env(env).out(Out::Kept).at_most(Duration::from_secs(600)).run()
-        .map_err(|e| format!("cargo: {e:?}"))?;
+        .map_err(|e| format!("cargo: {e}"))?;
     Ok(if p.code == 0 { Ok(target.join("release").join(format!("{name}.exe"))) } else { Err(head(&leash::lines(&p.err), 6000).into()) })
 }
 

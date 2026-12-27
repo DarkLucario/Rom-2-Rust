@@ -898,7 +898,7 @@ pub fn compare_all(tests: &IndexMap<String, String>, cwd: &Path, busy: bool) -> 
                 (q.code == 0 && text.contains("1 passed"), text)
             }
             Err(Problem::TooSlow) => (false, format!("{name} differs from the original.\nThe port did not finish within ten minutes.")),
-            Err(e) => (false, format!("{name} could not be started: {e:?}")),
+            Err(e) => (false, format!("{name} could not be started: {e}")),
         };
         let n = done.fetch_add(1, Ordering::Relaxed) + 1;
         if !beside {

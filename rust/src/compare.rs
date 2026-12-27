@@ -20,7 +20,7 @@ use crate::{cmd, real, sources};
 
 pub const CASES: usize = 3000;
 /// Raise this when a comparison made before must be made again.
-pub const KIT: u32 = 34;
+pub const KIT: u32 = 35;
 /// Raise this when the stubs tell more than before: what the local models could not do gets another turn.
 pub const ASK: u32 = 39;
 /// A chip behind a port answers something else at every read, so plain memory is no test. Every access stops the program for a moment.
@@ -370,7 +370,7 @@ fn probe(dll: &Path, work: &Path, which: i64, more: &str) -> (Got, Option<Value>
         Ok(p) if p.code != 0 => return fail(format!("the comparison itself fell over, error {:#x}", p.code), took),
         Ok(p) => p,
         Err(Problem::TooSlow) => return fail(slow, PROBE_SECONDS as f64 + 1.0),
-        Err(e) => return fail(format!("the comparison itself did not start: {e:?}"), took),
+        Err(e) => return fail(format!("the comparison itself did not start: {e}"), took),
     };
     match serde_json::from_slice::<Value>(&done.out) {
         Err(_) => fail("the comparison itself gave no answer".into(), took),
