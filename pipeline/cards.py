@@ -18,7 +18,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from pipeline import common, flame, history, leash, real, rom_calls, rom_data, sources
+from pipeline import common, features, flame, history, leash, real, rom_calls, rom_data, sources
 
 BASE = Path(__file__).resolve().parents[1]
 BUDGET = 5000  # tokens of original source per card
@@ -603,7 +603,7 @@ def _title(data: dict) -> str:
 
 
 def draw_map(dest: Path) -> Path:
-    """PROGRESS.html: one square per card, grouped by part of the program. The page reloads the data by itself."""
+    """PROGRESS.html: one square per card, grouped by part of the program, and the feature map. The page reloads the data by itself."""
     data, status = _load(dest)
     cards = _on_the_map(data, status)
     areas = _categories(cards)
@@ -612,11 +612,11 @@ def draw_map(dest: Path) -> Path:
     following = pick(data, status)
     out = {"at": datetime.datetime.now().astimezone().isoformat(), "name": _title(data),
            "next": following and following["id"], "status": state, "log": _log(dest)[-12:][::-1],
-           "cards": [[c["id"], c["file"], c["kind"], areas[c["id"]], c["tokens"]] for c in cards]}
+           "cards": [[c["id"], c["file"], c["kind"], areas[c["id"]], c["tokens"]] for c in cards], "features": features.of_project(dest, cards)}
     tmp = dest / DATA / "progress.js.tmp"
     tmp.write_text("show(" + json.dumps(out, separators=(",", ":")).replace("</", "<\\/") + ")\n", "utf-8")
     os.replace(tmp, dest / DATA / "progress.js")
-    page, own = dest / "PROGRESS.html", Path(__file__).with_name("progress.html").read_bytes().replace(b"<!--FLAME-->", flame.page())
+    page, own = dest / "PROGRESS.html", Path(__file__).with_name("progress.html").read_bytes().replace(b"<!--FEATURES-->", features.page()).replace(b"<!--FLAME-->", flame.page())
     if not page.is_file() or page.read_bytes() != own:
         page.write_bytes(own)
     return page

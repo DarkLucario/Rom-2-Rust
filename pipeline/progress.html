@@ -21,6 +21,7 @@ summary{cursor:pointer;font-weight:600}.scroll{overflow-x:auto}table{border-coll
 <h1 id="title">Port progress</h1><div class="top" id="top"></div>
 <section id="batch" hidden><div class="head"><h2 id="batchname"></h2><span class="muted" id="batchstep"></span></div><div class="bar" role="progressbar" aria-labelledby="batchname" aria-valuemin="0" aria-valuemax="100" id="batchbar"><i id="batchfill"></i></div></section>
 <div class="legend" id="legend"></div><div id="maps"></div>
+<!--FEATURES-->
 <!--FLAME-->
 <section><h2>Latest</h2><ul id="latest"></ul></section>
 <section><details><summary>Show the numbers as a table</summary><div class="scroll"><table id="table"></table></div></details></section>
@@ -71,7 +72,7 @@ function draw(){const cards=D.cards.map(([id,file,kind,group,tokens])=>({id,file
       b.g.cards.forEach((c,i)=>{const m=mark(b.x+PAD+i%b.cols*P,b.y+PAD+LABEL+Math.floor(i/b.cols)*P,c.s,lit.has(c.id));m.onpointermove=e=>tip(e,c.file,c.id,NAMES[c.s]+(lit.has(c.id)?' (in the current batch)':''),c.why);m.onpointerleave=hide;svg.append(m)});
       rows.push([title+': '+b.g.name,b.g.cards.length,count(b.g.cards,'done'),count(b.g.cards,'part'),count(b.g.cards,'blocked'),count(b.g.cards,'todo')])}
     sec.append(head,svg);maps.push(sec)}
-  $('maps').replaceChildren(...maps);
+  $('maps').replaceChildren(...maps);drawFeatures(D);
   $('latest').replaceChildren(...(D.log.length?D.log:[null]).map(l=>{const li=el('li');if(!l)li.textContent='Nothing recorded yet.';else{li.append(el('span',{class:'muted'},new Date(l.at).toLocaleString([],{dateStyle:'medium',timeStyle:'short'})+'  '),document.createTextNode(`${l.id}: ${l.state=='blocked'?'blocked':l.state=='partial'?'passes, but not fully compared':l.again?'checked again, already done':'done'}`));if(l.why)li.append(el('div',{class:'muted'},l.why))}return li}));
   const t=el('table'),line=(r,k)=>{const tr=el('tr');r.forEach(v=>tr.append(el(k,{},typeof v=='number'?fmt(v):v)));return tr};
   $('table').replaceChildren(line(['Group','Cards','Done','Not fully compared','Blocked','To do'],'th'),...rows.map(r=>line(r,'td')));

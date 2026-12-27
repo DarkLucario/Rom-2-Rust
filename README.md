@@ -31,7 +31,7 @@ Add the folder to PATH to write `rom2rust` anywhere. The emulators in `headless/
 ```
 identify which ROM is this, and which known one is it made from?   -> names for its functions
 intake   what is this, and which tools does it need?      -> output/intake/
-split    cut it into cards of about 5,000 tokens          -> a work folder with PROGRESS.html, the map of all cards
+split    cut it into cards of about 5,000 tokens          -> a work folder with PROGRESS.html: the map of all cards, the feature map and the flame graphs
 original write the Rust stubs, C types and the comparison -> your Rust project
          (a person or a model fills in the function bodies)
 work     run the comparison, mark the card done, show the next one
@@ -96,6 +96,14 @@ Trying out the original's functions takes most of the time. That uses up to thre
 `rom2rust history PROJECT on` starts a history of a project folder on this PC. Every finished or blocked card is a snapshot. Nothing is ever sent anywhere, and
 folders that already belong to a Git repository of your own are refused. `rom2rust history PROJECT` shows the snapshots, and how to get a file back.
 In such a folder the pipeline also writes `opencode.json` once: OpenCode then refuses edits to the original, the cards and the comparisons. It cannot stop a shell command, the history is for that.
+
+## The feature map
+
+`PROGRESS.html` also shows what the program can do: battles, saving, menus, sound and so on, each with how much of it is done. Click a feature to see which others it needs, which need it, and its files.
+It is there from the first `split` on and updates itself. `rom2rust work WORK_FOLDER map` draws it for a work folder that has none yet.
+
+- Features are found by the names of the files, code and tables together. A ROM has no names, so there it is what the pipeline found out about each part, and the rest is "Game logic".
+- Better names go in `WORK_FOLDER/inputs/features.txt`, one feature on a line, with `*` for anything: `What you play / Flying: src/fly*.c FUN_0801* recovered-c-012`
 
 ## Where the time and the data go
 
