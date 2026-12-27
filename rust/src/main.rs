@@ -3,7 +3,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use rom2rust::common::{self, Res};
-use rom2rust::{batch, bench, compare, controller, doctor, emulate, events, finish, flame, game, history, intake, leash, platforms, record, relatives, runner, split, start_page, swarm, translate};
+use rom2rust::{batch, bench, compare, controller, doctor, emulate, events, finish, flame, game, history, intake, leash, platforms, qa, record, relatives, runner, split, start_page, swarm, translate};
 
 type Work<'a> = Box<dyn FnOnce() -> Res<u32> + 'a>;
 
@@ -18,6 +18,7 @@ fn command<'a>(root: &'a Path, args: &'a [OsString], paths: &'a [PathBuf]) -> Op
             let at = move |i: usize, usual: usize| given.get(i).copied().unwrap_or(usual);
             Box::new(move || events::look(project, at(0, 4), at(1, 1), at(2, events::AT_ONCE)).map(|(text, facts)| say(text) + (facts["kinds of crash"] != 0) as u32))
         }
+        ("qa", [project]) => Box::new(|| qa::look(root, project).map(|(text, fine)| say(text) + !fine as u32)),
         ("swarm", [project, ..]) => {
             let given = numbers(&args[2..], 4)?;
             let at = move |i: usize, usual: usize| given.get(i).copied().unwrap_or(usual);

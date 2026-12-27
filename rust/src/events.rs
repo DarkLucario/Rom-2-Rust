@@ -31,6 +31,11 @@ fn run(exe: &Path, args: &[usize]) -> Res<String> {
     swarm::play(exe, &args, 60, false)
 }
 
+/// All events, the pieces of their scripts, and what is missing, as the program prints them.
+pub fn list(exe: &Path) -> Res<String> {
+    swarm::play(exe, &["events".into(), "list".into()], 60, false)
+}
+
 /// The number of an event, what happened, and where.
 type Crash = (usize, String, Vec<String>);
 
@@ -98,7 +103,7 @@ pub fn look(project: &Path, rounds: usize, seed: usize, at_once: usize) -> Res<(
     }
     let (project, began) = (resolve_new(project).unwrap_or_else(|_| plain(project)), Instant::now());
     let exe = swarm::build(&project)?.0;
-    let listed = swarm::play(&exe, &["events".into(), "list".into()], 60, false)?;
+    let listed = list(&exe)?;
     let names: IndexMap<usize, &str> = listed.split('\n').filter_map(|x| NAMED.captures(x)).map(|m| (m[1].parse().unwrap_or(0), m.get(2).unwrap().as_str())).collect();
     let pieces: BTreeSet<&str> = listed.split('\n').filter_map(|x| x.strip_prefix("piece ")).collect();
     if names.is_empty() {

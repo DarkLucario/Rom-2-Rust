@@ -118,3 +118,136 @@ fn a_game_that_takes_too_long() {
     let said = rom2rust::swarm::play("python".as_ref(), &["-c".into(), "import time; print('12 to Town', flush=True); time.sleep(60)".into()], 2, false).unwrap();
     assert_eq!(said, "12 to Town\n\nout of time");
 }
+
+// ---- The last report ----
+
+/// A game of its own for the emulator. It looks at the buttons once in a frame, but every tenth time it needs two frames.
+const ROM: &str = r#"
+typedef volatile unsigned short v16;
+struct Party { int count; short keys; short pad; int late; } ;
+struct Party gParty; struct Party *gPtr; unsigned gRandom; int gMade; void *gLong[2];
+void game(void) {
+    gParty.count = 0; gParty.keys = 0; gParty.pad = 0; gParty.late = 0; gPtr = &gParty; gRandom = 7; gMade = 0; gLong[0] = 0; gLong[1] = 0;
+    *(v16 *)0x4000000 = 0;
+    for (;;) {
+        while (*(v16 *)0x4000006 >= 160) ;
+        while (*(v16 *)0x4000006 < 160) ;
+        gParty.keys = 0x3FF & ~*(v16 *)0x4000130;
+        gParty.count++;
+        gRandom = gRandom * 5 + 1;
+        gMade = gRandom >> 3;
+        *(v16 *)0x5000000 = gParty.count * 33 + gParty.keys;
+        if (gParty.count % 10 == 0) { gParty.late++; while (*(v16 *)0x4000006 >= 160) ; while (*(v16 *)0x4000006 < 160) ; }
+    }
+}
+__asm__(".section .head,\"ax\"\n.arm\nb start\n.space 0xBC\nstart: ldr sp, =0x03007F00\nbl game\n.ltorg\n");
+"#;
+const GLOBALS: &str = r#"pub mod c_globals {
+    pub struct Global<T>(std::cell::UnsafeCell<T>);
+    unsafe impl<T> Sync for Global<T> {}
+    impl<T> Global<T> {
+        pub const fn new(x: T) -> Self { Self(std::cell::UnsafeCell::new(x)) }
+        pub const fn get(&self) -> *mut T { self.0.get() }
+    }
+    #[repr(C)]
+    pub struct Party { pub count: i32, pub keys: i16, pub pad: i16, pub late: i32 }
+    pub static gParty: Global<Party> = Global::new(Party { count: 0, keys: 0, pad: 0, late: 0 });
+    pub static gPtr: Global<*mut Party> = Global::new(std::ptr::null_mut());
+    pub static gRandom: Global<u32> = Global::new(99);
+    pub static gMade: Global<i32> = Global::new(0);
+    pub static gLong: Global<[*mut u8; 2]> = Global::new([std::ptr::null_mut(); 2]);
+}
+"#;
+/// The port. Its pictures are the original's, but for the frames that WRONG names. Its buttons come from the file, its random numbers start elsewhere.
+const PORT: &str = r#"
+#[path = "parts/memory.rs"] mod memory;
+use port::c_globals::*;
+fn show(out: &std::path::Path, frames: u32, buttons: Option<&String>) {
+    let table = std::fs::read_to_string(out.with_file_name("original").join("frames.tsv")).unwrap();
+    let mut rows: Vec<Vec<&str>> = table.lines().map(|x| x.split('\t').collect()).collect();
+    let names = rows.remove(0);
+    let column = |x: &str| names.iter().position(|n| *n == x).unwrap();
+    let steps: Vec<u32> = std::fs::read_to_string(std::env::var("STEPS").unwrap()).unwrap().split(' ').map(|x| x.parse().unwrap()).collect();
+    let lag = rows.iter().find(|r| r[column("asked")] == "1").unwrap()[0].parse::<usize>().unwrap() - 1;
+    let wrong: Vec<usize> = std::env::var("WRONG").unwrap_or_default().split(' ').filter_map(|x| x.parse().ok()).collect();
+    let keys: Vec<(u32, String)> = buttons.map(|f| std::fs::read_to_string(f).unwrap()).unwrap_or_default().lines().filter(|x| !x.trim().is_empty() && !x.starts_with('#')).map(|x| { let mut x = x.split_whitespace(); (x.next().unwrap().parse().unwrap(), x.next().unwrap_or("-").into()) }).collect();
+    std::fs::create_dir_all(out).unwrap();
+    let mut text = String::from("frame\tkeys\tpicture\n");
+    let mut follow = std::env::var("FOLLOW").is_ok().then(|| memory::Follow::new(out));
+    for f in 1..=frames {
+        unsafe {
+            let p = &mut *gParty.get();
+            *gPtr.get() = p;
+            if steps.contains(&f) || f == 1 {
+                p.count += 1;
+                p.keys = keys.iter().rev().find(|x| x.0 <= f).map_or(0, |x| if x.1 == "a" || x.1 == "A" { 1 } else { 0 });
+                *gRandom.get() = (*gRandom.get()).wrapping_mul(5).wrapping_add(1);
+                *gMade.get() = (*gRandom.get() >> 3) as i32;
+                if p.count % 10 == 0 { p.late += if p.count == 50 && std::env::var("LATE").is_ok() { 2 } else { 1 }; }
+            }
+        }
+        if let Some(x) = &mut follow { x.frame(f); }
+        text += &format!("{f}\t0\t{}\n", if wrong.contains(&(f as usize)) { "other" } else { rows[f as usize - 1 + lag][column("picture")] });
+    }
+    std::fs::write(out.join("frames.tsv"), text).unwrap();
+}
+
+"#;
+
+fn rom(folder: &std::path::Path) -> bool {
+    let tools = rom2rust::common::tools(&repo()).join("arm-gnu-16.2").join("bin");
+    let tool = |name: &str, args: &[&str]| Command::new(tools.join(format!("arm-none-eabi-{name}.exe"))).args(args).current_dir(folder).output().is_ok_and(|x| { assert!(x.status.success(), "{}", String::from_utf8_lossy(&x.stderr)); true });
+    std::fs::write(folder.join("game.c"), ROM).unwrap();
+    std::fs::write(folder.join("game.ld"), "SECTIONS { . = 0x08000000; .text : { *(.head) *(.text*) *(.rodata*) } . = 0x03000000; .bss (NOLOAD) : { *(.bss*) *(COMMON) } /DISCARD/ : { *(.ARM*) } }").unwrap();
+    tool("gcc", &["-g", "-O1", "-marm", "-mcpu=arm7tdmi", "-nostdlib", "-ffreestanding", "-T", "game.ld", "-Wl,--no-warn-rwx-segments", "game.c", "-o", "game.elf"]) && tool("objcopy", &["-O", "binary", "game.elf", "game.gba"])
+}
+
+#[test]
+fn the_last_report() {
+    let play = PLAY.replacen("fn main() {", &(PORT.to_owned() + "fn main() {"), 1).replacen("Some(\"roam\")", "Some(\"memory\") => memory::sizes(),\n        Some(\"roam\")", 1).replacen("_ => {}\n    }\n    if", "_ => show(a[0].as_ref(), n(1), a.get(3)),\n    }\n    if", 1).replacen("LOST: bool = false", "LOST: bool = true", 1);
+    let p = game(&play);
+    p.change("Cargo.toml", |x| x.replace("[dependencies]", "[dependencies]\nport = { path = \"port\" }"));
+    for which in ["new", "old"] {
+        std::fs::create_dir_all(p.place(which).join("examples/parts")).unwrap();
+        assert!(Command::new("cargo").args(["new", "--lib", "--vcs", "none", "port"]).current_dir(p.place(which)).output().unwrap().status.success());
+        std::fs::create_dir_all(p.place(which).join("rom")).unwrap();
+        if !rom(&p.place(which).join("rom")) || !repo().join("headless/gba/gba-headless.exe").is_file() {
+            return println!("the ARM compiler or the emulator is not on this PC");
+        }
+    }
+    p.write("port/src/lib.rs", GLOBALS);
+    p.write("buttons.txt", "# frame buttons\n10 A\n20\n\n40 A\n");
+    let settings = |more: &str| p.write("qa.json", &("{\"rom\": \"rom/game.gba\", \"frames\": 120, \"buttons\": \"buttons.txt\", \"games\": 8, \"game_frames\": 100, \"rounds\": 2,
+        \"memory\": {\"party\": \"gParty\", \"count\": \"gPtr->count\", \"late\": \"gParty.late\", \"all\": \"*gPtr\", \"random\": \"gRandom\", \"made\": \"gMade\", \"long\": \"gLong\", \"no\": \"gNone\"}, \"chance\": [\"random\"], \"with_chance\": [\"made\"]".to_owned() + more + "}"));
+    // A name that the port does not have: it does not even build.
+    settings("");
+    assert!(p.go(&["qa", "@"]).out.contains("The project does not build"));
+    p.change("qa.json", |x| x.replace(", \"no\": \"gNone\"", ""));
+    let said = p.go(&["qa", "@"]);
+    p.same_files("");
+    let report = p.read("QA.md");
+    assert_eq!(said.code, 1, "{said:?}\n{report}");
+    for part in ["## Nothing is missing: NOT passed", "Lost_Piece, Known_Piece", "## Pictures: passed", "120 of 120 pictures are the same", "## Memory: NOT passed", "- party: the same in all", "- count: the same in all", "long: 8 bytes in the original and 16 in the port",
+        "## Random play: NOT passed", "## Every event: NOT passed", "These never ended.", "- 30 Event 30: waits for A"] {
+        assert!(report.contains(part), "{part}: {report}");
+    }
+    assert!(!report.contains("In 0 steps the port got"), "{report}");
+    // What is known does not count, and what got worse does.
+    p.change("qa.json", |x| x.replacen('{', "{\"settings\": {\"WRONG\": \"5 6 7 9\", \"LATE\": \"1\"}, \"known\": [{\"place\": \"Known_\", \"why\": \"never used\"}, {\"place\": \"lib.rs\", \"why\": \"known é\"}, {\"place\": \"Event 30\", \"why\": \"only waits\"}],", 1));
+    p.go(&["qa", "@"]);
+    p.same_files("");
+    let report = p.read("QA.md");
+    for part in ["116 of 120 pictures are the same. Different: 5-7, 9. It was 120 before: something got worse.", "something got worse", "x known é", "known kinds of crash", "1 more never ended and have an explanation"] {
+        assert!(report.contains(part), "{part}: {report}");
+    }
+    assert!(!report.contains("Known_Piece"));
+    // Less is there: no ROM, no list, and a program that leaves no pictures.
+    p.write("qa.json", "{\"games\": 2, \"game_frames\": 10}");
+    p.change("examples/play.rs", |x| x.replace("Some(\"events\") if a.len() == 2 =>", "Some(\"events\") if a.len() == 2 => {}\n        Some(\"list\") =>"));
+    p.go(&["qa", "@"]);
+    p.same_files("");
+    assert!(p.read("QA.md").contains("## Every event: not done") && p.read("QA.md").contains("`qa.json` does not say where the original ROM is"));
+    p.write("qa.json", "{\"games\": 2, \"game_frames\": 10, \"rom\": \"rom/none.gba\"}");
+    p.go(&["qa", "@"]);
+    p.same_files("");
+}
