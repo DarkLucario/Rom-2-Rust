@@ -52,3 +52,10 @@ pub mod translate;
 pub mod types;
 pub mod wording;
 pub mod widescreen;
+
+#[cfg(test)]
+extern crate self as rom2rust;
+#[cfg(test)]
+#[path = "../tests/both/roms.rs"]
+#[allow(dead_code)]
+mod made;

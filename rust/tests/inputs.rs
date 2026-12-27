@@ -96,7 +96,7 @@ fn cartridges() {
     for (name, data) in &all {
         let p = t.path().join(name);
         fs::write(&p, data).unwrap();
-        let kind = match p.extension().unwrap().to_str().unwrap() { "md" | "smd" => "genesis", x => &x.to_owned() };
+        let kind = match p.extension().unwrap().to_str().unwrap() { "md" | "smd" => "genesis", x => x };
         for (memory, what) in [("", ""), (t.path().join("m").to_str().unwrap(), ", with memory")] {
             let x = about(roms::prepare(&p, kind, memory));
             good += !x.as_str().unwrap().starts_with("ERROR") as usize;

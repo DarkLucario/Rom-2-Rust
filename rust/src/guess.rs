@@ -242,7 +242,13 @@ fn open(k: Option<Kind>) -> bool {
     matches!(k, None | Some("unknown" | "table"))
 }
 
-impl Guess<'_> {
+impl<'a> Guess<'a> {
+    fn new(r: &'a Rom, pieces: &[u32], packed: &'a All, ends: &'a HashMap<u32, u32>, out: Kinds) -> Guess<'a> {
+        let (every, mut at): (HashSet<u32>, HashMap<u32, Vec<usize>>) = (pieces.iter().copied().collect(), HashMap::new());
+        r.words.iter().enumerate().filter(|x| every.contains(x.1)).for_each(|(i, x)| at.entry(*x).or_default().push(i));
+        Guess { r, pieces: pieces.iter().copied().filter(|p| *p >= r.behind).collect(), packed, ends, out, at, is: r.words.iter().map(|x| every.contains(x)).collect(), sure: vec![] }
+    }
+
     fn kind(&self, p: u32) -> Option<Kind> {
         self.out.get(&p).map(|x| x.0)
     }
@@ -773,9 +779,7 @@ pub fn name(r: &Rom, pieces: &[u32], packed: &All, seen: &[Seen], known: &Functi
             out.insert(*p, ("bitmap", "is a picture as big as the screen"));
         }
     }
-    let (every, mut at): (HashSet<u32>, HashMap<u32, Vec<usize>>) = (pieces.iter().copied().collect(), HashMap::new());
-    r.words.iter().enumerate().filter(|x| every.contains(x.1)).for_each(|(i, x)| at.entry(*x).or_default().push(i));
-    let mut g = Guess { r, pieces: pieces.iter().copied().filter(|p| *p >= r.behind).collect(), packed, ends: &ends, out, at, is: r.words.iter().map(|x| every.contains(x)).collect(), sure: vec![] };
+    let mut g = Guess::new(r, pieces, packed, &ends, out);
     g.grids();
     g.tiled();
     g.described();
@@ -865,3 +869,7 @@ pub fn name(r: &Rom, pieces: &[u32], packed: &All, seen: &[Seen], known: &Functi
     g.tracks();
     g.out.into_iter().map(|(p, (kind, why))| (p, (if kind == "values" { "table" } else { kind }, why))).collect()
 }
+
+#[cfg(test)]
+#[path = "guess_tests.rs"]
+mod tests;

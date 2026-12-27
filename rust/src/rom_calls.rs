@@ -42,8 +42,8 @@ pub struct Function {
     pub c: String,
     /// Name, address, size and kind of what the pseudo-C names.
     pub memory: Vec<(String, u64, u64, String)>,
-    gives: Vec<String>,
-    takes: Vec<String>,
+    pub gives: Vec<String>,
+    pub takes: Vec<String>,
 }
 
 pub type Functions = BTreeMap<u64, Function>;
@@ -810,3 +810,7 @@ pub fn keep_whole(data: &mut Value, made: &mut Value) {
     }
     part(data, "why_manual");
 }
+
+#[cfg(test)]
+#[path = "rom_calls_tests.rs"]
+mod tests;

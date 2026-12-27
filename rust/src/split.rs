@@ -495,18 +495,24 @@ pub fn split(source: &Path, dest: Option<&Path>, budget: u64) -> Res<PathBuf> {
     if source.is_dir() && inside(&dest, &source) {
         return Err("Choose a work folder outside the original source.".into());
     }
+    let root = if source.is_file() { decompile(&source, &dest.join("recovered"), 60)? } else { source.clone() };
+    split_from(&source, &root, &dest, budget)?;
+    Ok(dest)
+}
+
+/// The same with the C that is already in `root`: that of the source itself, or what was recovered from it.
+pub fn split_from(source: &Path, root: &Path, dest: &Path, budget: u64) -> Res<()> {
     std::fs::create_dir_all(dest.join(DATA)).map_err(|e| format!("{}: {e}", dest.display()))?;
     let recovered = source.is_file();
-    let root = if recovered { decompile(&source, &dest.join("recovered"), 60)? } else { source.clone() };
-    let mut cards = make_cards(&root, budget, recovered)?;
+    let mut cards = make_cards(root, budget, recovered)?;
     if recovered {
-        rom_data::parts(&root, &source, &mut cards)?;
+        rom_data::parts(root, source, &mut cards)?;
     }
     if cards.is_empty() {
         return Err("No source files in a known language were found there.".into());
     }
     let had = dest.join(DATA).join("cards.json").is_file();
-    let (was, old) = if had { load(&dest)? } else { (json!({}), json!({})) };
+    let (was, old) = if had { load(dest)? } else { (json!({}), json!({})) };
     let key = |c: &Value| format!("{}{}", text(c, "sha256"), text(c, "file"));
     let before: HashMap<String, &str> = was["cards"].as_array().into_iter().flatten().map(|c| (key(c), text(c, "id"))).collect();
     let status: serde_json::Map<String, Value> = cards.iter().filter_map(|c| Some((text(c, "id").to_owned(), old.get(before.get(&key(c))?)?.clone()))).collect();
@@ -518,9 +524,9 @@ pub fn split(source: &Path, dest: Option<&Path>, budget: u64) -> Res<PathBuf> {
     write_whole(&dest.join(DATA).join("cards.json"), &plain::indented(&data, 1, true))?;
     write_text(&dest.join("START-HERE.md"), &format!("Run this to see the next card, and again after each one:\n\nrom2rust work \"{}\"\n\n\
         Do not port from memory or read the whole source. A card counts only when its `done` command prints Done.\n", dest.display()))?;
-    save(&dest, &status.into())?;
-    println!("{}", progress(&dest)?);
+    save(dest, &status.into())?;
+    println!("{}", progress(dest)?);
     println!("Work folder: {}", dest.display());
     println!("Progress map for the user (updates itself): {}", dest.join("PROGRESS.html").display());
-    Ok(dest)
+    Ok(())
 }

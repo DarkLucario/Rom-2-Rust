@@ -11,7 +11,7 @@ struct New {
 }
 
 impl New {
-    fn new(name: &str) -> New {
+    fn at(name: &str) -> New {
         let t = tempfile::tempdir().unwrap();
         let folder = t.path().join("new").join(name);
         fs::create_dir_all(folder.parent().unwrap()).unwrap();
@@ -36,7 +36,7 @@ impl New {
 
 #[test]
 fn a_new_game() {
-    let new = New::new("My Test Game");
+    let new = New::at("My Test Game");
     let said = new.same("game");
     assert!(said.code == 0 && said.out.starts_with("Made PLACE\\My Test Game\n"), "{said:?}");
     let manifest = fs::read_to_string(new.folder.join("android/AndroidManifest.xml")).unwrap();
@@ -47,13 +47,13 @@ fn a_new_game() {
 #[test]
 fn special_letters() {
     for name in ["Tom & Jerry's", "Pokémon Z", "a-1_b"] {
-        assert_eq!(New::new(name).same("game").code, 0, "{name}");
+        assert_eq!(New::at(name).same("game").code, 0, "{name}");
     }
 }
 
 #[test]
 fn an_empty_folder_is_fine() {
-    let new = New::new("game");
+    let new = New::at("game");
     fs::create_dir(&new.folder).unwrap();
     assert_eq!(new.same("game").code, 0);
 }
@@ -61,7 +61,7 @@ fn an_empty_folder_is_fine() {
 #[test]
 fn names_android_refuses() {
     for name in ["2048", "---"] {
-        let new = New::new(name);
+        let new = New::at(name);
         assert_eq!(new.same("game").out, "Check failed: The folder name becomes the app's name, so it must start with a letter.\n");
         assert!(!new.folder.exists());
     }
@@ -69,7 +69,7 @@ fn names_android_refuses() {
 
 #[test]
 fn a_folder_with_files_is_left_alone() {
-    let new = New::new("game");
+    let new = New::at("game");
     new.write("mine.txt", "x");
     assert_eq!(new.same("game").out, "Check failed: That folder is not empty. Choose a new one.\n");
     assert_eq!(files(&new.folder).len(), 1);
@@ -77,7 +77,7 @@ fn a_folder_with_files_is_left_alone() {
 
 #[test]
 fn controller_twice_and_changed() {
-    let new = New::new("app");
+    let new = New::at("app");
     new.write("Cargo.toml", "");
     new.write("src/lib.rs", "");
     assert!(new.same("controller").out.starts_with("Added: src/gamepad.rs\n"));
@@ -89,7 +89,7 @@ fn controller_twice_and_changed() {
 
 #[test]
 fn not_a_rust_project() {
-    let new = New::new("app");
+    let new = New::at("app");
     new.write("mine.txt", "x");
     assert!(new.same("controller").out.ends_with("app is not a Rust project (no Cargo.toml and src).\n"));
 }
