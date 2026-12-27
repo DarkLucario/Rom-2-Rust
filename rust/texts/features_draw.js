@@ -1,4 +1,4 @@
-// Draws what features.py found. The page has <section id="features">, and drawFeatures(...) gets everything that the page knows. Uses its colours.
+// Draws what features.rs found. The page has <section id="features">, and drawFeatures(...) gets everything that the page knows. Uses its colours.
 (()=>{const NS='http://www.w3.org/2000/svg',home=document.getElementById('features'),STATES=['done','part','blocked','todo'];
 const SAYS={done:'done',part:'not fully compared',blocked:'blocked',todo:'to do'};
 const el=(tag,at={},...kids)=>{const e=tag.startsWith('svg:')?document.createElementNS(NS,tag.slice(4)):document.createElement(tag);for(const k in at)e.setAttribute(k,at[k]);e.append(...kids);return e};

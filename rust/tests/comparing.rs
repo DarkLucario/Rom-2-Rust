@@ -9,13 +9,13 @@ const PORT: &str = "toy/src/port_src_game_c_001.rs";
 /// The sample with its test, and the finished port.
 fn sample() -> (Project, String) {
     let p = Project::free();
-    copy(&repo().join("tests/compare_sample"), &p.at("orig"));
+    copy(&repo().join("rust/tests/compare_sample"), &p.at("orig"));
     std::fs::remove_file(p.at("orig/port.rs")).unwrap();
     p.crate_at("toy");
     assert_eq!(p.go(&["split", "@orig", "@cards"]).code, 0);
     let said = p.go(&["original", "@cards", CARD, "@toy"]);
     assert_eq!(said.code, 0, "{said:?}");
-    (p, std::fs::read_to_string(repo().join("tests/compare_sample/port.rs")).unwrap().replace("\r\n", "\n"))
+    (p, std::fs::read_to_string(repo().join("rust/tests/compare_sample/port.rs")).unwrap().replace("\r\n", "\n"))
 }
 
 #[test]

@@ -1,4 +1,4 @@
-//! JSON as Python's json.dumps writes it, so that both versions make the same files.
+//! JSON as Python's json.dumps writes it, because the first version of this program was written in Python and its projects go on.
 use serde_json::Value;
 
 /// Between two things, and after a name: `", "` and `": "` when Python is not asked for something else.

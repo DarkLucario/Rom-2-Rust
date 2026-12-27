@@ -1,4 +1,4 @@
-// Draws what flame.py added up. The page has <section id="flame">, and flame(...) gets the numbers. Uses nothing else of the page.
+// Draws what flame.rs added up. The page has <section id="flame">, and flame(...) gets the numbers. Uses nothing else of the page.
 (()=>{const NS='http://www.w3.org/2000/svg',ROW=22,home=document.getElementById('flame');
 const el=(tag,at={},...kids)=>{const e=tag.startsWith('svg:')?document.createElementNS(NS,tag.slice(4)):document.createElement(tag);for(const k in at)e.setAttribute(k,at[k]);e.append(...kids);return e};
 home.before(el('style',{},`

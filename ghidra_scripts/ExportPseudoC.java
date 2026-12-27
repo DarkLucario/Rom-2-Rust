@@ -1,6 +1,6 @@
-// Writes every recovered function as pseudo-C, one after the other. Used by pipeline/cards.py.
+// Writes every recovered function as pseudo-C, one after the other. Used by rust/src/split.rs.
 // With a second argument "rom", functions that run into data are only named: in a ROM they are nearly always data read as code.
-// Then functions.tsv, next to the pseudo-C, says where each function is and how it takes its arguments: pipeline/rom_calls.py runs them one by one.
+// Then functions.tsv, next to the pseudo-C, says where each function is and how it takes its arguments: rust/src/rom_calls.rs runs them one by one.
 //@category Rom-2-Rust
 import ghidra.app.decompiler.*;
 import ghidra.app.script.GhidraScript;
@@ -118,7 +118,7 @@ public class ExportPseudoC extends GhidraScript {
         return all;
     }
 
-    /** The exact meaning of every instruction, for pipeline/lift.py. One line for each thing, the first letter says what:
+    /** The exact meaning of every instruction, for rust/src/lift.rs. One line for each thing, the first letter says what:
      *  F function: address, name. I instruction: address, the one after it (or -), text. P operation of that instruction: name, output, inputs, each as space:offset:bytes
      *  (c constant, r register, u only inside this instruction, m memory). J where a computed jump goes. */
     private void instructions(Function f, PrintWriter out) {

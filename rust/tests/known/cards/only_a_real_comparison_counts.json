@@ -8,7 +8,7 @@
     ".rom2rust/cards.json": "99108749f56b",
     ".rom2rust/progress.js": "8afad015e6a5",
     ".rom2rust/status.json": "44136fa355b3",
-    "PROGRESS.html": "06f497a77d9e",
+    "PROGRESS.html": "82dce08430e2",
     "START-HERE.md": "905459611aa8"
   },
   "work @cards done n-c-001 -- cargo test": [
@@ -21,7 +21,7 @@
     ".rom2rust/lock": "e3b0c44298fc",
     ".rom2rust/progress.js": "8afad015e6a5",
     ".rom2rust/status.json": "44136fa355b3",
-    "PROGRESS.html": "06f497a77d9e",
+    "PROGRESS.html": "82dce08430e2",
     "START-HERE.md": "905459611aa8"
   },
   "work @cards done m-c-001 -- cargo test": [
@@ -34,7 +34,7 @@
     ".rom2rust/lock": "e3b0c44298fc",
     ".rom2rust/progress.js": "8afad015e6a5",
     ".rom2rust/status.json": "44136fa355b3",
-    "PROGRESS.html": "06f497a77d9e",
+    "PROGRESS.html": "82dce08430e2",
     "START-HERE.md": "905459611aa8"
   },
   "original @cards m-c-001 @port": [
@@ -58,7 +58,7 @@
     ".rom2rust/lock": "e3b0c44298fc",
     ".rom2rust/progress.js": "8afad015e6a5",
     ".rom2rust/status.json": "44136fa355b3",
-    "PROGRESS.html": "06f497a77d9e",
+    "PROGRESS.html": "82dce08430e2",
     "START-HERE.md": "905459611aa8"
   },
   "work @cards done m-c-001 -- cargo test --offline --test original_m_c_001 (2)": [
@@ -71,7 +71,7 @@
     ".rom2rust/lock": "e3b0c44298fc",
     ".rom2rust/progress.js": "8afad015e6a5",
     ".rom2rust/status.json": "44136fa355b3",
-    "PROGRESS.html": "06f497a77d9e",
+    "PROGRESS.html": "82dce08430e2",
     "START-HERE.md": "905459611aa8"
   },
   "work @cards done m-c-001 -- cargo test --offline --test original_m_c_001 (3)": [
@@ -84,7 +84,7 @@
     ".rom2rust/lock": "e3b0c44298fc",
     ".rom2rust/progress.js": "8afad015e6a5",
     ".rom2rust/status.json": "44136fa355b3",
-    "PROGRESS.html": "06f497a77d9e",
+    "PROGRESS.html": "82dce08430e2",
     "START-HERE.md": "905459611aa8"
   },
   "work @cards done m-c-001 -- cargo test --offline --test original_m_c_001 (4)": [
@@ -98,7 +98,7 @@
     ".rom2rust/log.jsonl": "7cc9f87a1c38",
     ".rom2rust/progress.js": "2c7f780a6f80",
     ".rom2rust/status.json": "f8ac9f6c799c",
-    "PROGRESS.html": "06f497a77d9e",
+    "PROGRESS.html": "82dce08430e2",
     "START-HERE.md": "905459611aa8"
   }
 }

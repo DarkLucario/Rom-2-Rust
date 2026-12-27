@@ -1,7 +1,7 @@
 # Headless emulators
 
 Each plays a game without a window: it reads a button script and writes pictures, sound and memory to files, the same every time.
-The pipeline uses them through `pipeline/emulate.py`.
+The pipeline uses them through `rust/src/emulate.rs`.
 
 | Folder | Console | Made from | Unpacked in |
 |---|---|---|---|

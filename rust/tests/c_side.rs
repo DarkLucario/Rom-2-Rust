@@ -93,7 +93,7 @@ fn look(job: &Job) -> Value {
 fn the_sample() {
     let folder = tempfile::tempdir().unwrap();
     let root = folder.path().join("orig");
-    copy(&both::repo().join("tests/compare_sample"), &root);
+    copy(&both::repo().join("rust/tests/compare_sample"), &root);
     let root = common::resolve(&root).unwrap();
     let files = rom2rust::sources::files(&root, &[".c"]);
     assert!(!files.is_empty());

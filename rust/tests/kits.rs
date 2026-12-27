@@ -75,7 +75,7 @@ fn shared(made: &[(Value, Value)]) {
 #[test]
 fn the_sample() {
     let made = kits(|root| {
-        copy(&repo().join("tests/compare_sample"), root);
+        copy(&repo().join("rust/tests/compare_sample"), root);
         std::fs::remove_file(root.join("port.rs")).unwrap();
     });
     assert!(made.iter().any(|x| x.1["entry"]["compared"].as_array().is_some_and(|x| x.len() > 20)));

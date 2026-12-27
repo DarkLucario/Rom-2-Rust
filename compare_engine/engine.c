@@ -925,7 +925,7 @@ __declspec(dllexport) int rom2rust_run(int which, int cases, int (*port)(void *,
         if (why[k].n && why[k].code == 0xE0000002 && why[k].at) snprintf(report, nreport, "it runs %s, which is not part of this card", (const char *)why[k].at);
         else if (why[k].n) snprintf(report, nreport, why[k].code == 0xE0000001 ? "it never ends" : why[k].code == SMASHED ? "it writes past the end of one of its own arrays" : why[k].code == 0xE0000002 ? "it makes more calls, or asks for more memory, than a test has room for"
             : why[k].code == EXCEPTION_ACCESS_VIOLATION ? "it reads or writes at 0x%llx" : why[k].code == EXCEPTION_ILLEGAL_INSTRUCTION ? "it goes past a table, divides by zero, or uses a null pointer" : "it stops with an error", why[k].at);
-        if (why[k].n) { int n = (int)strlen(report); snprintf(report + n, nreport - n, "@%lld", (long long)(why[k].pc - (u64)fn->call)); }  // compare.py says which line of the C that is
+        if (why[k].n) { int n = (int)strlen(report); snprintf(report + n, nreport - n, "@%lld", (long long)(why[k].pc - (u64)fn->call)); }  // compare.rs says which line of the C that is
     }
     if (moved && !bad && stopped && good - stopped < 60) snprintf(report, nreport, "it stops with its own error on %d of %d inputs", stopped, good);
     return bad ? -1 : good;

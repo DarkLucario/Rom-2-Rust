@@ -14,7 +14,7 @@
     "game/android/java/rom2rust/game/GameActivity.java": "10cb47c74bfd",
     "game/android/java/rom2rust/input/GamepadBridge.java": "3d8fe62159ac",
     "game/build.ps1": "a packed file as it is",
-    "game/examples/swarm.rs": "473c51b4b66b",
+    "game/examples/swarm.rs": "f6e2a111c75c",
     "game/src/base/aaudio.rs": "9cc92d44acb6",
     "game/src/base/android.rs": "cb48e0f502a7",
     "game/src/base/clock.rs": "2133ad41e48e",

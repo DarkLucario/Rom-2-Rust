@@ -20,7 +20,7 @@
     "console/mod.rs": "259e07990479",
     "console/picture.rs": "a packed file as it is",
     "console/sound.rs": "a packed file as it is",
-    "gba.rs": "3f73c55ed314",
+    "gba.rs": "f3e0a08d3231",
     "lib.rs": "7cb33137f265",
     "port_recovered_c_001.rs": "52582bbe4d1d",
     "rom_calls.rs": "ec5fc63c87d9"
