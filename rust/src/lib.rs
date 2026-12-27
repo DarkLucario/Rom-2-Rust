@@ -1,4 +1,5 @@
 //! rom2rust: turns any program into Rust, one checked piece at a time. What is not here yet is in pipeline/, in Python.
+pub mod ast;
 pub mod bench;
 pub mod bytes;
 pub mod clock;
@@ -12,10 +13,15 @@ pub mod history;
 pub mod intake;
 pub mod json;
 pub mod leash;
+pub mod listing;
 pub mod platforms;
+pub mod real;
 pub mod record;
 pub mod relatives;
 pub mod roms;
+pub mod source;
 pub mod sources;
 pub mod start_page;
 pub mod story;
+pub mod tables;
+pub mod types;
