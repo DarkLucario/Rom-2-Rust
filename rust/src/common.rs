@@ -1,5 +1,5 @@
 //! Where things are on this PC, and small helpers. The same as pipeline/common.py.
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
@@ -116,6 +116,11 @@ pub fn write_text(p: &Path, text: &str) -> Res<()> {
     std::fs::write(p, text.replace('\n', "\r\n")).map_err(|e| format!("{}: {e}", p.display()))
 }
 
+/// A text as it is, for files that git or a compiler reads.
+pub fn write_plain(p: &Path, text: &str) -> Res<()> {
+    std::fs::write(p, text).map_err(|e| format!("{}: {e}", p.display()))
+}
+
 /// A text of somebody else: what is no UTF-8 becomes a question mark, and each line ends with "\n".
 pub fn any_text(p: &Path) -> Res<String> {
     let data = std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
@@ -170,6 +175,11 @@ pub fn tail(text: &str, count: usize) -> &str {
     text.char_indices().nth(skip).map_or("", |(i, _)| &text[i..])
 }
 
+/// The first `count` letters.
+pub fn head(text: &str, count: usize) -> &str {
+    text.char_indices().nth(count).map_or(text, |(at, _)| &text[..at])
+}
+
 /// Runs a command for 65 seconds at most and returns what it says. Any other code than 0 is an error.
 pub fn run<S: AsRef<OsStr>>(cmd: impl IntoIterator<Item = S>, folder: &Path) -> Res<String> {
     let mut cmd = cmd.into_iter();
@@ -194,6 +204,38 @@ pub fn rust_project(p: &Path) -> Res<PathBuf> {
         return Err(format!("{} is not a Rust project (no Cargo.toml and src).", p.display()));
     }
     Ok(p)
+}
+
+fn below_all(folder: PathBuf) -> impl Iterator<Item = PathBuf> {
+    std::fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path())
+}
+
+/// The newest C compiler of the Android NDK.
+pub fn clang() -> Res<PathBuf> {
+    let numbers = |p: &Path| file_name(p).split(|c: char| !c.is_ascii_digit()).filter_map(|x| x.parse().ok()).collect::<Vec<u64>>();
+    let mut found: Vec<PathBuf> = below_all(android_sdk()?.join("ndk")).filter(|p| p.join("toolchains/llvm/prebuilt/windows-x86_64/bin/clang.exe").is_file()).collect();
+    found.sort_by_key(|p| numbers(p));
+    Ok(found.pop().ok_or("No Android NDK clang was found on this PC.")?.join("toolchains/llvm/prebuilt/windows-x86_64/bin/clang.exe"))
+}
+
+/// The folders with the headers of C on Windows.
+fn c_headers() -> Vec<PathBuf> {
+    let deeper = |all: Vec<PathBuf>, more: &str| -> Vec<PathBuf> { all.into_iter().map(|p| p.join(more)).filter(|p| p.is_dir()).collect() };
+    let all = |folders: Vec<PathBuf>| -> Vec<PathBuf> { folders.into_iter().flat_map(below_all).collect() };
+    let msvc = deeper(all(deeper(all(all(vec!["C:/Program Files/Microsoft Visual Studio".into()])), "VC/Tools/MSVC")), "include");
+    let kits = deeper(all(vec!["C:/Program Files (x86)/Windows Kits/10/Include".into()]), "ucrt");
+    [msvc, kits].into_iter().filter_map(|x| x.into_iter().max_by_key(|p| p.to_string_lossy().to_lowercase().replace('/', "\\").split('\\').map(str::to_owned).collect::<Vec<_>>())).map(|p| p.components().collect()).collect() // with "\\" everywhere: these names end up in the prepared text
+}
+
+/// The compiler's options for a program's own files.
+pub fn c_flags(root: &Path, extra: &[String]) -> Vec<OsString> {
+    let include = root.join("include");
+    let mut out = crate::cmd!["-iquote", &include, "-I", &include, "-I", root];
+    for p in c_headers() {
+        out.extend(crate::cmd!["-isystem", p]);
+    }
+    out.extend(extra.iter().map(OsString::from));
+    out
 }
 
 #[cfg(test)]

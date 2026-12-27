@@ -340,6 +340,7 @@ name = "rom2rust"
 version = "0.1.0"
 dependencies = [
  "blake2",
+ "bumpalo",
  "flate2",
  "indexmap",
  "memchr",

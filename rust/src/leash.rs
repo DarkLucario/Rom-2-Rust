@@ -6,11 +6,14 @@ use std::ffi::{OsStr, OsString, c_void};
 use std::io::{self, Read, Write};
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use regex::Regex;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next};
@@ -103,7 +106,7 @@ pub fn pass_on(root: &Path, args: &[OsString]) -> Res<u32> {
 }
 
 /// Where the program's text goes.
-pub enum Out { Shown, Nothing, Kept, /** Errors go into the normal output. */ Together }
+pub enum Out { Shown, Nothing, Kept, /** Errors go into the normal output. */ Together, /** The normal output, and the errors. */ Files(std::fs::File, std::fs::File) }
 
 pub struct Done {
     pub code: u32,
@@ -171,6 +174,7 @@ impl Program {
             Out::Shown => {}
             Out::Nothing => { command.stdout(Stdio::null()).stderr(Stdio::null()); }
             Out::Kept => { command.stdout(Stdio::piped()).stderr(Stdio::piped()); }
+            Out::Files(out, err) => { command.stdout(out).stderr(err); }
             Out::Together => {
                 let (reader, writer) = io::pipe().map_err(Problem::Other)?;
                 command.stdout(writer.try_clone().map_err(Problem::Other)?).stderr(writer);
@@ -256,4 +260,110 @@ fn end_threads(pid: u32) {
         }
         CloseHandle(all);
     }
+}
+
+// ---- The usual way to run a program ----
+
+/// A command with its arguments, from texts and paths.
+#[macro_export]
+macro_rules! cmd {
+    ($($x:expr),* $(,)?) => { ::std::vec::Vec::from([$(::std::ffi::OsString::from($x)),*]) };
+}
+
+pub struct Said {
+    pub code: u32,
+    /// Everything it said, errors too.
+    pub text: String,
+}
+
+impl Said {
+    /// The first lines with "error" in them.
+    pub fn errors(&self) -> String {
+        self.text.lines().filter(|x| x.contains("error")).take(4).collect::<Vec<_>>().join("\n")
+    }
+}
+
+/// Windows, or its virus scanner, can hold on to a program that has only just ended. Building it again then fails, but not a moment later.
+static LOCKED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"LNK1104[^\n]*\.(?:exe|dll)|LNK1168|failed to (?:remove|write|open)[^\n]*\.(?:exe|dll|pdb)[\s\S]{0,300}os error (?:5|32)\b").unwrap());
+
+/// Runs it without any input, for so many seconds at most, and gets all it says as one text. A build waits for a file that is still locked.
+pub fn output(cmd: &[OsString], folder: &Path, seconds: u64) -> Res<Said> {
+    let exe = cmd[0].to_string_lossy().into_owned();
+    let home = own_cargo(cmd, folder);
+    let mut waits = [1, 3, 6].into_iter();
+    loop {
+        let mut p = Program::new(&cmd[0]).args(&cmd[1..]).folder(folder).out(Out::Together).at_most(Duration::from_secs(seconds));
+        if let Some(home) = &home {
+            p = p.env("CARGO_HOME", home);
+        }
+        let done = p.run().map_err(|e| match e {
+            Problem::TooSlow => format!("{exe} took more than {seconds} seconds."),
+            Problem::NotFound(name) => format!("{name} was not found."),
+            Problem::Other(e) => format!("{exe}: {e}"),
+        })?;
+        let text = String::from_utf8_lossy(&done.out).replace("\r\n", "\n").replace('\r', "\n");
+        match waits.next() {
+            Some(wait) if done.code != 0 && LOCKED.is_match(&text) => thread::sleep(Duration::from_secs(wait)),
+            _ => return Ok(Said { code: done.code, text }),
+        }
+    }
+}
+
+/// Whether another cargo holds the lock that every cargo on this computer shares.
+fn taken(home: &Path) -> bool {
+    [".package-cache", ".package-cache-mutate"].iter().any(|name| match std::fs::OpenOptions::new().read(true).write(true).open(home.join(name)) {
+        Ok(f) => matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+        Err(e) => e.kind() != io::ErrorKind::NotFound,
+    })
+}
+
+/// Another program's build can hold cargo's shared lock for as long as it likes, and every check would wait for it.
+/// If it stays taken, an offline cargo gets a folder of its own, with copies of the crates that this project uses.
+fn own_cargo(cmd: &[OsString], folder: &Path) -> Option<PathBuf> {
+    static USED: AtomicBool = AtomicBool::new(false);
+    static OTHER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?m)^source = "([^\n]*)"#).unwrap());
+    static CRATE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?m)^name = "([^"]+)"\r?\nversion = "([^"]+)"\r?\nsource = "#).unwrap());
+    if !crate::common::stem(Path::new(&cmd[0])).eq_ignore_ascii_case("cargo") || !cmd.iter().any(|x| x == "--offline") {
+        return None;
+    }
+    let home = std::env::var_os("CARGO_HOME").map(PathBuf::from).or_else(|| Some(std::env::home_dir()?.join(".cargo")))?;
+    for _ in 0..if USED.load(Relaxed) { 1 } else { 12 } { // wait for it only once
+        if !taken(&home) {
+            USED.store(false, Relaxed);
+            return None;
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+    if ["config.toml", "config"].iter().any(|x| home.join(x).is_file()) { // its settings would be lost
+        return None;
+    }
+    let text = std::fs::read_to_string(folder.join("Cargo.lock")).unwrap_or_default();
+    if OTHER.captures_iter(&text).any(|m| !m[1].starts_with("registry+https://github.com/rust-lang/crates.io-index")) {
+        return None;
+    }
+    let own = std::env::temp_dir().join("rom2rust-cargo");
+    let mut indexes: Vec<String> = std::fs::read_dir(home.join("registry/index")).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("index.crates.io-")).collect();
+    indexes.sort();
+    for m in CRATE.captures_iter(&text) {
+        let (name, low, index) = (&m[1], m[1].to_lowercase(), indexes.first()?);
+        let near = match low.len() {
+            n @ ..3 => format!("{n}/{low}"),
+            3 => format!("3/{}/{low}", &low[..1]),
+            _ => format!("{}/{}/{low}", &low[..2], &low[2..4]),
+        };
+        for part in [format!("registry/index/{index}/config.json"), format!("registry/index/{index}/.cache/{near}"), format!("registry/cache/{index}/{name}-{}.crate", &m[2])] {
+            let (old, new) = (home.join(&part), own.join(&part));
+            let age = std::fs::metadata(&old).and_then(|x| x.modified()).ok()?; // never downloaded: the real cargo has to say so
+            if std::fs::metadata(&new).and_then(|x| x.modified()).is_ok_and(|x| x >= age) {
+                continue;
+            }
+            let half = new.with_file_name(format!("{}.{}", crate::common::file_name(&new), std::process::id()));
+            std::fs::create_dir_all(new.parent()?).ok()?;
+            std::fs::copy(&old, &half).ok()?; // Windows keeps the time of the last change
+            std::fs::rename(&half, &new).ok()?;
+        }
+    }
+    std::fs::create_dir_all(&own).ok()?;
+    USED.store(true, Relaxed);
+    Some(own)
 }

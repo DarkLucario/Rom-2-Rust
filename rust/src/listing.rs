@@ -1,0 +1,340 @@
+//! Makes a C file ready for the compiler of this PC, and gets clang's listing of it.
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::time::{Duration, Instant, SystemTime};
+
+use memchr::memmem;
+use regex::Regex;
+use regex::bytes::Regex as Bytes;
+use sha2::{Digest, Sha256};
+
+use crate::bytes::hex;
+use crate::cmd;
+use crate::common::{Res, any_text, tail, which};
+use crate::leash::{Out, Problem, Program, output};
+
+/// The original is built with GCC's rules for structs and bit fields, like the old consoles, Linux and Android. Windows' own rules pack them differently.
+/// The last four: GCC only warns about these.
+pub const TARGET: [&str; 13] = ["--target=x86_64-pc-windows-gnu", "-mno-ms-bitfields", "-fms-extensions", "-fms-compatibility", "-fms-compatibility-version=19.40", "-D_M_X64=100", "-D_M_AMD64=100", "-D_WIN64", "-fno-auto-import",
+    "-Wno-error=incompatible-function-pointer-types", "-Wno-error=int-conversion", "-Wno-error=implicit-function-declaration", "-Wno-error=implicit-int"];
+
+/// Runs the program's own prepare step: a Python script, or any other program that takes the same arguments.
+pub fn prepare_step(prepare: &str, given: &[OsString], folder: &Path) -> Res<()> {
+    let mut cmd = if prepare.to_lowercase().ends_with(".py") {
+        cmd![which("python").ok_or("Python is missing from PATH. The prepare step of this program needs it.")?, "-B", "-I", prepare]
+    } else {
+        cmd![prepare]
+    };
+    cmd.extend_from_slice(given);
+    let p = output(&cmd, folder, 600)?;
+    if p.code != 0 { Err(format!("The prepare step failed: {}", tail(p.text.trim(), 400))) } else { Ok(()) }
+}
+
+/// Expands the file's macros and lets the program's own prepare step, if there is one, fill in graphics and text.
+pub fn ready(base: &[OsString], source: &Path, out: &Path, root: &Path, prepare: &str) -> Res<()> {
+    let mut raw = out.with_extension("raw.i");
+    let p = output(&[base, &cmd!["-E", source, "-o", &raw]].concat(), root, 120)?;
+    if p.code != 0 {
+        return Err(p.errors());
+    }
+    if !prepare.is_empty() {
+        prepare_step(prepare, &cmd![raw, out], root)?;
+        raw = out.into();
+    }
+    std::fs::write(out, no_machine_code(&any_text(&raw)?)).map_err(|e| format!("{}: {e}", out.display()))
+}
+
+/// Assembly of the old processor cannot be compiled for this PC. A stop takes its place; functions with assembly are not compared anyway.
+pub fn no_machine_code(text: &str) -> String {
+    static ASM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(?:asm|__asm__|__asm)\b(?:\s*(?:volatile|__volatile__|__volatile|inline|goto)\b)*\s*\(").unwrap());
+    static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\w*\]]\s*\z").unwrap());
+    static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(else|do)\s*\z").unwrap());
+    let (raw, mut out, mut at) = (text.as_bytes(), String::with_capacity(text.len()), 0);
+    for m in ASM.find_iter(text) {
+        if m.start() < at {
+            continue;
+        }
+        let (mut depth, mut k, mut quote) = (1, m.end(), false);
+        while depth > 0 && k < raw.len() {
+            match raw[k] {
+                b'\\' => k += 1,
+                b'"' => quote = !quote,
+                b'(' if !quote => depth += 1,
+                b')' if !quote => depth -= 1,
+                _ => {}
+            }
+            k += 1;
+        }
+        while k < raw.len() && !text.is_char_boundary(k) {
+            k += 1;
+        }
+        let k = k.min(raw.len());
+        let before = tail(&text[..m.start()], 80);
+        out += &text[at..m.start()];
+        if !(NAME.is_match(before) && !WORD.is_match(before)) { // after a name it only says which register or symbol to use
+            out += "__asm__(\"int3\")";
+        }
+        out.extend(std::iter::repeat_n('\n', memchr::memchr_iter(b'\n', &raw[m.start()..k]).count()));
+        at = k;
+    }
+    out + &text[at..]
+}
+
+pub fn explain(error: &str) -> String {
+    static SIZES: LazyLock<Regex> = LazyLock::new(|| Regex::new("negative size|static assertion failed|static_assert").unwrap());
+    let more = "\nThis is a size check of the original that fails because pointers have 64 bits on Android. Do not remove it: make the room bigger where the original sets it (in the copy of the source).";
+    format!("{error}{}", if SIZES.is_match(error) { more } else { "" })
+}
+
+// ---- Without the values of long tables ----
+
+/// Bytes of clang's listing. The values of a longer table are left out.
+pub const LONG_TABLE: usize = 10_000;
+const PLACES: [&str; 4] = [r#""file": "#, r#""line": "#, r#""presumedFile": "#, r#""presumedLine": "#];
+type Last = BTreeMap<usize, Vec<u8>>;
+
+/// Clang names a file or a line only when it changes. A piece that is left out leaves its last ones behind, or everything after it would seem to be somewhere else.
+fn last_places(cut: &[u8], said: &mut Last) {
+    for (i, key) in PLACES.iter().enumerate() {
+        let mut at = memmem::rfind(cut, key.as_bytes());
+        while let Some(x) = at.filter(|x| i == 0 && cut[x.saturating_sub(80)..*x].trim_ascii_end().ends_with(b"\"includedFrom\": {")) {
+            at = memmem::rfind(&cut[..x], key.as_bytes());
+        }
+        if let Some(x) = at {
+            let line = &cut[x..x + memchr::memchr(b'\n', &cut[x..]).unwrap_or(cut.len() - x)];
+            let mut line = line.trim_ascii_end();
+            while let Some(shorter) = line.strip_suffix(b",") {
+                line = shorter;
+            }
+            said.insert(i, line.into());
+        }
+    }
+}
+
+fn stand_in(said: &Last) -> Vec<u8> {
+    let mut out = br#"{"id": "0x0", "kind": "LeftOut", "loc": {"offset": 0, "#.to_vec();
+    said.values().for_each(|x| { out.extend_from_slice(x); out.extend_from_slice(b", "); });
+    out.extend_from_slice(br#""tokLen": 0}}"#);
+    out
+}
+
+/// Where the calculation behind the width of a bit field begins, from `from` on, and how far in its lines stand:
+/// a constant expression with its result and, right after that, what it was made from.
+fn width(part: &[u8], from: usize) -> Option<(usize, Vec<u8>)> {
+    const KIND: &[u8] = br#""kind": "ConstantExpr","#;
+    let mut at = from;
+    while let Some(k) = memmem::find(&part[at..], KIND) {
+        let k = at + k;
+        at = k + 1;
+        let spaces = part[from..k].iter().rev().take_while(|c| **c == b' ').count();
+        if spaces == 0 || k - spaces <= from || part[k - spaces - 1] != b'\n' {
+            continue;
+        }
+        let indent = &part[k - spaces - 1..k]; // with the end of the line before it
+        let mut v = k + KIND.len();
+        while let Some(x) = memmem::find(&part[v..], &[indent, br#""value": ""#].concat()) {
+            v += x + indent.len() + 10;
+            let rest = part[v..].strip_prefix(b"-").unwrap_or(&part[v..]);
+            let digits = rest.iter().take_while(|c| c.is_ascii_digit()).count();
+            let Some(rest) = rest[digits..].strip_prefix(b"\",").filter(|_| digits > 0) else { continue };
+            let rest = rest.strip_prefix(b"\r").unwrap_or(rest);
+            if let Some(rest) = rest.strip_prefix(indent).and_then(|r| r.strip_prefix(br#""inner": ["#)) {
+                return Some((part.len() - rest.len(), indent.into()));
+            }
+        }
+    }
+    None
+}
+
+/// A struct without the calculations behind the widths of its bit fields: the result is in the line before.
+fn widths(part: &[u8], out: &mut Vec<u8>) {
+    let mut at = 0;
+    while let Some((begins, indent)) = width(part, at) {
+        let Some(end) = memmem::find(&part[begins..], &[&indent, &b"]"[..]].concat()).map(|x| begins + x) else { break };
+        let mut said = Last::new();
+        last_places(&part[begins..end + 1], &mut said);
+        out.extend_from_slice(&part[at..begins]);
+        out.extend(stand_in(&said));
+        at = end;
+    }
+    out.extend_from_slice(&part[at..]);
+}
+
+fn has(text: &[u8], what: &str) -> bool {
+    memmem::find(text, what.as_bytes()).is_some()
+}
+
+/// Where the values of this declaration begin, when it is a long table.
+fn table(whole: &[u8], long: usize) -> Option<usize> {
+    static LENGTH: LazyLock<Bytes> = LazyLock::new(|| Bytes::new(r#""qualType": "[^"{}]*\[(\d+)\]""#).unwrap());
+    static TYPE: LazyLock<Bytes> = LazyLock::new(|| Bytes::new(r#"\n      "type": \{\s*"(?:desugaredQualType": "[^"]*",\s*")?qualType": "([^"]*)""#).unwrap());
+    static ONE: LazyLock<Bytes> = LazyLock::new(|| Bytes::new(r"\A(?:(?:static|const|volatile|unsigned|signed|struct) )*\w+\z").unwrap());
+    let head = &whole[..whole.len().min(8000)];
+    let small = whole.len() < 40 * long;
+    if small && LENGTH.captures(head).is_some_and(|m| std::str::from_utf8(&m[1]).is_ok_and(|n| n.parse::<u64>().is_ok_and(|n| n <= 40)) && !has(&m[0], "struct ")) { // a short table of functions: which ones they are matters
+        return None;
+    }
+    if small && TYPE.captures(head).is_some_and(|m| !m[1].contains(&b'[') && ONE.is_match(&m[1])) { // one number: how long a table is, for example. Or one struct: it can name functions
+        return None;
+    }
+    let inner = "\n      \"inner\": [";
+    (has(&head[..head.len().min(400)], "\n      \"kind\": \"VarDecl\"") && has(head, "\n      \"init\": \"")).then(|| memmem::find(head, inner.as_bytes()).map(|x| x + inner.len()))?
+}
+
+/// Clang's listing, while clang writes it, without the values of long tables. Nothing here reads those: tables.rs carries them over from the compiled program.
+/// They can be most of it. One file with the statistics of a game's creatures gave 4.8 GB, which took all the memory; 0.1 GB is left of it.
+pub fn lean(mut block: impl FnMut() -> Res<Option<Vec<u8>>>, long: usize) -> Res<Vec<u8>> {
+    let (mut buf, mut out): (Vec<u8>, Vec<u8>) = Default::default();
+    let (mut at, mut seen) = (0, 0); // where the declaration that is being read begins, and how far it was searched
+    let mut said: Option<Last> = None; // inside a table
+    while let Some(more) = block()? {
+        buf.drain(..at);
+        buf.extend(more);
+        (seen, at) = (seen - at, 0);
+        loop {
+            if let Some(places) = &mut said {
+                let end = memmem::find(&buf[seen..], b"\n      ]").map(|x| seen + x);
+                let stop = end.or_else(|| { // a line and the one before it must stay together
+                    let mut stop = at + memchr::memrchr(b'\n', &buf[at..buf.len().saturating_sub(500).max(at)])?;
+                    while stop > at && buf[stop - 1] == b'{' { // the name of a file belongs to the line before it
+                        stop = at + memchr::memrchr(b'\n', &buf[at..stop])?;
+                    }
+                    Some(stop)
+                }).filter(|s| *s > at);
+                if let Some(stop) = stop {
+                    last_places(&buf[at..stop + 1], places);
+                    at = stop;
+                }
+                seen = at.max(buf.len().saturating_sub(20));
+                let Some(end) = end else { break };
+                out.extend(stand_in(places));
+                (said, at, seen) = (None, end, end);
+            }
+            let from = seen.max(at + 1).min(buf.len());
+            let next = memmem::find(&buf[from..], b"\n    {").map(|x| from + x);
+            let z = next.unwrap_or(buf.len());
+            if z - at > long && let Some(begins) = table(&buf[at..z], long) {
+                let begins = at + begins;
+                out.extend_from_slice(&buf[at..begins]);
+                (said, at, seen) = (Some(Last::new()), begins, begins);
+                continue;
+            }
+            if next.is_none() {
+                seen = (at + 1).max(buf.len().saturating_sub(20));
+                break;
+            }
+            let part = &buf[at..z];
+            if part.len() > long && has(&part[..400], "\n      \"kind\": \"RecordDecl\"") { widths(part, &mut out) } else { out.extend_from_slice(part) }
+            (at, seen) = (z, z);
+        }
+    }
+    out.extend_from_slice(&buf[at..]);
+    Ok(out)
+}
+
+/// What clang knows about a file. Clang writes it into a file, several times faster than into a pipe, and it is read at the same time.
+pub fn listing(cmd: &[OsString], root: &Path, work: &Path) -> Res<Vec<u8>> {
+    let (file, errors, ended) = (work.join("ast.json"), work.join("listing.txt"), AtomicBool::new(false));
+    let failed = |e: std::io::Error| format!("{}: {e}", file.display());
+    let (out, err) = (std::fs::File::create(&file).map_err(failed)?, std::fs::File::create(&errors).map_err(failed)?);
+    let mut reader = std::fs::File::open(&file).map_err(failed)?;
+    let (done, text) = std::thread::scope(|s| {
+        let clang = s.spawn(|| {
+            let done = Program::new(&cmd[0]).args(&cmd[1..]).folder(root).out(Out::Files(out, err)).at_most(Duration::from_secs(180)).run();
+            ended.store(true, SeqCst);
+            done
+        });
+        let text = lean(|| loop {
+            let over = ended.load(SeqCst); // asked before reading: what was written until then is there now
+            let mut block = Vec::with_capacity(1 << 22);
+            (&mut reader).take(1 << 22).read_to_end(&mut block).map_err(failed)?;
+            match (block.is_empty(), over) {
+                (false, _) => return Ok(Some(block)),
+                (_, true) => return Ok(None),
+                _ => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }, LONG_TABLE);
+        (clang.join().unwrap(), text)
+    });
+    drop(reader);
+    let _ = std::fs::remove_file(&file);
+    let done = done.map_err(|e| match e { Problem::TooSlow => "The compiler took more than 180 seconds to list this file.".to_owned(), e => format!("The compiler did not start: {e:?}") })?;
+    if done.code != 0 {
+        return Err(explain(&any_text(&errors)?.lines().filter(|x| x.contains("error")).take(4).collect::<Vec<_>>().join("\n")));
+    }
+    text
+}
+
+/// Bytes of listings that stay on disk, for all projects together.
+const KEPT: u64 = 3 << 30;
+
+/// The listing of this file, from disk when exactly the same text was read before with the same compiler and options. A big file has many cards,
+/// and reading it takes half of the time of each.
+pub fn kept_listing(cmd: &[OsString], source: &Path, root: &Path, work: &Path) -> Res<Vec<u8>> {
+    let clang = std::fs::metadata(&cmd[0]).map_err(|e| format!("{}: {e}", cmd[0].display()))?;
+    let mut sum = Sha256::new();
+    sum.update(include_bytes!("listing.rs")); // another version of this file may keep other parts of a listing
+    sum.update(format!("{} {:?} {}", clang.len(), clang.modified().ok(), root.display()));
+    for x in cmd {
+        sum.update(b"\0");
+        sum.update(if Path::new(x) == source { "SOURCE".into() } else { x.to_string_lossy() }.as_bytes());
+    }
+    sum.update(std::fs::read(source).map_err(|e| format!("{}: {e}", source.display()))?);
+    let folder = std::env::temp_dir().join("rom2rust-listings");
+    let file = folder.join(hex(&sum.finalize()));
+    let _ = std::fs::create_dir_all(&folder); // no room, or somebody clears the folder: it only costs time
+    let _busy = Busy::take(&file);
+    if let Ok(kept) = std::fs::read(&file) {
+        let _ = std::fs::File::options().write(true).open(&file).and_then(|f| f.set_modified(SystemTime::now()));
+        if kept.len() > 64 && hex(&Sha256::digest(&kept[64..])).as_bytes() == &kept[..64] {
+            return Ok(kept[64..].into());
+        }
+    }
+    let text = listing(cmd, root, work)?;
+    let half = file.with_extension(std::process::id().to_string());
+    let _ = std::fs::File::create(&half).and_then(|mut f| { f.write_all(hex(&Sha256::digest(&text)).as_bytes())?; f.write_all(&text) }).and_then(|()| std::fs::rename(&half, &file));
+    let mut all: Vec<(SystemTime, u64, PathBuf)> = std::fs::read_dir(&folder).into_iter().flatten().flatten().filter(|e| e.path().extension().is_none())
+        .filter_map(|e| e.metadata().ok().and_then(|m| Some((m.modified().ok()?, m.len(), e.path())))).collect();
+    all.sort_by_key(|x| std::cmp::Reverse(x.0));
+    let mut room = KEPT;
+    for (_, size, old) in all {
+        match room.checked_sub(size) { Some(left) => room = left, None => { room = 0; let _ = std::fs::remove_file(old); } }
+    }
+    Ok(text)
+}
+
+/// Says to other processes that this one is reading a file. They wait for the listing.
+struct Busy(Option<PathBuf>);
+
+impl Busy {
+    fn take(file: &Path) -> Busy {
+        let (mark, mut until) = (file.with_extension("busy"), Instant::now() + Duration::from_secs(200));
+        while !file.is_file() {
+            match std::fs::File::create_new(&mark) {
+                Ok(_) => return Busy(Some(mark)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let old = std::fs::metadata(&mark).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|t| t.as_secs() > 200);
+                    if old || Instant::now() > until {
+                        let _ = std::fs::remove_file(&mark);
+                        until = Instant::now() + Duration::from_secs(200);
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                Err(_) => return Busy(None),
+            }
+        }
+        Busy(None)
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        if let Some(mark) = &self.0 {
+            let _ = std::fs::remove_file(mark);
+        }
+    }
+}
