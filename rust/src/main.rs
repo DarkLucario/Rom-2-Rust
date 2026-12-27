@@ -3,7 +3,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use rom2rust::common::{self, Res};
-use rom2rust::{bench, controller, doctor, emulate, flame, game, history, intake, leash, platforms, record, relatives, start_page};
+use rom2rust::{bench, compare, controller, doctor, emulate, flame, game, history, intake, leash, platforms, record, relatives, start_page};
 
 type Work<'a> = Box<dyn FnOnce() -> Res<u32> + 'a>;
 
@@ -41,6 +41,10 @@ fn say(text: String) -> u32 {
 
 fn main() {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--probe") { // a helper process of the comparison
+        let done = std::thread::Builder::new().stack_size(2_000_000).spawn(move || compare::probe_here(&args[1..])).map(|t| t.join());
+        std::process::exit(if matches!(done, Ok(Ok(Ok(())))) { 0 } else { 1 });
+    }
     let done = common::root().and_then(|root| {
         let forced = std::env::var_os("ROM2RUST_PYTHON").is_some_and(|x| !x.is_empty());
         let paths: Vec<PathBuf> = args.iter().skip(1).map(PathBuf::from).collect();

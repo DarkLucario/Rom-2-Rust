@@ -270,6 +270,14 @@ macro_rules! cmd {
     ($($x:expr),* $(,)?) => { ::std::vec::Vec::from([$(::std::ffi::OsString::from($x)),*]) };
 }
 
+/// Where this program itself is, when that is not the running one: a test says it here.
+pub static OWN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// This program, to start a helper process.
+pub fn own_exe() -> PathBuf {
+    OWN.get().cloned().or_else(|| std::env::current_exe().ok()).unwrap_or_else(|| "rom2rust".into())
+}
+
 pub struct Said {
     pub code: u32,
     /// Everything it said, errors too.

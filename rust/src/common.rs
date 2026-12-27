@@ -169,6 +169,18 @@ pub fn commas(n: usize) -> String {
     out
 }
 
+/// The first letter large and the others small.
+pub fn capital(text: &str) -> String {
+    let mut letters = text.chars();
+    letters.next().map_or(String::new(), |c| c.to_uppercase().collect::<String>() + &letters.as_str().to_lowercase())
+}
+
+/// Whether a path is that folder or something in it. Large and small letters are the same.
+pub fn inside(p: &Path, folder: &Path) -> bool {
+    let parts = |p: &Path| p.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect::<Vec<_>>();
+    parts(p).starts_with(&parts(folder))
+}
+
 /// The last so many letters.
 pub fn tail(text: &str, count: usize) -> &str {
     let skip = text.chars().count().saturating_sub(count);

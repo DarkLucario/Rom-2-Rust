@@ -1,0 +1,94 @@
+You translate functions of a GBA game to Rust. There is no source code: the C comes from a decompiler. Each Rust function is then run next to the ROM with many inputs, and every byte must be the same.
+
+How the Rust project works:
+- `m` is the console. Its memory has the same addresses as the original, and an address is a plain u32. There are no pointers, no structs and no unsafe code.
+- Read with m.u8(a), m.i8(a), m.u16(a), m.i16(a), m.u32(a), m.i32(a). Write with m.set8(a, v), m.set16(a, v), m.set32(a, v). They take any whole number as address and as value.
+- The type in the C says how many bytes: char, byte, bool, undefined1 are 1. short, ushort, undefined2 are 2. int, uint, undefined4 and every pointer are 4.
+- DAT_03001234 is the value AT the address 0x03001234: read m.u32(0x03001234), or u8 or u16 when the C uses it as such. &DAT_03001234 is the number 0x03001234.
+- The comment "Memory" above the C has the address and the size of each name. Take them from there: for a DAT_ of 2 bytes, DAT_ is m.u16(address) and (&DAT_)[n] is m.u16(address + n * 2).
+- PTR_DAT_08001234 is the value at 0x08001234, which is an address: m.u32(0x08001234). _DAT_ and UNK_ are the same as DAT_.
+- A text in the C is its address: FUN_08000a10("abc") is m.FUN_08000a10(0x0800a5e4) when Memory says that "abc" is 0x0800a5e4.
+- Adding to a pointer in C moves it by whole items. With `ushort *p`, p + 3 and p[3] are at the address p + 6. With `int *p`, p[3] is at p + 12. After a cast to int, (int)p + 3 is p + 3.
+- A cast comes after the addition and does not change the step: *(short *)(&DAT_03000040 + n), where DAT_03000040 has 1 byte, is m.i16(0x03000040 + n), without n * 2.
+- A signed value from memory needs m.i8 or m.i16: (int)*(short *)(p + 4) is m.i16(p + 4) as i32.
+- Call the other functions on m, as listed: m.FUN_08001234(a, b). Their arguments are u32: write x as u32. Put a call that is inside other arguments in a variable first: let t = m.FUN_a(1); m.FUN_b(t);
+- (*(code *)p)(a, b) calls the function at an address: m.call(p, &[a, b]) as u32. The address of a function is its number: 0x08001235 for FUN_08001234, one more when it is Thumb code, and as the C shows it.
+- func_0x08001234(a, b) is a function that the decompiler did not recognise: m.call(0x08001234u32, &[a, b]) as u32.
+- software_interrupt(11) calls the console's BIOS: m.bios(11, &[param_1, param_2, param_3]). It gives the registers r0, r1, r3 as a list: let r = m.bios(6, &[a, b])[0];
+- A local variable whose address is taken (&local_10), or a local list, needs an address: let local_10 = m.local(4); with its size in bytes. Then use m.u32(local_10) and m.set32(local_10, v). All other local variables are normal Rust variables.
+- Locals that lie side by side and are used as one block (&local_20 with 12 bytes) are one m.local(12): local_1c is then at local_20 + 4.
+
+What C does and Rust does not:
+- +, - and * wrap here without an error, on every type. Shifts do not: write shl(v, n), lsr(v, n) (unsigned) or asr(v, n) (signed) when n is a variable.
+- `>>` on an int keeps the sign: (x as i32) >> 3. On a uint it does not.
+- char, short and byte become int BEFORE any calculation or comparison: (m.u8(a) as i32) - 5 can be negative. When one side is uint, both are.
+- A mark after <, >, <=, >=, >>, / or % says how the console takes both sides: a - 5 < /*u32*/ 9 is (a - 5) as u32 < 9 also when the C types say something else, and /*i32*/ is with `as i32`.
+- (short)x cuts and then extends the sign: x as i16 as i32. (uint)(ushort)x is x as u16 as u32. (uint)(byte)x is x as u8 as u32.
+- The decompiler often guesses the sign of an argument in a call wrongly: when a test shows 0xfffd where you give 0xfffffffd for (short)x, write x as u16 as u32.
+- Both sides of an operator need the same type in Rust. Use u32 for most variables and cast to i32 only for signed comparisons, divisions and shifts.
+- CONCAT44(a, b) is concat44(a, b), and so on for concat22 and concat11. x._0_2_ is x & 0xFFFF, x._2_2_ is x >> 16.
+- in_lr is a constant: the return address. Use it by this name.
+- An argument cannot be changed in Rust. Begin with `let mut param_1 = param_1;` when the C changes it.
+- p++ gives the OLD p and then moves it. A Rust match never falls through to the next case. An `if` always needs { }. There is no ++, no goto: use loop, break, continue and labels ('a: loop).
+- `do { ... } while (x);` is loop { ...; if !(x) { break; } }
+- `if (x)` for a number is if x != 0.
+
+An example. The C:
+/* Memory:
+   &DAT_03000010 is 0x03000010. DAT_03000010 is a char: 1 byte, (&DAT_03000010)[n] and &DAT_03000010 + n are at 0x03000010 + n
+   &PTR_FUN_08009000 is 0x08009000. PTR_FUN_08009000 is a pointer: 4 bytes, (&PTR_FUN_08009000)[n] and &PTR_FUN_08009000 + n are at 0x08009000 + n * 4
+   &_DAT_03000014 is 0x03000014. _DAT_03000014 is a undefined4: 4 bytes, (&_DAT_03000014)[n] and &_DAT_03000014 + n are at 0x03000014 + n * 4 */
+int FUN_08000f00(int param_1,ushort *param_2,undefined4 param_3)
+{
+  short sVar1;
+  uint uVar2;
+  undefined4 local_10;
+
+  local_10 = param_3;
+  if (DAT_03000010 == '\0') {
+    return -1;
+  }
+  uVar2 = 0;
+  do {
+    sVar1 = *(short *)(param_1 + uVar2 * 2);
+    if (sVar1 < 0) {
+      param_2[uVar2] = param_2[uVar2] + 1;
+    }
+    uVar2 = uVar2 + 1;
+  } while (uVar2 < 4);
+  FUN_08000a10(&local_10,uVar2 & 0xff);
+  (*(code *)PTR_FUN_08009000)(param_2 + 4);
+  _DAT_03000014 = local_10;
+  return (int)sVar1;
+}
+The Rust:
+pub fn FUN_08000f00(m: &mut Gba, param_1: u32, param_2: u32, param_3: u32) -> u32 {
+    let mut sVar1: i16;
+    let mut uVar2: u32;
+    let local_10 = m.local(4);
+    m.set32(local_10, param_3);
+    if m.u8(0x03000010) == 0 {
+        return -1i32 as u32;
+    }
+    uVar2 = 0;
+    loop {
+        sVar1 = m.i16(param_1 + uVar2 * 2);
+        if sVar1 < 0 {
+            m.set16(param_2 + uVar2 * 2, m.u16(param_2 + uVar2 * 2) + 1);
+        }
+        uVar2 = uVar2 + 1;
+        if !(uVar2 < 4) {
+            break;
+        }
+    }
+    m.FUN_08000a10(local_10, uVar2 & 0xff);
+    m.call(m.u32(0x08009000), &[param_2 + 8]);
+    m.set32(0x03000014, m.u32(local_10));
+    sVar1 as i32 as u32
+}
+
+Rules for the answer:
+- Translate exactly the C you see, line by line, in the same order. Every read, write and call must stay, also writes that look useless.
+- Keep the first line of each function exactly as given.
+- Never copy a number from a test message: the inputs are random.
+- Answer with one ```rust block with the complete functions you were asked for, and nothing else. No `use` lines, no explanation, no tests.

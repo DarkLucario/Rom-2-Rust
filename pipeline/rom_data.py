@@ -178,7 +178,7 @@ def unpackers(r: Rom, rom: Path, pieces: list[int], seen, known: dict[int, dict]
     starts, by = sorted(known), collections.defaultdict(set)
     for a, b, use, readers in seen:
         i = bisect.bisect_right(pieces, a) - 1
-        for pc in readers if i >= 0 and size[pieces[i]] - pieces[i] >= 12 and use & MEMORY | use & TILES else ():
+        for pc in sorted(readers) if i >= 0 and size[pieces[i]] - pieces[i] >= 12 and use & MEMORY | use & TILES else ():
             k = bisect.bisect_right(starts, pc) - 1
             if k >= 0 and pc - starts[k] < 0x800:
                 by[starts[k]].add(pieces[i])
@@ -425,7 +425,7 @@ def unsized(r: Rom, rom: Path, packed: dict[int, dict], how: list[dict]) -> None
             tried |= set(new)
             some |= attempt(new, 4)
             groups, found = collections.defaultdict(list), {}
-            for p in tried:
+            for p in sorted(tried):
                 if p in ends and p not in packed:
                     groups[r.word(p) >> 16].append(p)
             # Lines of speech: a number, how it is packed, and who speaks. Few have the same speaker, so the third byte alone tells the sort, and that they can be read is the proof.
@@ -444,14 +444,14 @@ def unsized(r: Rom, rom: Path, packed: dict[int, dict], how: list[dict]) -> None
                     sorts.add((sort, True))
                 found |= {p: some[p] for p in good if (sort, False) in sorts or (sort, True) in sorts and tiles(some[p])}
             # Some lines have an address between their head and the text.
-            behind = [p for p in tried if speech and p in ends and p not in packed and p not in found and p not in far and r.inside(r.word(p + 4))]
+            behind = [p for p in sorted(tried) if speech and p in ends and p not in packed and p not in found and p not in far and r.inside(r.word(p + 4))]
             far |= dict.fromkeys(behind) | attempt(behind, 8)
             spoken = {p: x for p, x in far.items() if x and p in ends and p not in packed and p not in found and x["end"] == ends[p] and _story(x["data"])}
             add(spoken if len(spoken) >= 3 else {}, 8)
             if not found and not spoken:
                 break
             add(found, 4)
-        sort = lambda p: next((only for s, only in sorts if s == r.word(p) >> 16 and r.word(p) & 0xFFFF), None)
+        sort = lambda p: next((only for s, only in sorted(sorts) if s == r.word(p) >> 16 and r.word(p) & 0xFFFF), None)
         # Several in a row, of which only the first has an address: their heads are alike, and the last one ends with the piece, but for a few bytes.
         pieces = _with(r, packed)
         ends = dict(zip(pieces, [*pieces[1:], r.end]))
@@ -582,7 +582,7 @@ def _readers(seen, pieces: list[int], ends: dict, packed, known: dict[int, dict]
     for a, b, _, who in seen:
         i = bisect.bisect_right(pieces, a) - 1
         if i >= 0 and pieces[i] not in packed and a < ends[pieces[i]]:
-            for f in {owners(pc) for pc in who} - {None}:
+            for f in sorted({owners(pc) for pc in who} - {None}):
                 out[pieces[i]][f] += b - a
     return out
 
@@ -1044,7 +1044,7 @@ def name(r: Rom, pieces: list[int], packed: dict[int, dict], seen, known: dict[i
         i = bisect.bisect_right(pieces, a) - 1
         while 0 <= i < len(pieces) and pieces[i] < b:
             part = min(b, ends[pieces[i]]) - max(a, pieces[i])
-            for pc in readers if pieces[i] not in packed else ():  # what one instruction reads is usually one kind of data
+            for pc in sorted(readers) if pieces[i] not in packed else ():  # what one instruction reads is usually one kind of data
                 who[pieces[i]][pc] += part
             for bit, kind in KINDS.items():
                 if use & bit:
@@ -1455,7 +1455,7 @@ def parts(folder: Path, rom: Path, cards: list[dict]) -> None:
         new = {}
         for f in names.values():
             c = collections.Counter(weight.get(f, {}))
-            for g in calls[f]:
+            for g in sorted(calls[f]):
                 near = weight.get(g, {})
                 for k, v in near.items():
                     c[k] += min(v, 3) / (2 * max(1, len(calls[f])))
