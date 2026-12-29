@@ -31,7 +31,10 @@ const hide=()=>tipBox.style.display='none';
 function picks(name,all,now,set){const f=el('fieldset',{},el('legend',{},name));for(const [k,v] of Object.entries(all)){const b=el('button',{type:'button','aria-pressed':k==now},v);b.onclick=()=>{set(k);path=[];hide();draw();home.querySelector(`button[aria-pressed=true]`)};f.append(b)}return f}
 function draw(){const top=D[what+where],f=WHAT[what][1],open=home.querySelector('details')?.open,nodes=[top];
   for(const name of path){const next=nodes.at(-1)[3].find(x=>x[0]==name);if(!next)break;nodes.push(next)}path=nodes.slice(1).map(x=>x[0]);
-  const at=nodes.at(-1),bar=el('div',{class:'row'});bar.append(picks('What to show',Object.fromEntries(Object.entries(WHAT).map(([k,v])=>[k,v[0]])),what,k=>what=k),picks('Where',WHERE,where,k=>where=k));
+  const at=nodes.at(-1),bar=el('div',{class:'row'});
+  const choices=D.recovery?{time:'Seconds',disk:'Selected file sizes'}:Object.fromEntries(Object.entries(WHAT).map(([k,v])=>[k,v[0]]));
+  bar.append(picks('What to show',choices,what,k=>what=k));
+  if(!D.recovery)bar.append(picks('Where',WHERE,where,k=>where=k));
   const head=el('div',{},el('h2',{},'Where the time and the data go'));
   const says=!top[2]?(what=='disk'?'Nobody has looked at the drive yet. It is done after 30 seconds of work.':where?'No builds were measured yet.':'Nothing was measured yet. It starts by itself with the next command.')
     :what=='time'?`${where?'in builds':'of work'}, in ${D.commands.toLocaleString('en-US')} command${D.commands==1?'':'s'} since ${day(D.since)}. When several things run at the same time, they share each second.`
@@ -54,7 +57,7 @@ function draw(){const top=D[what+where],f=WHAT[what][1],open=home.querySelector(
   const had=document.activeElement,label=home.contains(had)&&(had.getAttribute('aria-label')||had.textContent);home.replaceChildren(...out);
   if(label)[...home.querySelectorAll('button,g[tabindex]')].find(x=>(x.getAttribute('aria-label')||x.textContent)==label)?.focus({preventScroll:true})}
 const none=()=>['','',0,[],[0,0]];D={commands:0,since:null};for(const k of ['time','moved','disk'])D[k]=D[k+'Builds']=none();
-window.flame=d=>{if(d.at==D.at)return;D=d;if(!home.matches(':active')){hide();draw()}};
+window.flame=d=>{if(d.at==D.at)return;if(!!D.recovery!==!!d.recovery){path=[];what='time';where=''}D=d;if(!home.matches(':active')){hide();draw()}};
 new ResizeObserver(e=>{const w=Math.floor(e[0].contentRect.width);if(w!=wide){wide=w;draw()}}).observe(home);
 // On a progress page the numbers come from a file that a run writes again and again.
 if(home.dataset.from!='page'){const load=()=>{const s=el('script',{src:'.rom2rust/flame/flame.js?'+Date.now()});s.onload=s.onerror=()=>s.remove();document.head.append(s)};load();setInterval(load,10000)}

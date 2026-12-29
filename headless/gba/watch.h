@@ -124,9 +124,73 @@ static void sawWrite(struct ARMCore* cpu, uint32_t a, unsigned bytes) {
 static uint32_t wLoad32(struct ARMCore* cpu, uint32_t a, int* c) { sawRead(cpu, a, 4); return plain.load32(cpu, a, c); }
 static uint32_t wLoad16(struct ARMCore* cpu, uint32_t a, int* c) { sawRead(cpu, a, 2); return plain.load16(cpu, a, c); }
 static uint32_t wLoad8(struct ARMCore* cpu, uint32_t a, int* c) { sawRead(cpu, a, 1); return plain.load8(cpu, a, c); }
-static void wStore32(struct ARMCore* cpu, uint32_t a, int32_t v, int* c) { sawWrite(cpu, a & ~3u, 4); plain.store32(cpu, a, v, c); }
-static void wStore16(struct ARMCore* cpu, uint32_t a, int16_t v, int* c) { sawWrite(cpu, a & ~1u, 2); plain.store16(cpu, a, v, c); }
-static void wStore8(struct ARMCore* cpu, uint32_t a, int8_t v, int* c) { sawWrite(cpu, a, 1); plain.store8(cpu, a, v, c); }
+static FILE *writes, *branches, *states;
+static uint32_t writeFrame, writeCount, saved;
+static uint32_t lastWriteTime;
+static uint64_t writeElapsed;
+static struct mCore* probe;
+static uint32_t wanted[8192];
+static size_t wantedCount;
+static void probeStart(struct mCore* core, const wchar_t* path) {
+    size_t size;
+    char* data = (char*) readFile(path, 0x100000, &size);
+    data = memory(data, size + 1);
+    data[size] = 0;
+    for (char* p = data; *p && wantedCount < 8192;) {
+        char* before = p;
+        uint32_t key = strtoul(p, &p, 16);
+        if (p == before) break;
+        if (key) wanted[wantedCount++] = key;
+    }
+    free(data);
+    probe = core;
+    branches = create(L"branches.tsv");
+    states = create(L"entry.bin");
+}
+static int compareKeys(const void* a, const void* b) {
+    uint32_t x = *(const uint32_t*)a, y = *(const uint32_t*)b;
+    return (x > y) - (x < y);
+}
+static void captureEntry(struct ARMCore* cpu, uint32_t key) {
+    uint32_t pc = key & ~1u;
+    fprintf(branches, "%08x\t%08x\t%u\t", key, cpu->gprs[ARM_LR], frame);
+    if (pc >> 24 == 2 || pc >> 24 == 3) {
+        for (int i=0; i<64; ++i) fprintf(branches,"%02x",probe->rawRead8(probe,pc+i,-1)&255);
+    }
+    fprintf(branches,"\n");
+    if (saved>=32 || (wantedCount && !bsearch(&key,wanted,wantedCount,sizeof(uint32_t),compareKeys))) return;
+    // Save the architectural register file and six mapped areas, plus mGBA's
+    // serialized machine state at the branch hook (before the pipeline refill).
+    uint32_t h[22] = {0x31453252, key, frame, (uint32_t)probe->stateSize(probe)};
+    memcpy(h+4,cpu->gprs,64);
+    h[20]=cpu->cpsr.packed; h[21]=cpu->spsr.packed;
+    void* machine=memory(NULL,h[3]);
+    if (!probe->saveState(probe,machine)) { free(machine); return; }
+    put(states,h,sizeof(h));
+    const int ids[]={REGION_WORKING_RAM,REGION_WORKING_IRAM,REGION_IO,REGION_PALETTE_RAM,REGION_VRAM,REGION_OAM};
+    const size_t len[]={0x40000,0x8000,0x400,0x400,0x18000,0x400};
+    for(int i=0;i<6;++i){
+        size_t n=SIZE_IO;
+        const void* ptr=i==2?(const void*)watched->memory.io:probe->getMemoryBlock(probe,ids[i],&n);
+        if(!ptr || n<len[i]) fail("incomplete entry memory",L"entry.bin");
+        put(states,ptr,len[i]);
+    }
+    put(states,machine,h[3]);
+    free(machine);
+    ++saved;
+}
+static void traceWrite(struct ARMCore* cpu,uint32_t a,uint32_t v,unsigned width) {
+    if (!writes || frame<writeFrame || writeCount>=65536 || a>>24<2 || a>>24>7) return;
+    uint32_t pc=cpu->gprs[ARM_PC]-(cpu->executionMode==MODE_THUMB?4:8);
+    uint32_t now = (uint32_t)mTimingCurrentTime(&watched->timing);
+    writeElapsed += (uint32_t)(now-lastWriteTime);
+    lastWriteTime = now;
+    fprintf(writes,"%u\t%08x\t%08x\t%u\t%08x\t%s\t%llu\n",frame,pc,a,width,v,cpu->executionMode==MODE_THUMB?"thumb":"arm",(unsigned long long)writeElapsed);
+    ++writeCount;
+}
+static void wStore32(struct ARMCore* cpu, uint32_t a, int32_t v, int* c) { traceWrite(cpu,a&~3u,v,4); sawWrite(cpu, a & ~3u, 4); plain.store32(cpu, a, v, c); }
+static void wStore16(struct ARMCore* cpu, uint32_t a, int16_t v, int* c) { traceWrite(cpu,a&~1u,(uint16_t)v,2); sawWrite(cpu, a & ~1u, 2); plain.store16(cpu, a, v, c); }
+static void wStore8(struct ARMCore* cpu, uint32_t a, int8_t v, int* c) { traceWrite(cpu,a,(uint8_t)v,1); sawWrite(cpu, a, 1); plain.store8(cpu, a, v, c); }
 
 static uint32_t several[16]; /* where each register of a block copy came from */
 static uint32_t first(uint32_t a, int mask, enum LSMDirection d) {
@@ -152,6 +216,10 @@ static uint32_t wLoadMultiple(struct ARMCore* cpu, uint32_t a, int mask, enum LS
 }
 
 static uint32_t wStoreMultiple(struct ARMCore* cpu, uint32_t a, int mask, enum LSMDirection d, int* c) {
+    if(writes) {
+        uint32_t pos=first(a,mask,d)&~3u;
+        for(int r=0;r<16;++r) if(mask>>r&1) { traceWrite(cpu,pos,cpu->gprs[r],4); pos+=4; }
+    }
 	uint32_t at = first(a, mask, d) & ~3u;
 	if (!onStack(cpu, at)) {
 		uint32_t rom = last[0].rom;
@@ -170,8 +238,31 @@ static uint32_t wStoreMultiple(struct ARMCore* cpu, uint32_t a, int mask, enum L
 	return plain.storeMultiple(cpu, a, mask, d, c);
 }
 
+/* Bounded first observation of a branch target. Only the recorder knows
+ * which targets are function entries. Never count a hit as a comparison. */
+struct EntrySample { uint32_t key, regs[13]; };
+static struct EntrySample entries[65536];
+static void sampleBranch(struct ARMCore* cpu, uint32_t pc) {
+	plain.setActiveRegion(cpu, pc);
+	if (trying || !((pc >= 0x08000000 && pc < 0x0a000000) || (pc >> 24 == 2 || pc >> 24 == 3))) return;
+	uint32_t key = pc | (cpu->executionMode == MODE_THUMB);
+	unsigned start = (key * 2654435761u) >> 16;
+	for (unsigned i = 0; i < 8; ++i) {
+		struct EntrySample* s = &entries[(start + i) & 65535];
+		if (s->key == key) break;
+		if (!s->key) {
+			s->key = key;
+			if (probe) captureEntry(cpu,key);
+			memcpy(s->regs, cpu->gprs, sizeof(s->regs));
+			break;
+		}
+	}
+}
+
 static void watchStart(struct mCore* core) {
 	watched = core->board;
+    lastWriteTime = (uint32_t)mTimingCurrentTime(&watched->timing);
+    writeElapsed = 0;
 	romWords = watched->memory.romSize / 4;
 	uses = memory(NULL, romWords * sizeof(*uses));
 	readers = memory(NULL, romWords * sizeof(*readers));
@@ -179,6 +270,7 @@ static void watchStart(struct mCore* core) {
 	memset(readers, 0, romWords * sizeof(*readers));
 	struct ARMMemory* m = &watched->cpu->memory;
 	plain = *m;
+	m->setActiveRegion = sampleBranch;
 	m->load32 = wLoad32, m->load16 = wLoad16, m->load8 = wLoad8, m->loadMultiple = wLoadMultiple;
 	m->store32 = wStore32, m->store16 = wStore16, m->store8 = wStore8, m->storeMultiple = wStoreMultiple;
 }
@@ -214,7 +306,15 @@ static void watchFrame(void) {
 
 /* First address, end, uses, the instruction that read it first (1: the copying hardware) */
 static void watchEnd(void) {
-	FILE* f = create(L"watch.tsv");
+	FILE* f = create(L"entries.tsv");
+	for (unsigned i = 0; i < 65536; ++i) {
+		if (!entries[i].key) continue;
+		fprintf(f, "%08x", entries[i].key);
+		for (int r = 0; r < 13; ++r) fprintf(f, "\t%08x", entries[i].regs[r]);
+		fprintf(f, "\n");
+	}
+	finish(f);
+	f = create(L"watch.tsv");
 	for (size_t i = 0, j; i < romWords; i = j) {
 		for (j = i + 1; j < romWords && uses[j] == uses[i] && readers[j] == readers[i]; ++j) {}
 		if (uses[i]) {

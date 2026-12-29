@@ -114,9 +114,33 @@ cargo new --lib --vcs none ..\my-port
 
 Without a model the pipeline writes what it can by itself and sets the rest aside. For the rest see step 8.
 
+### C++ source batches
+
+For a CMake source archive, this command processes one round of up to 48 C++ translation units.
+
+```powershell
+.\rom2rust convert C:\path\to\source.tar.xz ..\my-project --cards 48 --models none
+```
+
+C++ uses the ROM runner's round size. Here each unit is one source file and may cover several cards. Omit `--cards` to continue through subsequent rounds. To limit concurrency explicitly on an existing project, use `.\rom2rust run ..\my-project\cards ..\my-project\port --cards 48 --at-once 2 --models none`.
+
+The runner reserves 2.5 GiB for other programs when scheduling workers. Each parallel worker and its Clang processes share a Windows job limit of at most 3 GiB. After an allocation failure the runner can retry that unit alone, using up to 8 GiB within the same available memory budget.
+
+The project keeps up to 3 GiB of compressed Clang listings in `cards\.rom2rust\cpp-ast`. A retry checks the compiler, flags, source and preprocessed headers before reuse. A cache hit still runs the current Rust translator. See `REPORT.md` for worker and cache counts.
+
 ## 7. A game of which you only have the ROM
 
 This works by itself for **Game Boy Advance** games. It needs Ghidra and Java.
+
+One command does everything, with a `.gba` file or a `.zip` that has one in it:
+
+```powershell
+.\rom2rust convert "C:\path\to\game.zip" ..\my-game-rust
+```
+
+It looks whether this ROM has a project already, unpacks and identifies it, cuts it into cards, writes and compares the Rust, takes over the data, adds the console, and plays the port against the original. No AI model is used unless you add `--models`. What it cannot do is set aside, and everything that is left is in `REPORT.md` at the end. After a stop, the same command goes on. `cards\PROGRESS.html` in the new folder shows how far it is once the cards are cut.
+
+The same steps one by one:
 
 ```powershell
 cargo new --lib --vcs none ..\my-port
@@ -151,9 +175,52 @@ To press buttons, write them into a text file and add `--input keys.txt` to both
 Good to know:
 
 - "Matches the original" is about each function and the inputs that were tried. Play the port as far as you can: it can stop at a function that nobody found, and then says at which address.
-- A port from a ROM runs on the PC, without a window. The Android app of step 5 is only made by itself for games with C source code.
+- The automatic playback check runs on the PC without a window. To make an Android app from the same port, follow the steps below.
 - ROMs of the DS, NES and Genesis are recovered and cut into cards too, but the tests for their cards have to be written by hand.
 - Do not share the port of a game that is not yours. It contains the game's pictures, sound and text.
+
+### Automatic gameplay checks
+
+Each conversion replays the original and port using the same input script. The default smoke test runs 3,000 frames without buttons and checks boot at frame 1. See the seven milestones in `cards/PROGRESS.html`. An unconfigured milestone has no evidence. A successful smoke test alone does not prove a game is playable.
+
+To test a longer route, put `gameplay.json` in the conversion folder next to `port`. Use the original player's `frames.tsv` and inspect the corresponding pictures to label scenes. This example shows the format with illustrative hashes. Replace them with the 16 hexadecimal digits from the original's picture column at each chosen frame.
+
+```json
+{
+  "frames": 9000,
+  "input": "121 START\n126 -\n200 A\n205 -\n600 RIGHT\n650 -\n1200 START\n1205 -",
+  "boot": [1, "0000000000000001"],
+  "title": [120, "0000000000000002"],
+  "menu": [180, "0000000000000003"],
+  "new_game": [450, "0000000000000004"],
+  "gameplay": [720, "0000000000000005"],
+  "save": [1800, "0000000000000006"],
+  "resume": "121 START\n126 -\n180 A\n185 -",
+  "reload": [400, "0000000000000007"],
+  "ending": [9000, "0000000000000008"]
+}
+```
+
+Use increasing frame numbers for the main route. Omit scenes you have yet to identify. Each input line sets the held buttons from that frame until the next change. Combine buttons with `+` and release with `-`. Supply save and reload together. The reload frame counts from a separate restart with each player's own matching save. Use a known route that loads that save. Menu, new game and gameplay each require an observed button press and a picture change since the preceding checkpoint. Ending requires all preceding milestones on the same route.
+
+The report links the run to `replays/run-*/`. Each run retains both players' frame logs, pictures, checkpoint memory and sound, plus the Rust player's recent calls. Keep these files private. The first detected difference includes exact frame order, button masks and polls, checkpoint memory, save bytes or stereo PCM samples. Audio sample positions convert to approximate frame numbers. Timing and hardware register differences can fail strict checks even with visually similar output.
+
+Repeating the conversion checks the best matching prefix and previously verified milestones for the same ROM and route. A missing function with a unique blocked owner gets one automatic retry per address and recorder version. The pipeline reruns playback after that attempt. Unknown addresses, completed cards and ambiguous owners stay unchanged.
+
+### Android from a GBA conversion
+
+By default `convert` builds a private debug-signed ARM64 APK under `android` when the console is available. Check `REPORT.md` for the exact path and gameplay failures. An incomplete port can still package successfully. For desktop-only conversion, clear **Build private Android APK (ARM64)** in the launcher or pass `--no-apk`. The pipeline does not install or launch the app on a device.
+
+For a separate Android project after the console step, choose a new folder with a distinct name for each app. The first path is the conversion folder containing `rom` and `port`. Use the Android tools from step 1.
+
+```powershell
+.\rom2rust android "C:\Games\My-Game-Rust" "C:\Games\My-Game-Android"
+& "C:\Games\My-Game-Android\build.ps1"
+```
+
+The signed APK in the app's `out` folder targets Android 9 or later on ARM64 handhelds such as the AYN Thor. Keep it private because it includes the local ROM. Keep the conversion folder in place. After a port update, run only the second command. To upgrade an unmodified older ROM frontend, first run `.\rom2rust android-refresh "C:\Games\My-Game-Rust" "C:\Games\My-Game-Android"`. Conversion also checks for this upgrade automatically. Custom Android sources are preserved. The app reads the port and ROM directly at build time.
+
+Generated GBA apps request the display width automatically. On a 16:9 display, a compatible 512-pixel tile background can show 284 × 160 pixels. Narrow tile maps and bitmap scenes retain the original 240 × 160 view to avoid wrapping text and scenery. The desktop comparison stays at 240 × 160. Use the D-pad or left stick, south and east buttons for A and B, and L1 and R1 for the shoulders. Touch controls are also available. Saves use the ROM console's EEPROM support. A missing function or a wait longer than two seconds for a frame shows `PORT STOPPED`. Check the desktop playback report for missing code.
 
 ## 8. With a local AI model (optional)
 
@@ -202,5 +269,5 @@ cargo build --release --manifest-path rust/Cargo.toml
 | `CHECK \| Android compiler \| Missing` or `No Android NDK clang was found` | install "NDK (Side by side)" in Android Studio's SDK Manager. If your SDK is in an unusual place, set `ANDROID_HOME` to it |
 | `No local model server answers` | add `--models none`, or start your server and set `ROM2RUST_MODELS` (step 8) |
 | `cargo build` cannot replace `rom2rust.exe` | a `run` is still working. Stop it first |
-| `running scripts is disabled on this system` at `build.ps1` | `powershell -ExecutionPolicy Bypass -File .\build.ps1` |
+| `running scripts is disabled on this system` at `build.ps1` | `Check the script and follow your Windows script policy. Use the direct Cargo build for Rom2Rust.` |
 | the drive gets full | delete the folder `target` in the Rust project. Cargo makes it again, which takes a while |

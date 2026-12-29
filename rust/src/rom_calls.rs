@@ -24,11 +24,13 @@ use crate::{cmd, common, compare, json as python, leash, packed, roms};
 const PIECE: usize = 12;
 /// Sets of inputs that are tried for each function. The useful ones are kept.
 const RUNS: u32 = 4000;
-pub const BIOS: [(u32, &str); 21] = [(0, "SoftReset"), (1, "RegisterRamReset"), (2, "Halt"), (3, "Stop"), (4, "IntrWait"), (5, "VBlankIntrWait"), (6, "Div"), (7, "DivArm"), (8, "Sqrt"), (9, "ArcTan"), (10, "ArcTan2"), (11, "CpuSet"),
-    (12, "CpuFastSet"), (14, "BgAffineSet"), (15, "ObjAffineSet"), (16, "BitUnPack"), (17, "LZ77UnCompWram"), (18, "LZ77UnCompVram"), (19, "HuffUnComp"), (20, "RLUnCompWram"), (21, "RLUnCompVram")];
+pub const BIOS: [(u32, &str); 23] = [(0, "SoftReset"), (1, "RegisterRamReset"), (2, "Halt"), (3, "Stop"), (4, "IntrWait"), (5, "VBlankIntrWait"), (6, "Div"), (7, "DivArm"), (8, "Sqrt"), (9, "ArcTan"), (10, "ArcTan2"), (11, "CpuSet"),
+    (12, "CpuFastSet"), (14, "BgAffineSet"), (15, "ObjAffineSet"), (16, "BitUnPack"), (17, "LZ77UnCompWram"), (18, "LZ77UnCompVram"), (19, "HuffUnComp"), (20, "RLUnCompWram"), (21, "RLUnCompVram"), (25, "SoundBias"), (31, "MidiKey2Freq")];
 pub const SYSTEM: &str = include_str!("../texts/rom_system.txt");
-/// Raise this when record.c can run functions that it could not run before: the ROM cards that were set aside for that get another turn.
-pub const RECORDER: u32 = 5;
+/// Raise this after every repair that can help ROM cards that were set aside (record.c, gba.rs, lift.rs, the Ghidra scripts): they get another turn by themselves.
+/// Finished cards stay as they are.
+pub const RECORDER: u32 = 54;
+pub const TIMING: u32 = 1;
 
 /// What is known of one function of the ROM.
 #[derive(Clone, Debug, Default)]
@@ -78,7 +80,7 @@ pub fn engine() -> Res<PathBuf> {
     build.extend(compare::windows(&headers));
     build.push("-c".into());
     build.extend(code.iter().map(OsString::from));
-    let mut link: Vec<OsString> = compare::linker(&headers)?.into_iter().filter(|x| x != "/DLL").collect();
+    let mut link: Vec<OsString> = compare::linker(&headers)?.into_iter().filter(|x| x != "/DLL" && x != "/DYNAMICBASE:NO" && !x.to_string_lossy().starts_with("/BASE:")).collect();
     link.extend(code.iter().map(|x| tmp.path().join(stem(x) + ".o").into()));
     link.extend(cmd!["libcmt.lib", "/SUBSYSTEM:CONSOLE", format!("/OUT:{}", half.display())]);
     for cmd in [build, link] {
@@ -486,7 +488,7 @@ fn failed(r: &Record) -> String {
     match crate::source::first_max(&[1, 2, 3, 4], end) {
         1 => format!("no input was found that it can run with: at {at} it uses the address 0x{fault}, where there is no memory"),
         2 => "it never ends by itself: it waits for something, or runs the whole program".into(),
-        3 => format!("it jumps out of its own code near {at}"),
+        3 => format!("the recorder lost execution or stack state near {at}"),
         _ => format!("it needs more than the recorder has room for: {}", if r.full.is_empty() { "memory" } else { &r.full }),
     }
 }
@@ -495,6 +497,42 @@ fn failed(r: &Record) -> String {
 
 /// rom_calls.rs: a method of Gba for each function of the ROM, and where the finished ports are.
 pub fn calls_file(known: &Functions, ported: &BTreeMap<u64, String>) -> String {
+    calls_file_with_alt(known, ported, &[])
+}
+
+/// Parses the actual `pub fn <name>(m: &mut Gba, ...)` signature from an existing preserved module file
+/// so `rom_calls.rs` still compiles when Ghidra re-infers a different arity for an untouched `done` card.
+fn existing_call(src: &str, name: &str, module: &str) -> Option<String> {
+    re!(DEF, r"(?m)^pub fn ([A-Za-z0-9_]+)\(([^)]*)\)(?:\s*->\s*(u32|u64))?\s*\{");
+    for cap in DEF.captures_iter(src) {
+        if &cap[1] != name { continue; }
+        let (mut k, mut given) = (0usize, String::new());
+        for part in cap[2].split(',').skip(1) {
+            let part = part.trim();
+            if part.is_empty() { continue; }
+            if part.ends_with("u64") {
+                given += &format!(", a.get({k}).copied().unwrap_or(0) as u64 | (a.get({}).copied().unwrap_or(0) as u64) << 32", k + 1);
+                k += 2;
+            } else {
+                given += &format!(", a.get({k}).copied().unwrap_or(0)");
+                k += 1;
+            }
+        }
+        let call = format!("crate::{module}::{name}(m{given})");
+        return Some(match cap.get(3).map(|m| m.as_str()) {
+            None => format!("{{ {call}; 0 }}"),
+            Some("u64") => call,
+            Some(_) => format!("{call} as u64"),
+        });
+    }
+    None
+}
+
+pub fn calls_file_with_alt(known: &Functions, ported: &BTreeMap<u64, String>, alt: &[(u64, usize, i64, String)]) -> String {
+    calls_file_with_existing(known, ported, alt, &BTreeMap::new())
+}
+
+fn calls_file_with_existing(known: &Functions, ported: &BTreeMap<u64, String>, alt: &[(u64, usize, i64, String)], existing: &BTreeMap<u64, String>) -> String {
     let mut out: Vec<String> = ["//! Every function of the ROM. Written by the pipeline, do not change it.", "#![allow(non_snake_case, unused, clippy::all)]", "use crate::gba::{Gba, Ported};", "", "impl Gba {"].map(Into::into).into();
     let mut lists: IndexMap<String, Vec<String>> = IndexMap::new();
     for f in known.values().filter(|f| f.odd().is_none()) {
@@ -505,11 +543,34 @@ pub fn calls_file(known: &Functions, ported: &BTreeMap<u64, String>) -> String {
         lists.entry(f.slots().map(slot).collect::<Vec<_>>().join(", ")).or_default().push(format!("0x{:08x}", f.address));
     }
     out.extend(["}", "", "/// The port of the function at this address.", "pub fn ported(address: u32) -> Option<Ported> {", "    Some(match address {"].map(Into::into));
-    out.extend(ported.iter().filter_map(|(a, module)| Some(format!("        0x{a:08x} => |m, a| {},", known.get(a)?.run(module, false)))));
+    out.extend(ported.iter().filter_map(|(a, module)| {
+        let call = existing.get(a).cloned().or_else(|| Some(known.get(a)?.run(module, false)))?;
+        Some(format!("        0x{a:08x} => |m, a| {call},"))
+    }));
+    for &(entry, argc, result, _) in alt {
+        let args = (0..argc).map(|i| format!("a[{i}]")).collect::<Vec<_>>().join(", ");
+        let sep = if argc > 0 { ", " } else { "" };
+        let call = format!("alt_entries::alt_{entry:08x}(m{sep}{args})");
+        let wrap = if result == 0 { format!("{{ {call}; 0 }}") } else { format!("{call} as u64") };
+        out.push(format!("        0x{entry:08x} => |m, a| {wrap},"));
+    }
     out.extend(["        _ => return None,", "    })", "}", "", "/// The arguments of the function at this address: on the stack or in a register, which one, how many bytes.", "pub fn takes(address: u32) -> &'static [(bool, u8, u8)] {", "    match address {"].map(Into::into));
     let usual = "(false, 0, 4), (false, 1, 4), (false, 2, 4), (false, 3, 4)";
     out.extend(lists.iter().filter(|(x, _)| *x != usual).map(|(x, at)| format!("        {} => &[{x}],", at.join(" | "))));
-    out.extend([format!("        _ => &[{usual}],"), "    }".into(), "}".into(), String::new()]);
+    out.extend([format!("        _ => &[{usual}],"), "    }".into(), "}".into()].map(Into::into));
+    if !alt.is_empty() {
+        out.extend([String::new(), "#[allow(non_snake_case, non_upper_case_globals, unused, clippy::all)]".into(), "mod alt_entries {".into(), "    use crate::gba::*;".into()]);
+        for (entry, argc, result, body) in alt {
+            let params = (1..=*argc).map(|i| format!("param_{i}: u32")).collect::<Vec<_>>().join(", ");
+            let sep = if *argc > 0 { ", " } else { "" };
+            let ret = if *result == 0 { "" } else if *result > 4 { " -> u64" } else { " -> u32" };
+            out.push(format!("    pub fn alt_{entry:08x}(m: &mut Gba{sep}{params}){ret} {{"));
+            out.extend(body.lines().map(|l| format!("    {l}")));
+            out.push("    }".into());
+        }
+        out.push("}".into());
+    }
+    out.push(String::new());
     out.join("\n")
 }
 
@@ -576,6 +637,32 @@ pub fn whole(dest: &Path, data: &mut Value) -> Res<Whole> {
     let base = roms::gba(&bytes, "")?.base;
     let snapshot = snapshot_of(dest);
     let mut program = Exact::of(&folder)?;
+    if let Some(p) = program.get() {
+        p.arm7_modes = known.iter().map(|(&a,f)| (a,f.thumb)).collect();
+        p.recover_ram(&snapshot);
+        for (&start, &end) in &p.transfer_ends {
+            if let Some(f) = known.get_mut(&start).filter(|f| !f.thumb) {
+                f.ranges = format!("{start:08x}-{end:08x}");
+            }
+        }
+        for &(caller, entry) in &p.shared_ends {
+            if let Some(tail) = known.get(&entry).map(|f| f.ranges.clone())
+                && let Some(f) = known.get_mut(&caller) {
+                let mut spans = crate::rom_data::ranges(&f.ranges)?;
+                spans.extend(crate::rom_data::ranges(&tail)?);
+                spans.sort_unstable();
+                let mut merged: Vec<(u32, u32)> = vec![];
+                for (start, end) in spans {
+                    if let Some(last) = merged.last_mut().filter(|last| start <= last.1.saturating_add(1)) {
+                        last.1 = last.1.max(end);
+                    } else {
+                        merged.push((start, end));
+                    }
+                }
+                f.ranges = merged.iter().map(|(a,b)| format!("{a:08x}-{b:08x}")).collect::<Vec<_>>().join(",");
+            }
+        }
+    }
     let reveal = |known: &mut Functions, all: &Value| all.as_object().into_iter().flatten().for_each(|(a, bits)| {
         if let (Some(f), Some(bits)) = (a.parse().ok().and_then(|a: u64| known.get_mut(&a)), bits.as_u64()) {
             f.reveal(bits as u32);
@@ -594,9 +681,10 @@ pub fn whole(dest: &Path, data: &mut Value) -> Res<Whole> {
     }
     reveal(&mut known, &data["hidden"]);
     if let Some(p) = program.get() {
-        if data.get("answers").is_none() {
+        if data.get("answers").is_none() || data["answers_recorder"].as_u64() != Some(RECORDER as u64) {
             p.tells.borrow_mut().clear();
             data["answers"] = lift::answers(p, &for_lift(&known))?.into_iter().map(|(a, x)| (a.to_string(), json!(x))).collect::<serde_json::Map<_, _>>().into();
+            data["answers_recorder"] = json!(RECORDER);
         }
         let answers: IndexMap<u64, Vec<String>> = data["answers"].as_object().into_iter().flatten().filter_map(|(a, x)| Some((a.parse().ok()?, x.as_array()?.iter().filter_map(|x| x.as_str()).map(Into::into).collect()))).collect();
         *p.tells.borrow_mut() = answers.iter().map(|(a, x)| (*a, p.set_of(x))).collect();
@@ -608,7 +696,8 @@ pub fn whole(dest: &Path, data: &mut Value) -> Res<Whole> {
             known.entry(*a).and_modify(|f| f.gives = sorted(f.gives.iter().cloned().chain(p.names_of(x)).collect()));
         }
         for (a, x) in &p.wants {
-            if let Some(f) = known.get_mut(a).filter(|f| !f.slots().any(|s| s.starts_with('s'))) {
+            // The recorder appends nonstandard registers after all normal slots, including stack slots.
+            if let Some(f) = known.get_mut(a) {
                 f.takes = sorted(p.names_of(x));
             }
         }
@@ -701,7 +790,7 @@ fn write(c: &Value, project: &Path, kept: &Path, whole: &Whole, done: &IndexMap<
     let coverage = (!good.is_empty()).then(|| 100 * reached.iter().map(|r| r.reached).sum::<u64>() / reached.iter().map(|r| r.all).sum::<u64>().max(1));
     let compared: Vec<&str> = good.iter().map(|f| f.name.as_str()).collect();
     Ok(json!({"compared": compared, "not_compared": apart, "must": {}, "exports": compared.iter().map(|n| (*n, *n)).collect::<IndexMap<_, _>>(), "kit": compare::KIT, "ask": compare::ASK, "rom": true,
-        "addresses": good.iter().map(|f| f.address).collect::<Vec<_>>(), "coverage": coverage, "low": low}))
+        "timing": TIMING, "addresses": good.iter().map(|f| f.address).collect::<Vec<_>>(), "coverage": coverage, "low": low}))
 }
 
 type Kept = (PathBuf, SystemTime, Program);
@@ -742,6 +831,36 @@ impl Drop for Exact {
     }
 }
 
+/// Give hardware literals a name without changing their width or value.
+#[path = "readable.rs"]
+mod readability;
+
+pub fn readable(f: &Function, body: &str) -> String {
+    let structured = readability::structured(body);
+    let body = structured.as_deref().unwrap_or(body);
+    re!(IO_LITERAL, r"\b0x4[0-9a-f]{6}u32\b");
+    let mut names = BTreeMap::new();
+    let code = IO_LITERAL.replace_all(body, |cap: &regex::Captures<'_>| {
+        let word = &cap[0];
+        let name = match word {
+            "0x4000000u32" => "GBA_DISPCNT", "0x4000004u32" => "GBA_DISPSTAT",
+            "0x4000006u32" => "GBA_VCOUNT", "0x4000130u32" => "GBA_KEYINPUT",
+            "0x4000132u32" => "GBA_KEYCNT", "0x4000200u32" => "GBA_IE",
+            "0x4000202u32" => "GBA_IF", "0x4000208u32" => "GBA_IME",
+            _ => return word.to_owned(),
+        };
+        names.insert(name, word.to_owned());
+        name.to_owned()
+    });
+    let mut result = format!("    // {} entry 0x{:08x}\n", if f.thumb { "Thumb" } else { "ARM" }, f.address);
+    for (i, slots) in f.arguments.iter().enumerate() {
+        result += &format!("    // param_{} from {}\n", i + 1, slots.join(" + "));
+    }
+    for (name, word) in names { result += &format!("    const {name}: u32 = {word};\n"); }
+    let code = readability::layout(f, &code).unwrap_or_else(|| code.into_owned());
+    result + &readability::named(f, code)
+}
+
 /// The Rust that the pipeline writes itself, for the runner, and why it cannot write the others.
 fn drafts(whole: &Whole, mine: &[&Function]) -> Value {
     let (mut written, mut why) = (serde_json::Map::new(), serde_json::Map::new());
@@ -749,7 +868,7 @@ fn drafts(whole: &Whole, mine: &[&Function]) -> Value {
         let (known, rom) = (for_lift(&whole.known), lift::reader(&whole.bytes, whole.base as u64));
         for f in mine {
             match lift::lift(program, &known[&f.address], &known, &rom) {
-                Ok(text) => written.insert(f.name.clone(), text.into()),
+                Ok(text) => written.insert(f.name.clone(), readable(f, &text).into()),
                 Err(e) => why.insert(f.name.clone(), e.into()),
             };
         }
@@ -788,15 +907,37 @@ fn survey(rom: &Path, base: u32, known: &mut Functions, snapshot: &str) -> Res<I
 }
 
 pub fn write_calls(data: &Value, project: &Path) -> Res<()> {
-    let mut known = functions(Path::new(text(data, "root")))?;
+    let folder = PathBuf::from(text(data, "root"));
+    let mut known = functions(&folder)?;
     for (a, bits) in data["hidden"].as_object().into_iter().flatten() {
         if let (Some(f), Some(bits)) = (a.parse().ok().and_then(|a: u64| known.get_mut(&a)), bits.as_u64()) {
             f.reveal(bits as u32);
         }
     }
     let mine = data["generated"].as_object().into_iter().flatten().filter(|(_, v)| v["rom"] == true && Path::new(text(v, "project")) == project);
-    let ported = mine.flat_map(|(cid, v)| crate::cards::list(v, "addresses").iter().filter_map(|a| Some((a.as_u64()?, module_of(cid))))).collect();
-    let (text, file) = (calls_file(&known, &ported), project.join("src").join("rom_calls.rs"));
+    let ported: BTreeMap<u64, String> = mine.flat_map(|(cid, v)| crate::cards::list(v, "addresses").iter().filter_map(|a| Some((a.as_u64()?, module_of(cid))))).collect();
+    let alt = (|| {
+        let source = Path::new(text(data, "source"));
+        let rom = common::resolve(source).ok()?;
+        let bytes = std::fs::read(&rom).ok()?;
+        let base = roms::gba(&bytes, "").ok()?.base;
+        let mut program = lift::load(&folder).ok()?;
+        let snapshot = snapshot_of(folder.parent().unwrap_or(&folder));
+        program.arm7_modes = known.iter().map(|(&a,f)| (a,f.thumb)).collect();
+        program.recover_ram(&snapshot);
+        let reader = lift::reader(&bytes, base as u64);
+        Some(lift::alternate_entries(&program, &for_lift(&known), &ported, &reader))
+    })().unwrap_or_default();
+    let mut existing = BTreeMap::new();
+    let mut files: HashMap<String, String> = HashMap::new();
+    for (a, module) in &ported {
+        let Some(f) = known.get(a) else { continue };
+        let src = files.entry(module.clone()).or_insert_with(|| any_text(&project.join("src").join(format!("{module}.rs"))).unwrap_or_default());
+        if let Some(call) = existing_call(src, &f.name, module) {
+            existing.insert(*a, call);
+        }
+    }
+    let (text, file) = (calls_file_with_existing(&known, &ported, &alt, &existing), project.join("src").join("rom_calls.rs"));
     if any_text(&file).ok().as_ref() != Some(&text) {
         write_plain(&file, &text)?;
     }

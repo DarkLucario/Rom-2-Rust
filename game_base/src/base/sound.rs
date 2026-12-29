@@ -11,7 +11,7 @@ use std::{sync::{atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::*}, Arc}
 /// Lock-free queue of stereo frames: one writer (the game), one reader (the device).
 pub struct Queue {
     slots: Vec<AtomicU32>, read: AtomicUsize, write: AtomicUsize, target: usize,
-    playing: AtomicBool, last: AtomicU32,
+    fade: AtomicUsize, playing: AtomicBool, last: AtomicU32,
     /// Times the device ran out of sound. Each one can be heard.
     pub gaps: AtomicU32,
     /// Set when the device went away, for example when headphones are unplugged.
@@ -23,7 +23,7 @@ fn unpack(v: u32) -> [i16; 2] { [v as i16, (v >> 16) as i16] }
 impl Queue {
     pub fn new(target: usize) -> Arc<Self> {
         Arc::new(Self { slots: (0..(target * 4).next_power_of_two()).map(|_| AtomicU32::new(0)).collect(), read: 0.into(), write: 0.into(), target,
-            playing: false.into(), last: 0.into(), gaps: 0.into(), lost: false.into() })
+            fade: 0.into(), playing: false.into(), last: 0.into(), gaps: 0.into(), lost: false.into() })
     }
     pub fn len(&self) -> usize { self.write.load(Acquire).wrapping_sub(self.read.load(Acquire)) }
     pub fn is_empty(&self) -> bool { self.len() == 0 }
@@ -39,17 +39,23 @@ impl Queue {
         let end = self.write.load(Acquire);
         let mut have = end.wrapping_sub(r);
         let mut playing = self.playing.load(Relaxed) || have >= self.target;
+        let mut fade = self.fade.load(Relaxed);
         let mut last = unpack(self.last.load(Relaxed));
         for frame in out.chunks_exact_mut(2) {
-            if playing && have == 0 { playing = false; self.gaps.fetch_add(1, Relaxed); }
+            if playing && have == 0 { playing = false; fade = 128; self.gaps.fetch_add(1, Relaxed); }
             if playing {
                 last = unpack(self.slots[r & (self.slots.len() - 1)].load(Relaxed));
                 r = r.wrapping_add(1);
+                if fade > 0 {
+                    last = last.map(|v| (v as i32 * (128 - fade as i32) / 128) as i16);
+                    fade -= 1;
+                }
                 have -= 1;
             } else { last = last.map(|v| (v as i32 * 250 / 256) as i16) }
             frame.copy_from_slice(&last);
         }
         self.read.store(r, Release);
+        self.fade.store(fade, Relaxed);
         self.playing.store(playing, Relaxed);
         self.last.store(pack(last), Relaxed);
     }
@@ -77,6 +83,34 @@ impl Sound {
         // Around 60 times a second. A wrong speed is made up for within a few seconds, and too slowly to be heard as a change of pitch.
         self.learned = (self.learned + off * 1e-5).clamp(-0.03, 0.03);
         self.add(samples, self.step * self.speed * (1.0 + off * 0.01 + self.learned));
+    }
+    /// A slow frame producer can fall further behind than clock drift correction covers.
+    /// Extend a low queue with a phase-matched overlap inside this frame. Both
+    /// channels use the same splice and the original sample rate is preserved.
+    pub fn push_frame(&mut self, samples: &[i16]) {
+        let frames = samples.len() / 2;
+        if frames < 256 || !self.queue.playing.load(Relaxed)
+            || self.queue.len() * 4 >= self.queue.target * 3 {
+            return self.push(samples);
+        }
+        let mid = frames / 2;
+        let overlap = frames / 6;
+        let lag = (frames / 3..=frames / 2).min_by_key(|&lag| {
+            (0..overlap * 2).step_by(3).map(|j| {
+                let i = mid * 2 + j;
+                (samples[i] as i64 - samples[i - lag * 2] as i64).pow(2)
+            }).sum::<i64>()
+        }).unwrap();
+        let mut extended = Vec::with_capacity(samples.len() + lag * 2);
+        extended.extend_from_slice(&samples[..mid * 2]);
+        for j in 0..overlap * 2 {
+            let i = mid * 2 + j;
+            let weight = (j / 2) as i64;
+            extended.push(((samples[i] as i64 * (overlap as i64 - weight)
+                + samples[i - 2 * lag] as i64 * weight) / overlap as i64) as i16);
+        }
+        extended.extend_from_slice(&samples[(mid + overlap - lag) * 2..]);
+        self.push(&extended);
     }
     /// The same without stretching anything: the pitch is always exactly right.
     pub fn exact(&mut self, samples: &[i16]) { self.add(samples, self.step) }
@@ -198,6 +232,19 @@ mod tests {
             assert_eq!(gaps, 0, "{wrong}");
             assert!(biggest_jump(&heard) < 600, "click at {wrong}");
         }
+    }
+    #[test] fn slow_frames_with_large_android_bursts() {
+        let mut s = Sound::new(32768, 48000, 0.126);
+        let q = s.queue();
+        let mut block = [0; 3848];
+        let mut due = 0;
+        for _ in 0..1000 {
+            s.push_frame(&[4000; 1098]);
+            due += 960; // 50 frames per second, with 59.7 fps worth of samples required
+            if due >= 1924 { q.fill(&mut block); due -= 1924; }
+        }
+        assert_eq!(q.gaps.load(Relaxed), 0);
+        assert_eq!(block[0], 4000);
     }
     #[test] fn a_stall_fades_out_and_comes_back() {
         let (gaps, heard) = minute(1.0, Some(600));

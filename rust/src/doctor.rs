@@ -1,21 +1,7 @@
 //! rom2rust doctor: is everything installed?
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use crate::common::{Res, android_sdk, emulator, rust_anything, tools, which};
-
-/// The newest version in a folder of the Android SDK that has this file. `needs` is the way to it.
-fn newest(folder: PathBuf, needs: &[&str]) -> PathBuf {
-    let way: PathBuf = needs.iter().collect();
-    let version = |name: &str| -> Vec<u64> { name.split(|c: char| !c.is_ascii_digit()).filter_map(|x| x.parse().ok()).collect() };
-    let mut best: Option<(Vec<u64>, PathBuf)> = None;
-    for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
-        let (number, file) = (version(&entry.file_name().to_string_lossy()), entry.path().join(&way));
-        if file.is_file() && best.as_ref().is_none_or(|b| number > b.0) {
-            best = Some((number, file));
-        }
-    }
-    best.map_or_else(|| folder.join("*").join(way), |b| b.1)
-}
+use crate::common::{Res, android_sdk, emulator, newest_sdk_tool, rust_anything, tools, which};
 
 /// Rows of state, name and detail. CHECK: something that the pipeline needs is missing. INFO: only some commands need it.
 pub fn checks(root: &Path) -> Res<Vec<(String, String, String)>> {
@@ -26,15 +12,15 @@ pub fn checks(root: &Path) -> Res<Vec<(String, String, String)>> {
         rows.push(program(name, "CHECK", "Missing from PATH"));
     }
     for (state, name, path) in [
-        ("CHECK", "Android compiler", newest(sdk.join("ndk"), &["toolchains", "llvm", "prebuilt", "windows-x86_64", "bin", "clang.exe"])),
+        ("CHECK", "Android compiler", newest_sdk_tool(sdk.join("ndk"), &["toolchains", "llvm", "prebuilt", "windows-x86_64", "bin", "clang.exe"])),
         ("CHECK", "Ghidra", tools.join("ghidra").join("support").join("analyzeHeadless.bat")),
         ("CHECK", "GBA emulator", console(".gba")),
         ("CHECK", "DS emulator", console(".nds")),
         ("CHECK", "PSP emulator", console(".iso")),
         ("CHECK", "3DS emulator", console(".3ds")),
         ("CHECK", "PlayStation 2 emulator", console(".chd")),
-        ("INFO", "Java platform", newest(sdk.join("platforms"), &["android.jar"])),
-        ("INFO", "APK metadata", newest(sdk.join("build-tools"), &["aapt.exe"])),
+        ("INFO", "Java platform", newest_sdk_tool(sdk.join("platforms"), &["android.jar"])),
+        ("INFO", "APK metadata", newest_sdk_tool(sdk.join("build-tools"), &["aapt.exe"])),
         ("INFO", "ADB", sdk.join("platform-tools").join("adb.exe")),
         ("INFO", "JADX", tools.join("jadx").join("bin").join("jadx.bat")),
         ("INFO", "APKTool", tools.join("apktool").join("apktool.jar")),
@@ -48,6 +34,17 @@ pub fn checks(root: &Path) -> Res<Vec<(String, String, String)>> {
     }
     rows.push(program("python", "INFO", "Missing from PATH. Only a project's own prepare script (.py) needs it, and building an emulator yourself"));
     rows.push(program("java", "INFO", "Missing from PATH. Ghidra and the Android app need it"));
+    rows.push(program("tar", "INFO", "Missing from PATH. Needed to unpack .tar.xz/.tar.gz source archives"));
+    for (name, res) in [
+        ("C++ compiler (clang++)", crate::common::clang_pp()),
+        ("CMake", crate::common::cmake()),
+        ("Ninja", crate::common::ninja()),
+    ] {
+        rows.push(match res {
+            Ok(p) => ("OK".into(), name.into(), p.display().to_string()),
+            Err(e) => ("INFO".into(), name.into(), e),
+        });
+    }
     Ok(rows)
 }
 

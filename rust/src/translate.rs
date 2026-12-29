@@ -50,7 +50,7 @@ type Runner = (&'static str, &'static str, &'static [&'static str], &'static [&'
 const RUNNERS: [Runner; 11] = [
     ("Python", "main.py", &["python", "-X", "utf8"], &[]), ("JavaScript", "main.js", &["node"], &[]), ("TypeScript", "main.ts", &["node"], &[]),
     ("Java", "Main.java", &["java", "-Dstdout.encoding=UTF-8", "-Dstdin.encoding=UTF-8"], &[]), ("C#", "main.cs", &["dotnet", "run"], &["--"]),
-    ("PowerShell", "main.ps1", &["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"], &[]), ("Perl", "main.pl", &["perl"], &[]),
+    ("PowerShell", "main.ps1", &["powershell", "-NoProfile", "-File"], &[]), ("Perl", "main.pl", &["perl"], &[]),
     ("Ruby", "main.rb", &["ruby"], &[]), ("PHP", "main.php", &["php"], &[]), ("Lua", "main.lua", &["lua"], &[]), ("Go", "main.go", &["go", "run"], &[]),
 ];
 const CAN_ADD_CALLER: [&str; 10] = ["Python", "JavaScript", "TypeScript", "PowerShell", "Perl", "Ruby", "PHP", "Lua", "C", "C++"];

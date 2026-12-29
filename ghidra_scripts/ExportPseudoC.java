@@ -164,38 +164,185 @@ public class ExportPseudoC extends GhidraScript {
         return text.length() > 1 ? text.toString() : null;
     }
 
+    // Cache only complete, successful exports. Never deserialize Java objects
+    // from projects. One tab-separated row per address, with encoded text.
+    private static String encode(String s) {
+        return java.util.Base64.getEncoder().encodeToString(s.getBytes(StandardCharsets.UTF_8));
+    }
+    private static String decode(String s) {
+        return new String(java.util.Base64.getDecoder().decode(s), StandardCharsets.UTF_8);
+    }
+    private String signature(Function f) {
+        StringBuilder s = new StringBuilder();
+        s.append(f.getPrototypeString(true,true)).append('\t').append(f.getSignatureSource())
+         .append('\t').append(f.hasCustomVariableStorage()).append('\t').append(f.hasVarArgs())
+         .append('\t').append(f.hasNoReturn()).append('\t').append(f.getReturn().getVariableStorage())
+         .append('\t').append(f.getCallingConventionName());
+        for (Parameter p : f.getParameters()) s.append('\n').append(p.getName()).append('\t')
+            .append(p.getDataType().getPathName()).append('\t').append(p.getVariableStorage().getSerializationString());
+        return s.toString();
+    }
+
+    // A clean import has not interned all primitive types created by the
+    // decompiler. Resolve built-ins without guessing the size of a pointer.
+    private ghidra.program.model.data.DataType parameterType(String path) {
+        var manager = currentProgram.getDataTypeManager();
+        var type = manager.getDataType(path);
+        if (type != null) return type;
+        if (path.endsWith(" *")) {
+            var base = parameterType(path.substring(0,path.length()-2));
+            return base == null ? null : new ghidra.program.model.data.PointerDataType(base,manager);
+        }
+        return ghidra.program.model.data.BuiltInDataTypeManager.getDataTypeManager().getDataType(path);
+    }
+
+    private boolean restore(Function f, String saved) {
+        if (signature(f).equals(saved)) return true;
+        if (f.getSignatureSource() == ghidra.program.model.symbol.SourceType.USER_DEFINED) return false;
+        try {
+            String[] lines = saved.split("\n"), head = lines[0].split("\t");
+            if (!head[1].equals("ANALYSIS")) return false;
+            java.util.List<Parameter> args = new java.util.ArrayList<>();
+            for (int i=1; i<lines.length; i++) {
+                String[] x = lines[i].split("\t");
+                var type = parameterType(x[1]);
+                if (type == null) return false;
+                args.add(new ParameterImpl(x[0], type, VariableStorage.deserialize(currentProgram,x[2]), currentProgram));
+            }
+            f.updateFunction(head[6], null, args, Boolean.parseBoolean(head[2]) ? Function.FunctionUpdateType.CUSTOM_STORAGE :
+                Function.FunctionUpdateType.DYNAMIC_STORAGE_ALL_PARAMS, true, ghidra.program.model.symbol.SourceType.ANALYSIS);
+            f.setVarArgs(Boolean.parseBoolean(head[3]));
+            f.setSignatureSource(ghidra.program.model.symbol.SourceType.ANALYSIS);
+            return signature(f).equals(saved);
+        } catch (Exception incompatible) {
+            return false;
+        }
+    }
+
+    private final java.util.Map<String,String[]> prior = new java.util.HashMap<>();
+    private final java.util.Map<String,String> hashes = new java.util.HashMap<>();
+    private final java.util.Map<String,java.util.Set<String>> calls = new java.util.HashMap<>();
+    private final java.util.Set<String> dirty = new java.util.HashSet<>();
+
+    private void plan(String source) throws Exception {
+        if (!source.equals("NONE")) {
+            try (BufferedReader in = java.nio.file.Files.newBufferedReader(java.nio.file.Path.of(source))) {
+                for (String row; (row = in.readLine()) != null;) {
+                    String[] fields = row.split("\t",-1);
+                    if (fields.length != 7) throw new IOException("Invalid function cache");
+                    prior.put(fields[0],fields);
+                }
+            }
+        }
+        var digest = java.security.MessageDigest.getInstance("SHA-256");
+        var users = new java.util.HashMap<String,java.util.Set<String>>();
+        for (var old : prior.values()) for (String target : old[2].split(","))
+            users.computeIfAbsent(target,k->new java.util.HashSet<>()).add(old[0]);
+        for (Function f : currentProgram.getFunctionManager().getFunctions(true)) {
+            monitor.checkCancelled();
+            if (f.isThunk() || f.isExternal() || f.isInline() || f.getBody().getNumAddresses()<2) continue;
+            String key = f.getEntryPoint().toString();
+            var deps = new java.util.TreeSet<String>();
+            calls.put(key,deps);
+            StringWriter raw = new StringWriter();
+            instructions(f,new PrintWriter(raw));
+            StringBuilder state = new StringBuilder(signature(f)).append(f.getBody().getNumAddresses()).append(raw);
+            var mode = currentProgram.getRegister("TMode");
+            if (mode != null) state.append(currentProgram.getProgramContext().getValue(mode,f.getEntryPoint(),false));
+            for (Instruction i : currentProgram.getListing().getInstructions(whole(f),true)) {
+                state.append(i.getFlowOverride());
+                for (var ref : i.getReferencesFrom()) {
+                    Address a = ref.getToAddress();
+                    state.append('\n').append(ref.getReferenceType()).append(a);
+                    var symbol = currentProgram.getSymbolTable().getPrimarySymbol(a);
+                    if (symbol != null) state.append(symbol.getName());
+                    var d = getDataContaining(a);
+                    if (d != null) state.append(d.getAddress()).append(d.getDataType().getPathName()).append(d.getLength());
+                    Function target = getFunctionAt(a);
+                    if (target == null) continue;
+                    state.append(signature(target)).append(target.isThunk()).append(target.isInline());
+                    deps.add(a.toString());
+                    users.computeIfAbsent(a.toString(),k->new java.util.HashSet<>()).add(key);
+                }
+            }
+            String hash = java.util.HexFormat.of().formatHex(digest.digest(state.toString().getBytes(StandardCharsets.UTF_8)));
+            hashes.put(key,hash);
+            String[] old=prior.get(key);
+            if (old==null || !old[1].equals(hash)) dirty.add(key);
+        }
+        for (String old : prior.keySet()) if (!hashes.containsKey(old)) dirty.add(old);
+        var queue = new java.util.ArrayDeque<>(dirty);
+        while (!queue.isEmpty()) for (String caller : users.getOrDefault(queue.remove(),java.util.Collections.emptySet()))
+            if (dirty.add(caller)) queue.add(caller);
+    }
+
     @Override
     public void run() throws Exception {
         DecompInterface decompiler = new DecompInterface();
         decompiler.setOptions(new DecompileOptions()); // the normal settings: show the values of constants
         boolean rom = getScriptArgs().length > 1;
         decompiler.openProgram(currentProgram);
+        boolean incremental = getScriptArgs().length > 2;
+        int reused = 0, inferred = 0;
+        var directory = new File(getScriptArgs()[0]).getAbsoluteFile().getParentFile().toPath();
+        if (incremental) plan(getScriptArgs()[2]);
+        var dataEntries = new java.util.ArrayList<String>();
+        var irqTails = new java.util.ArrayList<String>();
         int written = 0, failed = 0, junk = 0;
         StringBuilder functions = new StringBuilder(), memory = new StringBuilder();
         File exact = rom ? new File(new File(getScriptArgs()[0]).getAbsoluteFile().getParentFile(), "pcode.tsv") : null;
-        try (PrintWriter out = new PrintWriter(new OutputStreamWriter(new FileOutputStream(getScriptArgs()[0]), StandardCharsets.UTF_8));
+        try (PrintWriter cache = incremental ? new PrintWriter(java.nio.file.Files.newBufferedWriter(directory.resolve(".functions.tsv"))) : null;
+             PrintWriter out = new PrintWriter(new OutputStreamWriter(new FileOutputStream(getScriptArgs()[0]), StandardCharsets.UTF_8));
              PrintWriter ops = rom ? new PrintWriter(new BufferedWriter(new OutputStreamWriter(new FileOutputStream(exact), StandardCharsets.UTF_8))) : null) {
             if (rom) surroundings(ops);
             if (rom) for (Function f : currentProgram.getFunctionManager().getFunctions(true)) { // first settle the arguments of all, so that every call shows as many as the function takes
                 if (monitor.isCancelled()) break;
                 if (f.isThunk() || f.isExternal() || f.isInline() || f.getSignatureSource() == ghidra.program.model.symbol.SourceType.USER_DEFINED) continue;
+                String key=f.getEntryPoint().toString();
+                if (incremental && !dirty.contains(key) && prior.containsKey(key) && restore(f,decode(prior.get(key)[3]))) continue;
+                inferred++;
                 DecompileResults r = decompiler.decompileFunction(f, 30, monitor);
                 if (r != null && r.getHighFunction() != null) HighFunctionDBUtil.commitParamsToDatabase(r.getHighFunction(), true, HighFunctionDBUtil.ReturnCommitOption.NO_COMMIT, ghidra.program.model.symbol.SourceType.ANALYSIS);
             }
             for (Function f : currentProgram.getFunctionManager().getFunctions(true)) {
                 if (monitor.isCancelled()) break;
                 if (f.isThunk() || f.isExternal() || f.isInline() || f.getBody().getNumAddresses() < 2) continue; // 1 byte: a loader's placeholder, not code
+                String key=f.getEntryPoint().toString();
+                if (rom && f.getTags().stream().anyMatch(t->t.getName().equals("rom2rust.table"))) {
+                    dataEntries.add(f.getName());
+                    continue;
+                }
+                if (rom && f.getTags().stream().anyMatch(t->t.getName().equals("rom2rust.irq_tail"))) {
+                    irqTails.add(f.getName());
+                    continue;
+                }
+                String[] old=prior.get(key);
+                if (incremental && !dirty.contains(key) && old!=null && signature(f).equals(decode(old[3]))) {
+                    out.print("// address " + key + ", " + f.getBody().getNumAddresses() + " bytes\n");
+                    out.print(decode(old[4]));
+                    functions.append(decode(old[5]));
+                    memory.append(decode(old[6]));
+                    instructions(f,ops);
+                    cache.println(String.join("\t",old));
+                    reused++;
+                    written++;
+                    continue;
+                }
                 DecompileResults r = decompiler.decompileFunction(f, 30, monitor);
                 out.print("// address " + f.getEntryPoint() + ", " + f.getBody().getNumAddresses() + " bytes\n");
                 if (rom && r != null && r.getDecompiledFunction() != null && r.getDecompiledFunction().getC().contains("halt_baddata()")) {
                     out.print("// NOT CODE, or only partly understood: " + f.getName() + ";\n\n");
                     junk++;
                 } else if (r != null && r.getDecompiledFunction() != null) {
-                    out.print((rom ? marked(f, r) : r.getDecompiledFunction().getC()).replace("\r", "").trim() + "\n\n");
+                    String body = (rom ? marked(f, r) : r.getDecompiledFunction().getC()).replace("\r", "").trim() + "\n\n";
+                    out.print(body);
                     written++;
                     if (rom && r.getHighFunction() != null) {
-                        functions.append(describe(f, r));
-                        memory.append(memory(f, r));
+                        String desc = describe(f,r), mem = memory(f,r);
+                        functions.append(desc);
+                        memory.append(mem);
+                        if (incremental) cache.println(String.join("\t",key,hashes.get(key),String.join(",",calls.get(key)),
+                            encode(signature(f)),encode(body),encode(desc),encode(mem)));
                         instructions(f, ops);
                     }
                 } else {
@@ -203,11 +350,20 @@ public class ExportPseudoC extends GhidraScript {
                     failed++;
                 }
             }
+            monitor.checkCancelled();
+            if (out.checkError() || (rom && ops.checkError()) || (incremental && cache.checkError())) throw new IOException("Incomplete recovery export");
         } finally {
             decompiler.dispose();
         }
+        if (rom) java.nio.file.Files.write(directory.resolve("data-entries.tsv"), dataEntries);
+        if (rom) java.nio.file.Files.write(directory.resolve("irq-tails.tsv"), irqTails);
         if (rom) java.nio.file.Files.writeString(new File(getScriptArgs()[0]).toPath().resolveSibling("functions.tsv"), functions);
         if (rom) java.nio.file.Files.writeString(new File(getScriptArgs()[0]).toPath().resolveSibling("memory.tsv"), memory);
+        if (incremental) {
+            String stats = "{\"cached\":" + prior.size() + ",\"invalidated\":" + dirty.size() + ",\"reused\":" + reused + ",\"decompiled\":" + (written + junk + failed - reused) + ",\"inferred\":" + inferred + "}";
+            java.nio.file.Files.writeString(directory.resolve("recovery.json"),stats);
+            println("INCREMENTAL " + stats);
+        }
         println("EXPORTED " + written + " functions, " + failed + " not recovered, " + junk + " not code");
     }
 }

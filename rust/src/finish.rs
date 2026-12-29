@@ -86,6 +86,9 @@ fn generate(dest: &Path, data: &mut Value, c: &Value, project: &Path, clang: &Pa
     if rom_calls::from_rom(data, c) {
         return generate_rom(dest, data, c, project, given);
     }
+    if data["platform"] == "apk" && matches!(text(c, "language"), "java" | "kotlin") {
+        return crate::apk::prepare_verification(dest, data, c, project).map(Some);
+    }
     let (cid, name, job) = (id(c), test_name(id(c)), kit_job(dest, data, c, project, clang)?);
     let (module, kept, src) = (module_of(cid), dest.join(DATA).join("compare").join(cid), project.join("src"));
     let mut made = json!({});
@@ -407,12 +410,17 @@ pub fn original(dest: &Path, cid: &str, project: &Path, extra: &[String], made: 
     let dest = &resolve(dest).map_err(at(dest))?;
     let (mut data, mut status) = load(dest)?;
     options(&mut data, extra)?;
-    let Some(c) = card(&data, cid).cloned().filter(|c| from_c(&data, c) || carried(&data, c)) else {
+    let is_apk_jvm = |c: &Value| data["platform"] == "apk" && matches!(text(c, "language"), "java" | "kotlin");
+    let Some(c) = card(&data, cid).cloned().filter(|c| from_c(&data, c) || carried(&data, c) || is_apk_jvm(c)) else {
         let gba = [".gba", ".agb"].contains(&common::ending(Path::new(text(&data, "source"))).as_str());
-        return Err(if gba { "This GBA ROM was split by an older version. Run rom2rust split again, then this." } else { "This works for cards from a C source file or a GBA ROM." }.into());
+        return Err(if gba { "This GBA ROM was split by an older version. Run rom2rust split again, then this." } else { "This works for cards from a C source file, a GBA ROM, or an APK/AAB." }.into());
     };
     if carried(&data, &c) {
         return Err(format!("Nothing to write for a data card. The pipeline does them all: rom2rust work \"{}\" data \"{}\"", dest.display(), project.display()));
+    }
+    if is_apk_jvm(&c) {
+        let project = &common::rust_project(project)?;
+        return crate::apk_verify::prepare(dest, &mut data, &c, project);
     }
     let project = &common::rust_project(project)?;
     let (from_rom, next) = (rom_calls::from_rom(&data, &c), format!("Take the next card now: rom2rust work \"{}\" next", dest.display()));
@@ -567,6 +575,15 @@ pub fn finish(dest: &Path, cid: &str, command: &[String], cwd: Option<&Path>, va
     let here = std::env::current_dir().map_err(|e| e.to_string())?;
     let mut cwd = cwd.map_or(here, PathBuf::from);
     let (missing, tried) = (strs(&c, "missing"), text(&data["original"], cid).to_owned());
+    if command.is_empty() && matches!(tried.as_str(), "apk-planned" | "apk-verified") {
+        drop(_turn);
+        let res = crate::apk_verify::execute(dest, cid, None)?;
+        return if res.status == "verified" {
+            Ok(format!("Done ({}): {}", res.status, res.detail))
+        } else {
+            Err(format!("Not done ({}): {}", res.status, res.detail))
+        };
+    }
     if !missing.is_empty() && tried != "generated" { // otherwise the compiler worked out every value
         let first = |all: &[String]| all[..all.len().min(6)].join(", ");
         let Some(values) = values.filter(|p| p.is_file()) else {
@@ -989,10 +1006,10 @@ fn blocked(status: &mut Value, cid: &str, reason: &str) {
     let mut entry = json!({"state": "blocked", "reason": head(reason.trim(), 300)});
     if reason.starts_with(BETTER) {
         entry["kit"] = KIT.into();
-        entry["recorder"] = rom_calls::RECORDER.into();
     } else if [STUCK, WAITING, REST].iter().any(|x| reason.starts_with(x)) {
         entry["ask"] = ASK.into();
     }
+    entry["recorder"] = rom_calls::RECORDER.into();
     status[cid] = entry;
 }
 
@@ -1018,6 +1035,13 @@ pub fn block(dest: &Path, cid: &str, reason: &str) -> Res<String> {
 
 /// Takes an unfinished port out of the Rust project, so that it cannot stop the other cards. The text is kept.
 fn set_aside(dest: &Path, data: &mut Value, cid: &str, project: &Path) -> Res<()> {
+    if retire(dest, data, cid, project)? {
+        rom_calls::write_calls(data, project)?;
+    }
+    save_cards(dest, data)
+}
+
+pub(crate) fn retire(dest: &Path, data: &mut Value, cid: &str, project: &Path) -> Res<bool> {
     let (module, name, lib, away) = (module_of(cid), test_name(cid), project.join("src").join("lib.rs"), dest.join(DATA).join("aside"));
     let made = remove(&mut data["generated"], cid).unwrap_or_default();
     if data.get("original").is_some() {
@@ -1043,16 +1067,13 @@ fn set_aside(dest: &Path, data: &mut Value, cid: &str, project: &Path) -> Res<()
     if calls.is_file() {
         stubs::part_ports(&calls, &module, &exports(&made))?;
     }
-    if made["rom"] == true {
-        rom_calls::write_calls(data, project)?; // it must not name a file that is gone
-    }
-    save_cards(dest, data)
+    Ok(made["rom"] == true)
 }
 
 /// rom2rust work FOLDER ...
 pub fn work(args: &[String]) -> Res<String> {
-    const USAGE: &str = "work FOLDER [show ID | done ID -- CHECK | block ID REASON | report | aside | changed | map]";
-    let [dest, rest @ ..] = args else { return Err("work FOLDER [show ID | done ID -- CHECK | block ID REASON | data RUST_PROJECT | report | aside | changed | map]".into()) };
+    const USAGE: &str = "work FOLDER [show ID | done ID -- CHECK | block ID REASON | report | aside | again | changed | map]";
+    let [dest, rest @ ..] = args else { return Err("work FOLDER [show ID | done ID -- CHECK | block ID REASON | data RUST_PROJECT | report | aside | again | changed | map]".into()) };
     let dest = &common::resolve_new(Path::new(dest)).unwrap_or_else(|_| plain(Path::new(dest)));
     let words: Vec<&str> = rest.iter().map(|x| x.as_str()).collect();
     match &words[..] {
@@ -1060,9 +1081,18 @@ pub fn work(args: &[String]) -> Res<String> {
         ["next"] => crate::cards::show(dest, None),
         ["report"] => crate::cards::report(dest),
         ["aside"] => crate::cards::aside(dest),
+        ["again"] => crate::cards::again(dest),
         ["changed"] => Ok([crate::cards::changed(dest)?, crate::cards::new_rules(dest)?].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("\n")),
         ["map"] => Ok(format!("Open this page, it updates itself: {}", crate::cards::draw_map(dest)?.display())),
         ["show", cid] => crate::cards::show(dest, Some(cid)),
+        ["verify", cid] => {
+            let res = crate::apk_verify::execute(dest, cid, None)?;
+            if res.status == "verified" { Ok(format!("Verified: {}", res.detail)) } else { Err(format!("Not verified ({}): {}", res.status, res.detail)) }
+        }
+        ["verify", cid, project] => {
+            let res = crate::apk_verify::execute(dest, cid, Some(Path::new(project)))?;
+            if res.status == "verified" { Ok(format!("Verified: {}", res.detail)) } else { Err(format!("Not verified ({}): {}", res.status, res.detail)) }
+        }
         ["done", cid, ..] => {
             let mut check = &rest[2..];
             let mut values = None;

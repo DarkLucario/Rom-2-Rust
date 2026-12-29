@@ -238,7 +238,11 @@ fn starts_in_ram(data: &[u8], parts: &[Part], called: &BTreeSet<Start>) -> BTree
     let pages = pages(called, |at| at >> 24 == 8);
     let mut found = BTreeSet::new();
     for p in parts {
-        for (i, w) in words(&p.body).windows(2).enumerate() {
+        let code = words(&p.body);
+        if code.iter().any(|&w| (w & 0x0FFF_0FFF) == 0x014F_0000) && code.iter().filter(|&&w| (w & 0x0FFF_FFF0) == 0x0129_F000).count() >= 2 {
+            found.insert((p.name.clone(), p.at, 'A'));
+        }
+        for (i, w) in code.windows(2).enumerate() {
             if w[1] >> 16 == 0xE92D && arm_ends(w[0]) {
                 found.insert((p.name.clone(), p.at + i as u32 * 4 + 4, 'A'));
             }
@@ -353,6 +357,31 @@ fn offset_tables(data: &[u8], base: u32, called: &BTreeSet<Start>) -> BTreeSet<S
     found
 }
 
+/// Large non-code gaps between separate code islands (for example graphics, audio, or bundled data ahead of a late-ROM overlay).
+fn data_gaps(starts: &BTreeSet<Start>, base: u32, size: usize) -> Vec<(u32, u32)> {
+    const ROOM: u32 = 0x20000;
+    const MIN_GAP: u32 = 0x40000;
+    let addrs: Vec<u32> = starts.iter().filter(|x| x.0 == "-").map(|x| x.1).collect();
+    let mut out = Vec::new();
+    for pair in addrs.windows(2) {
+        let start = (pair[0] - base + ROOM).next_multiple_of(0x10000);
+        let end = (pair[1] - base).saturating_sub(ROOM) & !0xFFFF;
+        if end > start && end - start >= MIN_GAP && (end as usize) < size {
+            out.push((base + start, base + end));
+        }
+    }
+    out
+}
+
+/// Where the graphics and sound of a cartridge begin: some room after the last function start that is known. Among megabytes of data, thousands of numbers
+/// look like pointers to functions. Ghidra would follow them all, and each piece of data that it takes for code leads to more.
+fn code_end(starts: &BTreeSet<Start>, base: u32, size: usize) -> Option<u32> {
+    const ROOM: u32 = 0x20000;
+    let last = starts.iter().filter(|x| x.0 == "-").map(|x| x.1).max()?;
+    let end = (last - base + ROOM).next_multiple_of(0x10000);
+    ((end as usize) < size).then_some(base + end)
+}
+
 pub fn gba(data: &[u8], memory: &str) -> Res<Rom> {
     if data.len() < 0xC4 {
         return Err("This file is too small for a GBA program.".into());
@@ -399,6 +428,14 @@ pub fn gba(data: &[u8], memory: &str) -> Res<Rom> {
     let own = starts.iter().filter(|x| x.0 == "-").cloned().collect();
     starts.extend(offset_tables(&data, base, &own));
     starts.extend(adapters(&data, base));
+    if !in_ram {
+        for (from, to) in data_gaps(&starts, base, data.len()) {
+            rom.plan.push(format!("data\t{from:x}\t{to:x}"));
+        }
+        if let Some(end) = code_end(&starts, base, data.len()) {
+            rom.plan.push(format!("data\t{end:x}"));
+        }
+    }
     rom.starts(starts);
     Ok(rom)
 }

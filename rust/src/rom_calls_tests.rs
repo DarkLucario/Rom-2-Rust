@@ -2,6 +2,163 @@
 use super::*;
 use crate::made::{CRT, GBA, fill, halves, link, words};
 
+#[allow(dead_code)]
+#[path = "../../rom_files/gba.rs"]
+mod gba;
+
+struct StubBeside(bool);
+impl gba::Beside for StubBeside {
+    fn thumb_case(&self) -> Option<gba::Fallback> { Some(|_, a, _| a as u64) }
+    fn read(&self, _: &gba::Gba, _: u32) -> Option<u32> { None }
+    fn written(&mut self, _: &mut gba::Gba, _: u32, _: u32, _: u32) {}
+    fn turn(&mut self, _: &mut gba::Gba, _: bool) {}
+    fn begin(&mut self, _: &mut gba::Gba) {}
+    fn interrupt(&mut self, _: &mut gba::Gba) -> u16 { std::mem::take(&mut self.0) as u16 }
+    fn served(&mut self, _: &mut gba::Gba, _: u16) {}
+    fn save_in(&mut self, _: &[u8]) {}
+    fn save_out(&mut self) -> u32 { 0 }
+}
+
+#[test]
+fn thumb_computed_jump_keeps_thumb_state_for_even_table_entries() {
+    let mut rom = vec![0; 256];
+    rom[..4].copy_from_slice(&[0, 0x68, 0x87, 0x46]);
+    let mut m = gba::Gba::new(rom, 0x0800_0000, |_| None);
+    m.beside = Some(Box::new(StubBeside(false)));
+    m.arm7_step(0x0800_0002,true,0x4687,0);
+    assert_eq!(m.reach(m.sp, m.real(0x0800_0040), [0; 13], |_| &[]), 0x0800_0041);
+}
+
+#[test]
+fn halt_preserves_the_event_mask() {
+    let mut m = gba::Gba::new(vec![0; 256], 0x0800_0000, |_| None);
+    m.beside = Some(Box::new(StubBeside(false)));
+    assert_eq!(m.bios(2u32, &[11, 22, 33, 1]), [11, 22, 1]);
+}
+
+#[test]
+fn arm7_fetch_bus_refill_and_internal_cycles() {
+    let mut m = gba::Gba::new(vec![0;0x400],0x0800_0000, |_| None);
+    m.beside = Some(Box::new(StubBeside(false)));
+    m.set_raw(0x0400_0212,0xd00);
+    let pc = 0x0800_0000;
+    m.arm7_step(pc,true,0x2000,0);
+    assert_eq!(m.clock.get(),3);
+    m.arm7_step(pc+2,true,0x6800,0);
+    m.load32(0x0200_0000u32);
+    assert_eq!(m.clock.get(),3+5+6+1);
+    m.arm7_step(pc+4,true,0x6000,0);
+    m.store32(0x0300_0000u32,0u32);
+    assert_eq!(m.clock.get(),15+5+1);
+    m.arm7_step(pc+6,true,0xe001,0);
+    m.arm7_step(pc+12,true,0x2000,0);
+    assert_eq!(m.clock.get(),21+3+5+3+3);
+    m.arm7_step(pc+16,false,0xe1a00000,0);
+    assert_eq!(m.clock.get(),35+8+6+6);
+    m.arm7_step(pc+20,false,0xe0000190,0xffffffff);
+    m.arm7_step(pc+24,false,0xe0000190,0x01000000);
+    assert_eq!(m.clock.get(),55+9+12);
+    m.set_raw(0x0400_0204,0x18);
+    m.arm7_step(pc+28,false,0xe1a00000,0);
+    assert_eq!(m.clock.get(),76+4);
+    m.arm7_step(0x0300_0000,true,0x2000,0);
+    assert_eq!(m.clock.get(),80+3);
+    m.store16(0x0400_0802u32,0x0e00u32);
+    assert_eq!(m.load16(0x0400_0802u32),0xe00);
+    let before = m.clock.get();
+    m.arm7_step(0x0300_0002,true,0x6800,0);
+    m.load32(0x0200_0000u32);
+    assert_eq!(m.clock.get()-before,1+4+1);
+}
+
+#[test]
+fn interrupt_dispatches_to_dma_copied_handler_and_restores_stack() {
+    fn handler(m: &mut gba::Gba, _: &[u32]) -> u64 {
+        m.store32(0x0200_0000u32, m.sp);
+        0
+    }
+    let mut m = gba::Gba::new(vec![0; 0x2000], 0x0800_0000,
+        |a| (a == 0x0800_1000).then_some(handler));
+    m.sp = 0x0300_7000;
+    m.beside = Some(Box::new(StubBeside(false)));
+    let (mut src, mut dst) = (0x0800_1000, 0x0300_2400);
+    m.copy(&mut src, &mut dst, 0x38, 0x8400);
+    m.store32(0x0300_7ffcu32, 0x0300_2400u32);
+    m.beside = Some(Box::new(StubBeside(true)));
+    m.store16(0x0400_0208u32, 1u32);
+    assert_eq!(m.load32(0x0200_0000u32), 0x0300_6fc0);
+    assert_eq!(m.sp, 0x0300_7000);
+}
+
+#[test]
+fn runtime_dma_copied_rom_code_dispatches_to_ported_rom_address() {
+    fn sample(_: &mut gba::Gba, a: &[u32]) -> u64 { a[0].wrapping_add(7) as u64 }
+    fn ported(a: u32) -> Option<gba::Ported> { (a == 0x0800_1dc8).then_some(sample) }
+    let mut m = gba::Gba::new(vec![0; 0x2000], 0x0800_0000, ported);
+    m.beside = Some(Box::new(StubBeside(false)));
+    let (mut src, mut dst) = (0x0800_1dc8u32, 0x0300_2400u32);
+    m.copy(&mut src, &mut dst, 0x38, 0x8400);
+    assert_eq!(m.call(0x0300_2400u32, &[5]), 12);
+}
+
+#[test]
+fn runtime_cpu_copied_rom_code_dispatches_to_ported_rom_address() {
+    fn sample(_: &mut gba::Gba, a: &[u32]) -> u64 { a[0].wrapping_add(19) as u64 }
+    fn ported(a: u32) -> Option<gba::Ported> { (a == 0x0800_1e00).then_some(sample) }
+    let mut rom = vec![0u8; 0x2000];
+    let routine: Vec<u8> = (0..48u8).map(|i| i.wrapping_mul(3).wrapping_add(5)).collect();
+    rom[0x1e00..0x1e30].copy_from_slice(&routine);
+    let mut m = gba::Gba::new(rom, 0x0800_0000, ported);
+    m.beside = Some(Box::new(StubBeside(false)));
+    for (i, &b) in routine.iter().enumerate() {
+        m.set8(0x0300_7d10u32 + i as u32, b as u32);
+    }
+    assert_eq!(m.call(0x0300_7d11u32, &[11]), 30);
+    assert_eq!(m.call(0x0300_7d11u32, &[12]), 31);
+    m.set8(0x0300_7d2fu32, 0);
+    assert!(m.lookup_ported(0x0300_7d10).is_none());
+    m.set8(0x0300_7d2fu32, routine[31] as u32);
+    assert!(m.lookup_ported(0x0300_7d10).is_some());
+}
+
+#[test]
+fn arm_ldr_bx_bridge_forwards_to_ram_target() {
+    let base = 0x08000000;
+    // ldr r4, [pc, #0x0c]; bx r4; nop; nop; nop; .word 0x03000100
+    let code = words(&[0xE59F400C, 0xE12FFF14, 0, 0, 0, 0x03000100]);
+    let m = gba::Gba::new(code, base, |_| None);
+    assert_eq!(m.real(base), 0x03000100);
+    // Caller in ARM bl's through the bridge to RAM helper (add r0, #9; bx lr).
+    let t = tempfile::tempdir().unwrap();
+    let rom = t.path().join("arm_bridge.gba");
+    let body = [
+        words(&[0xE92D4010, 0xEB000001, 0xE8BD4010, 0xE12FFF1E]), // 0x08004000: push {r4,lr}; bl 0x08004010; pop {r4,lr}; bx lr
+        words(&[0xE59F4004, 0xE12FFF14, 0, 0x03000100]),          // 0x08004010: ldr r4,[pc,#4]; bx r4; nop; .word 0x03000100
+        words(&[0xE2800009, 0xE12FFF1E, 0, 0]),                   // 0x08004020: copied to 0x03000100
+    ].concat();
+    std::fs::write(&rom, [fill(game().0.clone(), 0x4000, 0), body].concat()).unwrap();
+    let known = list(vec![
+        one(0x03000100, 0x03000107, "A", &["r0:4"], 4),
+        one(0x08004000, 0x0800400F, "A", &["r0:4"], 4),
+    ]);
+    let run = Recorder { program: engine().unwrap(), rom: &rom, base: 0x08000000, known: &known, out: t.path(), snapshot: "", runs: 16, copies: vec!["8004020,3000100,10".into()] };
+    let rows = run.attempt(&[0x08004000], "0".into()).unwrap();
+    let cols: Vec<&str> = rows[0].split('\t').collect();
+    assert!(cols[1] != "0" && cols[2] == cols[3], "{rows:?}");
+    let data = std::fs::read(t.path().join("08004000.rec")).unwrap();
+    assert!(memchr::memmem::find(&data, &words(&[2, 0x03000100])).is_some());
+}
+
+#[test]
+fn pointer_crosses_a_dual_mode_bridge() {
+    let base = 0x08000000;
+    let code = words(&[0x02004778, 0xE12FFF1E, 0xE2804778, 0xE12FFF1E]);
+    let m = gba::Gba::new(code, base, |_| None);
+    assert_eq!(m.real(base + 1), base + 4);
+    assert_eq!(m.real(base + 8), base + 8);
+    assert_eq!(m.real(base), base + 4);
+}
+
 /// A small game with the start of a real cartridge, and where its functions are.
 fn game() -> &'static (Vec<u8>, BTreeMap<String, u32>) {
     static GAME: std::sync::OnceLock<(Vec<u8>, BTreeMap<String, u32>)> = std::sync::OnceLock::new();
@@ -18,16 +175,181 @@ fn list(all: Vec<Function>) -> Functions {
 
 /// What the recorder says about the first of these functions, and the kind of its file. The code lies at 0x08004000.
 fn small(code: Vec<u8>, known: Vec<Function>) -> (Record, Vec<u8>) {
+    small_runs(code, known, 4000)
+}
+
+#[test]
+fn explores_small_selector_values_after_one_random_seed() {
+    // cmp r0,#16; bne return; mov r0,#1; return: bx lr
+    let code = halves(&[0x2810, 0xd100, 0x2001, 0x4770]);
+    let got = small_runs(code, vec![one(0x08004000, 0x08004007, "T", &["r0:4"], 4)], 1);
+    all_reached(&got);
+    assert_eq!(got.1, b"ROM1");
+}
+
+fn small_runs(code: Vec<u8>, known: Vec<Function>, runs: u32) -> (Record, Vec<u8>) {
     let (t, first) = (tempfile::tempdir().unwrap(), known[0].address);
     let rom = t.path().join("small.gba");
     std::fs::write(&rom, [fill(game().0.clone(), 0x4000, 0), code].concat()).unwrap();
-    let got = record(&rom, 0x08000000, &list(known), &[first], t.path(), "", 4000, &|| false).unwrap().swap_remove(&first).unwrap();
+    let got = record(&rom, 0x08000000, &list(known), &[first], t.path(), "", runs, &|| false).unwrap().swap_remove(&first).unwrap();
     let mark = std::fs::read(t.path().join(format!("{first:08x}.rec"))).unwrap_or_default().into_iter().take(4).collect();
     (got, mark)
 }
 
 fn all_reached(got: &(Record, Vec<u8>)) {
     assert!(got.0.cases > 0 && got.0.reached == got.0.all, "{got:?}");
+}
+
+#[test]
+fn captured_entry_reads_its_own_memory_and_pointer() {
+    let t=tempfile::tempdir().unwrap();
+    let rom=t.path().join("entry.gba");
+    // ldr r0,[r0] ; bx lr
+    std::fs::write(&rom,[fill(game().0.clone(),0x4000,0),halves(&[0x6800,0x4770])].concat()).unwrap();
+    let snapshot=t.path().join("before");
+    for (name,size) in [("ewram",0x40000),("iwram",0x8000),("io",0x400),("palette",0x400),("vram",0x18000),("oam",0x400)] {
+        std::fs::write(snapshot.with_extension(format!("{name}.bin")),vec![0u8;size]).unwrap();
+    }
+    let mut entry=vec![0u8;88+0x60c00+4];
+    entry[..20].copy_from_slice(&words(&[0x31453252,0x08004001,1,4,0x02000010]));
+    entry[88+16..88+20].copy_from_slice(&words(&[0x47681239]));
+    std::fs::write(snapshot.with_extension("entry.bin"),entry).unwrap();
+    let known=list(vec![one(0x08004000,0x08004003,"T",&["r0:4*"],4)]);
+    let run=Recorder{program:engine().unwrap(),rom:&rom,base:0x08000000,known:&known,out:t.path(),snapshot:snapshot.to_str().unwrap(),runs:1,copies:vec![]};
+    run.attempt(&[0x08004000],"0".into()).unwrap();
+    let data=std::fs::read(t.path().join("08004000.rec")).unwrap();
+    assert!(memchr::memmem::find(&data,&words(&[0x47681239])).is_some());
+}
+
+#[test]
+fn gameplay_samples_require_matching_entry_mode_and_real_execution() {
+    let t = tempfile::tempdir().unwrap();
+    let rom = t.path().join("sample.gba");
+    // adds r0, #1 ; bx lr
+    std::fs::write(&rom, [fill(game().0.clone(), 0x4000, 0), halves(&[0x3001, 0x4770])].concat()).unwrap();
+    let snapshot = t.path().join("before");
+    for (name, size) in [("ewram", 0x40000), ("iwram", 0x8000), ("io", 0x400), ("palette", 0x400), ("vram", 0x18000), ("oam", 0x400)] {
+        std::fs::write(snapshot.with_extension(format!("{name}.bin")), vec![0u8;size]).unwrap();
+    }
+    let known = list(vec![one(0x08004000, 0x08004003, "T", &["r0:4"], 4)]);
+    let run = Recorder { program: engine().unwrap(), rom: &rom, base: 0x08000000, known: &known, out: t.path(), snapshot: snapshot.to_str().unwrap(), runs: 1, copies: vec![] };
+    for (key,expected) in [("08004000",false),("08004003",false),("08004001",true)] {
+        std::fs::write(snapshot.with_extension("entries.tsv"),format!("{key}\t21345768{}\n","\t0".repeat(12))).unwrap();
+        run.attempt(&[0x08004000], "0".into()).unwrap();
+        let data = std::fs::read(t.path().join("08004000.rec")).unwrap();
+        for v in [0x21345768,0x21345769] {
+            assert_eq!(memchr::memmem::find(&data,&words(&[v])).is_some(),expected,"{key} {v:x}");
+        }
+    }
+}
+
+#[test]
+fn immediate_dma_to_io_records_hardware_writes() {
+    let t = tempfile::tempdir().unwrap();
+    let rom = t.path().join("dma_io.gba");
+    let code = [
+        halves(&[0x4802, 0x4903, 0x4a03, 0x4b04, 0xc00e, 0x4770]),
+        words(&[0x040000d4, 0x03000100, 0x04000010, 0x84000004]),
+    ].concat();
+    std::fs::write(&rom, [fill(game().0.clone(), 0x4000, 0), code].concat()).unwrap();
+    let snapshot = t.path().join("before");
+    for (name, size) in [("ewram", 0x40000), ("iwram", 0x8000), ("io", 0x400), ("palette", 0x400), ("vram", 0x18000), ("oam", 0x400)] {
+        let mut data = vec![0u8; size];
+        if name == "iwram" { data[0x100..0x110].copy_from_slice(&words(&[0x11223344, 0x55667788, 0x99aabbcc, 0xddeeff00])); }
+        std::fs::write(snapshot.with_extension(format!("{name}.bin")), data).unwrap();
+    }
+    let known = list(vec![one(0x08004000, 0x0800400b, "T", &[], 0)]);
+    let run = Recorder { program: engine().unwrap(), rom: &rom, base: 0x08000000, known: &known, out: t.path(), snapshot: snapshot.to_str().unwrap(), runs: 16, copies: vec![] };
+    let rows = run.attempt(&[0x08004000], "0".into()).unwrap();
+    assert_ne!(rows[0].split('\t').nth(1), Some("0"), "{rows:?}");
+    let data = std::fs::read(t.path().join("08004000.rec")).unwrap();
+    assert_eq!(&data[..4], b"ROM1");
+    assert!(memchr::memmem::find(&data, &words(&[1, 0x04000010, 4, 0x11223344])).is_some());
+}
+
+#[test]
+fn thumb_ip_call_returns_to_next_instruction() {
+    let t = tempfile::tempdir().unwrap();
+    let rom = t.path().join("ip_call.gba");
+    let code = [
+        halves(&[0xb510, 0xf000, 0xf80d, 0x4b02, 0x46fc, 0x4718, 0x3005, 0xbd10]),
+        words(&[0x03000100, 0, 0, 0]),
+        halves(&[0x2007, 0x4770]),
+        vec![0; 12],
+        words(&[0xe2800003, 0xe28cc001, 0xe12fff1c, 0]),
+    ].concat();
+    std::fs::write(&rom, [fill(game().0.clone(), 0x4000, 0), code].concat()).unwrap();
+    let known = list(vec![
+        one(0x03000100, 0x0300010b, "A", &["r0:4"], 4),
+        one(0x08004000, 0x0800400f, "T", &[], 4),
+        one(0x08004020, 0x08004023, "T", &[], 4),
+    ]);
+    let run = Recorder { program: engine().unwrap(), rom: &rom, base: 0x08000000, known: &known, out: t.path(), snapshot: "", runs: 16, copies: vec!["8004030,3000100,10".into()] };
+    let rows = run.attempt(&[0x08004000], "0".into()).unwrap();
+    let cols: Vec<&str> = rows[0].split('\t').collect();
+    assert!(cols[1] != "0" && cols[2] == cols[3], "{rows:?}");
+    let data = std::fs::read(t.path().join("08004000.rec")).unwrap();
+    assert_eq!(&data[..4], b"ROM1");
+    // Expected return value is 7 + 3 + 5 = 15 (event 3, r0=15, r1=0).
+    assert!(memchr::memmem::find(&data, &words(&[3, 15, 0])).is_some());
+}
+
+#[test]
+fn immediate_dma_records_preconfigured_endpoints() {
+    let t = tempfile::tempdir().unwrap();
+    let rom = t.path().join("dma.gba");
+    // Write only DMA1CNT. Source and destination were set before entry.
+    let code = [halves(&[0x4801, 0x4902, 0x6001, 0x4770]), words(&[0x040000c4, 0x84000001])].concat();
+    std::fs::write(&rom, [fill(game().0.clone(), 0x4000, 0), code].concat()).unwrap();
+    let snapshot = t.path().join("before");
+    for (name, size) in [("ewram", 0x40000), ("iwram", 0x8000), ("io", 0x400), ("palette", 0x400), ("vram", 0x18000), ("oam", 0x400)] {
+        let mut data = vec![0u8; size];
+        if name == "io" { data[0xbc..0xc4].copy_from_slice(&words(&[0x02000120, 0x03000100])); }
+        std::fs::write(snapshot.with_extension(format!("{name}.bin")), data).unwrap();
+    }
+    let known = list(vec![one(0x08004000, 0x08004007, "T", &[], 0)]);
+    let run = Recorder { program: engine().unwrap(), rom: &rom, base: 0x08000000, known: &known, out: t.path(), snapshot: snapshot.to_str().unwrap(), runs: 64, copies: vec![] };
+    run.attempt(&[0x08004000], "0".into()).unwrap();
+    let data = std::fs::read(t.path().join("08004000.rec")).unwrap();
+    assert!(memchr::memmem::find(&data, &words(&[0x040000bc, 8, 0x02000120, 0x03000100])).is_some());
+}
+
+#[test]
+fn repeated_reads_leave_room_for_a_later_pointer() {
+    // Read the same status word 256 times, then dereference the next word.
+    let code = halves(&[0x23c0, 0x049b, 0x21ff, 0x6818, 0x3901, 0xd2fc, 0x685b, 0x6818, 0x4770, 0x46c0]);
+    let t = tempfile::tempdir().unwrap();
+    let rom = t.path().join("poll.gba");
+    std::fs::write(&rom, [fill(game().0.clone(), 0x4000, 0), code, words(&[0x01000000])].concat()).unwrap();
+    let known = list(vec![one(0x08004000, 0x08004011, "T", &[], 4)]);
+    let run = Recorder { program: engine().unwrap(), rom: &rom, base: 0x08000000, known: &known, out: t.path(), snapshot: "", runs: 1, copies: vec!["8004014,3000004,4".into()] };
+    let rows = run.attempt(&[0x08004000], "0".into()).unwrap();
+    assert_ne!(rows[0].split('\t').nth(1), Some("0"), "{rows:?}");
+}
+
+#[test]
+fn pointer_to_a_field_more_than_one_page_away() {
+    // Read a pointer from internal RAM and load the word at pointer + 0x78f0.
+    check_field(&[0x21f0, 0x01c9, 0x31f0, 0x5858]);
+}
+
+#[test]
+fn pointer_to_a_field_before_the_base() {
+    // sub r3,#12; ldr r0,[r3]; nop; nop
+    check_field(&[0x3b0c, 0x6818, 0x46c0, 0x46c0]);
+}
+
+fn check_field(ops: &[u16]) {
+    let code = [halves(&[0x23c0, 0x049b, 0x6ddb]), halves(ops), halves(&[0x4770])].concat();
+    let t = tempfile::tempdir().unwrap();
+    let rom = t.path().join("field.gba");
+    std::fs::write(&rom, [fill(game().0.clone(), 0x4000, 0), code, vec![0; 4]].concat()).unwrap();
+    let known = list(vec![one(0x08004000, 0x0800400f, "T", &[], 4)]);
+    // The first attempt must repair the base without waiting for a random mutation.
+    let run = Recorder { program: engine().unwrap(), rom: &rom, base: 0x08000000, known: &known, out: t.path(), snapshot: "", runs: 1, copies: vec!["8004010,300005c,4".into()] };
+    let rows = run.attempt(&[0x08004000], "0".into()).unwrap();
+    assert_ne!(rows[0].split('\t').nth(1), Some("0"), "{rows:?}");
+    assert_eq!(&std::fs::read(t.path().join("08004000.rec")).unwrap()[..4], b"ROM1");
 }
 
 #[test]
@@ -110,6 +432,11 @@ fn code_written_by_hand_takes_values_in_other_registers() {
     let got = small(code, vec![Function { takes: vec!["r4".into()], ..f }]);
     assert_eq!((&got.1[..], got.0.unstable), (&b"ROM1"[..], 0));
     all_reached(&got);
+    // ldr r0,[sp]; add r0,r0,r4; bx lr
+    let mixed = one(0x08004000, 0x0800400b, "A", &["r0:4","r1:4","r2:4","r3:4","s0:4"], 4);
+    let got = small(words(&[0xe59d0000,0xe0800004,0xe12fff1e]), vec![Function { takes: vec!["r4".into()], ..mixed }]);
+    all_reached(&got);
+    assert_eq!(got.0.unstable, 0);
 }
 
 /// push {lr}; ldr r1,[pc,#4]; bl helper; pop {pc}. helper: bx r1, with its own address in r1
@@ -121,6 +448,17 @@ fn a_jump_to_itself_ends() {
 
 /// It calls something that never ends and should fill in a number on the stack. The number is made up, so the rest can be compared.
 /// push {lr}; sub sp,#4; mov r0,sp; bl endless; ldr r0,[sp]; add r0,#1; add sp,#4; pop {pc}. endless: b endless
+#[test]
+fn a_failed_call_without_a_pointer_does_not_own_local_padding() {
+    // Load an unwritten local after an unrelated failed call, then clear all its bits.
+    let with = |op| small(halves(&[0xb500,0xb081,0x2001,0xf000,0xf805,0x9800,op,0xb001,0xbd00,0xe7fe,0xe7fe]),
+        vec![one(0x08004000,0x08004011,"T",&[],4), one(0x08004014,0x08004015,"T",&["r0:4"],4)]);
+    let cleared = with(0x4040); // eor r0,r0
+    assert!(cleared.0.cases > 0 && cleared.1 == b"ROM1", "{cleared:?}");
+    let dependent = with(0x46c0);
+    assert!(dependent.0.cases == 0 || dependent.1 == b"ROM2");
+}
+
 #[test]
 fn a_result_that_a_failed_call_should_have_left() {
     let with = |second: u16| small(halves(&[0xB500, 0xB081, second, 0xF000, 0xF804, 0x9800, 0x3001, 0xB001, 0xBD00, 0xE7FE, 0xE7FE]), vec![one(0x08004000, 0x08004011, "T", &[], 4), one(0x08004012, 0x08004013, "T", &["r0:4"], 4)]);
@@ -142,12 +480,76 @@ fn a_whole_buffer_that_a_failed_call_should_have_filled() {
 
 /// push {lr}; ldr r1,[pc,#8]; bl helper; pop {pc}. helper: bx r1. The address of a Thumb function without its lowest bit would run it as ARM code.
 #[test]
+fn an_indirect_jump_needs_a_code_pointer() {
+    // bx r0, or movs r0,#0; bx r0. The only other function returns 7.
+    for (first, valid) in [(0x46c0, true), (0x2000, false)] {
+        let t = tempfile::tempdir().unwrap();
+        let rom = t.path().join("callback.gba");
+        let code = halves(&[first, 0x4700, 0x2007, 0x4770]);
+        std::fs::write(&rom, [fill(game().0.clone(), 0x4000, 0), code].concat()).unwrap();
+        let known = list(vec![one(0x08004000, 0x08004003, "T", &["r0:4"], 4),
+                              one(0x08004004, 0x08004007, "T", &[], 4)]);
+        let got = record(&rom, 0x08000000, &known, &[0x08004000], t.path(), "", 32, &|| false).unwrap();
+        let file = std::fs::read(t.path().join("08004000.rec")).unwrap();
+        assert_eq!(memchr::memmem::find(&file, &words(&[2, 0x08004004])).is_some(), valid);
+        assert_eq!(got[&0x08004000].cases > 0, valid);
+    }
+}
+
+#[test]
+fn callback_from_ram_preserves_instruction_mode() {
+    for mode in ["A", "T"] {
+        let t = tempfile::tempdir().unwrap();
+        let rom = t.path().join("slot.gba");
+        // Load the callback from 0x03000000, then branch via r3.
+        let caller = halves(&[0x23c0, 0x049b, 0x681b, 0x4718]);
+        let target = if mode == "T" { halves(&[0x2007, 0x4770]) } else { words(&[0xe3a00007, 0xe12fff1e]) };
+        let end = 0x08004008 + target.len() as u64 - 1;
+        std::fs::write(&rom, [fill(game().0.clone(), 0x4000, 0), caller, target].concat()).unwrap();
+        let known = list(vec![one(0x08004000, 0x08004007, "T", &[], 4),
+                              one(0x08004008, end, mode, &[], 4)]);
+        let got = record(&rom, 0x08000000, &known, &[0x08004000], t.path(), "", 32, &|| false).unwrap();
+        assert!(got[&0x08004000].cases > 0);
+        let file = std::fs::read(t.path().join("08004000.rec")).unwrap();
+        assert!(memchr::memmem::find(&file, &words(&[2, 0x08004008])).is_some(), "{mode}");
+    }
+}
+
+#[test]
 fn a_known_function_in_the_wrong_mode() {
     for lowest in [1, 0] {
         let code = [halves(&[0xB500, 0x4902, 0xF000, 0xF804, 0xBD00, 0x46C0]), words(&[0x08004014 + lowest]), halves(&[0x4708, 0x46C0, 0x4770, 0x46C0])].concat();
         let got = small(code, [(0x08004000, 0x08004009), (0x08004010, 0x08004011), (0x08004014, 0x08004015)].map(|(a, b)| one(a, b, "T", &["r0:4"], 4)).into());
         assert_eq!(got.0.cases > 0, lowest == 1, "{got:?}");
     }
+}
+
+/// push {lr}; bl stub; pop {pc} with the stub ldr r4,[constant]; bx r4. The record names the function at its end, not the stub.
+#[test]
+fn a_stub_that_loads_the_address_is_no_function() {
+    let t = tempfile::tempdir().unwrap();
+    let code = [halves(&[0xB500, 0xF000, 0xF801, 0xBD00, 0x4C00, 0x4720]), words(&[0x08004011]), halves(&[0x3001, 0x4770])].concat();
+    let rom = t.path().join("small.gba");
+    std::fs::write(&rom, [fill(game().0.clone(), 0x4000, 0), code].concat()).unwrap();
+    let known = list(vec![one(0x08004000, 0x08004007, "T", &["r0:4"], 4), one(0x08004010, 0x08004013, "T", &["r0:4"], 4)]);
+    let got = record(&rom, 0x08000000, &known, &[0x08004000], t.path(), "", 4000, &|| false).unwrap().swap_remove(&0x08004000).unwrap();
+    let file = std::fs::read(t.path().join("08004000.rec")).unwrap();
+    let calls = |at: u32| memchr::memmem::find(&file, &words(&[2, at])).is_some();
+    assert!(got.cases > 0 && calls(0x08004010) && !calls(0x08004008), "{got:?}");
+}
+
+/// push {lr}; bl stub; pop {pc}. The stub jumps in ARM mode to 0x02004778, which is `bx pc` for Thumb code, and the function stands behind it.
+#[test]
+fn a_bridge_for_thumb_that_arm_code_enters() {
+    let t = tempfile::tempdir().unwrap();
+    let code = [halves(&[0xB500, 0xF000, 0xF801, 0xBD00, 0x4B00, 0x4718]), words(&[0x08004010, 0x02004778, 0xE2800001, 0xE12FFF1E])].concat();
+    let rom = t.path().join("small.gba");
+    std::fs::write(&rom, [fill(game().0.clone(), 0x4000, 0), code].concat()).unwrap();
+    let known = list(vec![one(0x08004000, 0x08004007, "T", &["r0:4"], 4), one(0x08004014, 0x0800401B, "A", &["r0:4"], 4)]);
+    let got = record(&rom, 0x08000000, &known, &[0x08004000], t.path(), "", 4000, &|| false).unwrap().swap_remove(&0x08004000).unwrap();
+    let file = std::fs::read(t.path().join("08004000.rec")).unwrap();
+    let calls = |at: u32| memchr::memmem::find(&file, &words(&[2, at])).is_some();
+    assert!(got.cases > 0 && calls(0x08004014) && !calls(0x08004010), "{got:?}");
 }
 
 /// mov r1,#0; strh r1,[r0]; again: swi 2; ldrh r1,[r0]; cmp r1,#0; beq again; bx lr. Only an interrupt can end this.
@@ -182,6 +584,47 @@ fn special_ways_to_ask_the_bios() {
     assert!(got.0.cases > 0, "{got:?}");
 }
 
+#[test]
+fn sound_bios_midi_key_2_freq_and_sound_bias() {
+    // Gba::bios implements SWI 25 (SoundBias) as a no-op and SWI 31 (MidiKey2Freq) matching mGBA.
+    let mut rom = vec![0u8; 0x200];
+    rom[4..8].copy_from_slice(&44100u32.to_le_bytes());
+    let mut m = gba::Gba::new(rom, 0x0800_0000, |_| None);
+    assert_eq!(m.bios(25u32, &[0, 0, 0, 0]), [0, 0, 0]);
+    assert_eq!(m.bios(25u32, &[1, 0, 0, 0]), [0, 0, 0]);
+    assert_eq!(m.bios(31u32, &[0x0800_0000, 180, 0, 0])[0], 44100);
+    assert_eq!(m.bios(31u32, &[0x0800_0000, 168, 0, 0])[0], 22050);
+    // Recorder records both SoundBias (swi 0x19) and MidiKey2Freq (swi 0x1f).
+    let got = small(halves(&[0xDF19, 0x4770]), vec![one(0x08004000, 0x08004003, "T", &["r0:4"], 0)]);
+    assert!(got.0.cases > 0, "{got:?}");
+    let got = small(halves(&[0xDF1F, 0x4770]), vec![one(0x08004000, 0x08004003, "T", &["r0:4", "r1:4", "r2:4"], 4)]);
+    assert!(got.0.cases > 0, "{got:?}");
+}
+
+#[test]
+fn indirect_call_preserves_outer_kept_registers() {
+    fn callback(m: &mut gba::Gba, _: &[u32]) -> u64 {
+        assert_eq!(m.kept[5], 0x0300_1484);
+        0
+    }
+    fn callee(m: &mut gba::Gba, _: &[u32]) -> u64 {
+        let cb = m.real(0x0800_4001);
+        m.reach(m.sp, cb, [0, 0, 0, 0, 0, 0x0300_1484, 0, 0, 0, 0, 0, 0, 0], |_| &[]);
+        1
+    }
+    fn dispatch(addr: u32) -> Option<gba::Ported> {
+        match addr {
+            0x0800_4000 => Some(callback),
+            0x0800_4100 => Some(callee),
+            _ => None,
+        }
+    }
+    let mut m = gba::Gba::new(vec![0u8; 0x5000], 0x0800_0000, dispatch);
+    m.kept[5] = 0x0300_0be2;
+    assert_eq!(m.reach(m.sp, 0x0800_4100, [0u32; 13], |_| &[]), 1);
+    assert_eq!(m.kept[5], 0x0300_0be2, "indirect call must not clobber outer kept[5]");
+}
+
 /// lsl r0,r4,#1; lsr r0,#31; bx lr: a bit of r4 that both kinds of garbage have. The port has 0 there.
 #[test]
 fn garbage_that_agrees_by_chance() {
@@ -200,4 +643,262 @@ fn brackets_show_what_c_does() {
 fn the_return_address_is_no_result() {
     assert_eq!(tidy("int F(void)\n{\n  int in_lr;\n  G(); /* it does not return */\n  return in_lr;\n}", 4), ("void F(void)\n{\n  G(); /* it does not return */\n  return;\n}".into(), 0));
     assert_eq!(tidy("undefined8 F(void)\n{\n  int in_lr;\n  return CONCAT44(in_lr,x);\n}", 8), ("undefined4 F(void)\n{\n  return x;\n}".into(), 4));
+}
+
+#[test]
+fn released_local_requires_a_write_this_run() {
+    let cases = |store| small(halves(&[0xb082,0x4669,0x202a,store,0xb002,0x6808,0x4770,0x46c0]),
+        vec![one(0x08004000,0x0800400d,"T",&[],4)]).0.cases;
+    assert_eq!(cases(0x46c0), 0);
+    assert!(cases(0x9000) > 0);
+}
+
+#[test]
+fn hardware_names_preserve_literal_types_and_source_slots() {
+    let f=one(0x08000000,0x08000004,"T",&["r0:4"],4);
+    let code=readable(&f,"    m.load16(0x4000130u32) + 0x4000130u32 + 0x4000131u32");
+    assert_eq!(code.matches("const GBA_KEYINPUT: u32 = 0x4000130u32;").count(),1);
+    assert!(code.contains("param_1 from r0:4") && code.contains("m.load16(GBA_KEYINPUT) + GBA_KEYINPUT + 0x4000131u32"));
+}
+
+#[test]
+fn unnamed_bridge_into_body_is_lost() {
+    let mut rom = halves(&[0x4902, 0xF000, 0xF80D, 0x4770, 0x2001, 0x4770, 0x4009, 0x0800]);
+    rom.resize(0x30, 0);
+    rom[0x20..0x22].copy_from_slice(&0x4708u16.to_le_bytes()); // bx r1 (not in functions.tsv)
+    let (r, _) = small(rom, vec![one(0x08004000, 0x0800400B, "T", &[], 4)]);
+    assert_eq!(r.cases, 0, "unnamed bridge into caller body must be rejected: {r:?}");
+}
+
+#[test]
+fn tail_jump_with_stale_lr_ends_as_tail_call() {
+    let mut rom = halves(&[0xF000, 0xF80E, 0x4801, 0x4687, 0x46C0, 0x46C0, 0x4041, 0x0800]);
+    rom.resize(0x50, 0);
+    rom[0x20..0x22].copy_from_slice(&0x4770u16.to_le_bytes()); // helper: bx lr
+    rom[0x40..0x42].copy_from_slice(&0x4770u16.to_le_bytes()); // external tail: bx lr
+    let t = tempfile::tempdir().unwrap();
+    let rom_path = t.path().join("tail.gba");
+    std::fs::write(&rom_path, [fill(game().0.clone(), 0x4000, 0), rom].concat()).unwrap();
+    let known = list(vec![
+        one(0x08004000, 0x08004009, "T", &[], 0),
+        one(0x08004020, 0x08004021, "T", &[], 0),
+    ]);
+    let run = Recorder { program: engine().unwrap(), rom: &rom_path, base: 0x08000000, known: &known, out: t.path(), snapshot: "", runs: 16, copies: vec![] };
+    let rows = run.attempt(&[0x08004000], "0".into()).unwrap();
+    let cases: u32 = rows[0].split('\t').nth(1).unwrap().parse().unwrap();
+    assert!(cases > 0, "tail jump with stale LR should record cleanly: {rows:?}");
+    let rec = std::fs::read(t.path().join("08004000.rec")).unwrap();
+    let tail_calls = rec.windows(4).filter(|w| *w == 0x08004040u32.to_le_bytes()).count();
+    assert_eq!(tail_calls, cases as usize, "must call tail exactly once per case, not loop on stale LR");
+}
+
+#[test]
+fn port_read_set_must_match_original() {
+    let rom = halves(&[0x4903, 0x2C00, 0xD000, 0x3110, 0x7808, 0x2000, 0x4770, 0x46C0, 0x0100, 0x0200]);
+    let (r, mark) = small(rom, vec![one(0x08004000, 0x0800400D, "T", &[], 4)]);
+    assert_ne!(mark, b"ROM1", "different read address when r4 == 0 must fail strict ROM1 PORT stability: {r:?}");
+}
+
+#[test]
+fn large_memory_write_fits_in_recorder() {
+    let rom = halves(&[0x4804, 0x4905, 0x2200, 0x2300, 0xC00C, 0x3908, 0xDCFC, 0x2000, 0x4770, 0x46C0, 0x0000, 0x0200, 0x2000, 0x0002]);
+    let t = tempfile::tempdir().unwrap();
+    let rom_path = t.path().join("big_write.gba");
+    std::fs::write(&rom_path, [fill(game().0.clone(), 0x4000, 0), rom].concat()).unwrap();
+    let known = list(vec![one(0x08004000, 0x08004011, "T", &[], 4)]);
+    let run = Recorder { program: engine().unwrap(), rom: &rom_path, base: 0x08000000, known: &known, out: t.path(), snapshot: "", runs: 8, copies: vec![] };
+    let rows = run.attempt(&[0x08004000], "0".into()).unwrap();
+    let cases: u32 = rows[0].split('\t').nth(1).unwrap().parse().unwrap();
+    assert!(cases > 0, "writing >128 KiB between calls must not hit recorder limit: {rows:?}");
+}
+
+#[test]
+fn dma_clearing_iwram_up_to_03007e00_preserves_stack() {
+    // push {lr}; mov r0, #0; sub sp, #4; str r0, [sp]; DMA3SAD=sp; DMA3DAD=0x03000000; DMA3CNT=0x85001f80 (clears 0x03000000..0x03007DFF); add sp, #4; pop {r0}; bx r0
+    let rom = halves(&[
+        0xB500, 0xB081, 0x2000, 0x9000, 0x4A05, 0x4669, 0x6011, 0x4905,
+        0x6051, 0x4905, 0x6091, 0xB001, 0xBC01, 0x4700, 0x46C0, 0x46C0,
+        0x00D4, 0x0400, 0x0000, 0x0300, 0x1F80, 0x8500,
+    ]);
+    let t = tempfile::tempdir().unwrap();
+    let rom_path = t.path().join("dma_clear_iwram.gba");
+    std::fs::write(&rom_path, [fill(game().0.clone(), 0x4000, 0), rom].concat()).unwrap();
+    let known = list(vec![one(0x08004000, 0x0800401B, "T", &[], 0)]);
+    let run = Recorder { program: engine().unwrap(), rom: &rom_path, base: 0x08000000, known: &known, out: t.path(), snapshot: "", runs: 8, copies: vec![] };
+    let rows = run.attempt(&[0x08004000], "0".into()).unwrap();
+    let cases: u32 = rows[0].split('\t').nth(1).unwrap().parse().unwrap();
+    assert!(cases > 0, "DMA3 clearing 0x03000000..0x03007DFF must not wipe saved LR on SP0: {rows:?}");
+}
+#[test]
+fn enabled_fifo_dma_does_not_restart_when_timing_bits_are_cleared() {
+    let mut m = gba::Gba::new(vec![0; 128], 0x0800_0000, |_| None);
+    m.beside = Some(Box::new(StubBeside(false)));
+    m.set32(0x03000000u32, 0x12345678u32);
+    m.set32(0x040000bcu32, 0x03000000u32);
+    m.set32(0x040000c0u32, 0x040000a0u32);
+    m.set32(0x040000c4u32, 0xb6400004u32);
+    m.set32(0x040000c4u32, 0x84400001u32);
+    assert_eq!(m.raw(0x040000a0), 0);
+    m.set16(0x040000c6u32, 0u32);
+    m.set32(0x040000c4u32, 0x84400001u32);
+    assert_eq!(m.raw(0x040000a0), 0x5678);
+}
+
+#[test]
+fn timed_dma_advances_each_write_by_both_bus_costs() {
+    let mut m = gba::Gba::new(vec![0; 512],0x08000000, |_|None);
+    m.beside=Some(Box::new(StubBeside(false)));
+    m.set_raw(0x04000212,0xd00);
+    m.arm7_step(0x08000000,true,0x6081,0);
+    let start=m.clock.get();
+    let times=std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let got=times.clone();
+    m.trace=Some(Box::new(move |_,_,_,_,_,t|got.lock().unwrap().push(t)));
+    let (mut from, mut to) = (0x03000000, 0x02000000);
+    m.copy(&mut from, &mut to, 3, 0x8500);
+    assert_eq!(*times.lock().unwrap(),[start,start+7,start+14]);
+    assert_eq!(m.clock.get(),start+23);
+}
+
+#[test]
+fn timed_dma_io_write_observes_transfer_beat_without_clock_drift() {
+    struct ClockLog {
+        turns: std::sync::Arc<std::sync::Mutex<Vec<u64>>>,
+        writes: std::sync::Arc<std::sync::Mutex<Vec<(u32, u64)>>>,
+    }
+    impl gba::Beside for ClockLog {
+        fn read(&self, _: &gba::Gba, _: u32) -> Option<u32> { None }
+        fn written(&mut self, m: &mut gba::Gba, a: u32, _: u32, _: u32) {
+            self.writes.lock().unwrap().push((a, m.clock.get()));
+        }
+        fn turn(&mut self, m: &mut gba::Gba, _: bool) {
+            self.turns.lock().unwrap().push(m.clock.get());
+        }
+        fn begin(&mut self, _: &mut gba::Gba) {}
+        fn interrupt(&mut self, _: &mut gba::Gba) -> u16 { 0 }
+        fn served(&mut self, _: &mut gba::Gba, _: u16) {}
+        fn save_in(&mut self, _: &[u8]) {}
+        fn save_out(&mut self) -> u32 { 0 }
+    }
+    let turns = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let writes = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut m = gba::Gba::new(vec![0; 512], 0x0800_0000, |_| None);
+    m.beside = Some(Box::new(ClockLog { turns: turns.clone(), writes: writes.clone() }));
+    m.set_raw(0x0400_0212, 0x0d00);
+    m.arm7_step(0x0800_0000, true, 0x6081, 0);
+    let start = m.clock.get();
+    let (mut from, mut to) = (0x0200_0000, 0x0400_0010);
+    // 2 word transfers from EWRAM (3*2=6) to IO (1) -> beat advances by 7 per transfer, +2 internal at end.
+    m.copy(&mut from, &mut to, 2, 0x8500);
+    assert_eq!(*writes.lock().unwrap(), [(0x0400_0010, start), (0x0400_0014, start + 7)]);
+    assert_eq!(*turns.lock().unwrap(), [start, start + 7]);
+    assert_eq!(m.clock.get(), start + 16);
+}
+
+#[test]
+fn dma_wrapping_past_sp0_is_rejected() {
+    // push {lr}; DMA3SAD=0x08000000; DMA3DAD=0x03007E00; DMA3CNT=0x85000090 (writes 0x03007E00..0x0300803F, past SP0+0x40); pop {r0}; bx r0
+    let rom = halves(&[
+        0xB500, 0x4A03, 0x4904, 0x6011, 0x4904, 0x6051, 0x4904, 0x6091,
+        0xBC01, 0x4700, 0x46C0, 0x46C0,
+        0x00D4, 0x0400, 0x0000, 0x0800, 0x7E00, 0x0300, 0x0090, 0x8500,
+    ]);
+    let (r, _) = small(rom, vec![one(0x08004000, 0x08004017, "T", &[], 0)]);
+    assert_eq!(r.cases, 0, "DMA writing into SP0+ABOVE..0x03007FFC must be rejected: {r:?}");
+}
+
+#[test]
+fn existing_port_signature_overrides_stale_tsv_arity() {
+    let mut f = one(0x08001458, 0x08001460, "T", &["r0:4", "r1:4"], 4);
+    f.name = "FUN_08001458".into();
+    let known = list(vec![f]);
+    let ported = BTreeMap::from([(0x08001458, "port_recovered_c_003".into())]);
+    let src = "pub fn FUN_08001458(m: &mut Gba) {\n}\n";
+    let existing = BTreeMap::from([(0x08001458, existing_call(src, "FUN_08001458", "port_recovered_c_003").unwrap())]);
+    let text = calls_file_with_existing(&known, &ported, &[], &existing);
+    assert!(text.contains("0x08001458 => |m, a| { crate::port_recovered_c_003::FUN_08001458(m); 0 },"), "{text}");
+    let u64_src = "pub fn FUN_08001458(m: &mut Gba, param_1: u32, param_2: u64) -> u64 { 0 }\n";
+    assert_eq!(
+        existing_call(u64_src, "FUN_08001458", "port_x").as_deref(),
+        Some("crate::port_x::FUN_08001458(m, a.get(0).copied().unwrap_or(0), a.get(1).copied().unwrap_or(0) as u64 | (a.get(2).copied().unwrap_or(0) as u64) << 32)")
+    );
+}
+
+#[test]
+fn runtime_cpu_copied_rom_code_ignores_unported_duplicate_bytes() {
+    fn sample(_: &mut gba::Gba, a: &[u32]) -> u64 { a[0].wrapping_add(23) as u64 }
+    fn ported(a: u32) -> Option<gba::Ported> { (a == 0x0800_1200).then_some(sample) }
+    let mut rom = vec![0u8; 0x3000];
+    let routine: Vec<u8> = (0..40u8).map(|i| i.wrapping_mul(7).wrapping_add(3)).collect();
+    rom[0x1200..0x1228].copy_from_slice(&routine);
+    rom[0x2400..0x2428].copy_from_slice(&routine); // unported duplicate in ROM (e.g. bundled asset/copy)
+    let mut m = gba::Gba::new(rom, 0x0800_0000, ported);
+    m.beside = Some(Box::new(StubBeside(false)));
+    for (i, &b) in routine.iter().enumerate() {
+        m.set8(0x0300_7d38u32 + i as u32, b as u32);
+    }
+    assert_eq!(m.call(0x0300_7d39u32, &[19]), 42);
+}
+
+#[test]
+fn dma3cnt_h_low_five_bits_read_as_zero() {
+    fn none(_: &mut gba::Gba, _: &[u32]) -> u64 { 0 }
+    let mut m = gba::Gba::new(vec![0u8; 0x100], 0x0800_0000, |_| Some(none));
+    m.beside = Some(Box::new(StubBeside(false)));
+    m.set32(0x0400_00dcu32, 0x0001_0000u32);
+    assert_eq!(m.u8(0x0400_00deu32), 0);
+    m.set16(0x0400_00deu32, 0x04ffu32);
+    assert_eq!(m.u8(0x0400_00deu32), 0xe0);
+}
+
+#[test]
+fn ram_copied_rom_code_uses_ram_bus_cycles() {
+    fn timed_loop(m: &mut gba::Gba, _: &[u32]) -> u64 {
+        for i in 0..8u32 { m.arm7_step(0x0800_1200 + i * 2, true, 0, 0); }
+        0
+    }
+    fn ported(a: u32) -> Option<gba::Ported> { (a == 0x0800_1200).then_some(timed_loop) }
+    let mut rom = vec![0u8; 0x2000];
+    let routine: Vec<u8> = (0..40u8).map(|i| i.wrapping_mul(5).wrapping_add(1)).collect();
+    rom[0x1200..0x1228].copy_from_slice(&routine);
+    let mut m = gba::Gba::new(rom, 0x0800_0000, ported);
+    m.beside = Some(Box::new(StubBeside(false)));
+    m.clock.set(0);
+    m.call(0x0800_1201u32, &[]);
+    let rom_cycles = m.clock.get();
+    for (i, &b) in routine.iter().enumerate() {
+        m.set8(0x0300_7d38u32 + i as u32, b as u32);
+    }
+    m.clock.set(0);
+    m.call(0x0300_7d39u32, &[]);
+    let iwram_cycles = m.clock.get();
+    assert!(iwram_cycles < rom_cycles, "IWRAM copy ({iwram_cycles}) should run faster than ROM ({rom_cycles})");
+}
+
+#[test]
+fn lz77_uncomp_vram_advances_bios_stall_cycles() {
+    fn none(_: &mut gba::Gba, _: &[u32]) -> u64 { 0 }
+    let mut rom = vec![0u8; 0x100];
+    // LZ10 header: 32-byte uncompressed output of all 0x55 bytes (1 literal + 2 back-refs)
+    rom[0..4].copy_from_slice(&((32u32 << 8) | 0x10).to_le_bytes());
+    rom[4] = 0b0110_0000;
+    rom[5] = 0x55;
+    rom[6..8].copy_from_slice(&[0xd0, 0x00]); // 16 bytes, disp 1
+    rom[8..10].copy_from_slice(&[0xc0, 0x00]); // 15 bytes, disp 1
+    let mut m = gba::Gba::new(rom, 0x0800_0000, |_| Some(none));
+    m.beside = Some(Box::new(StubBeside(false)));
+    m.set_raw(0x0400_0204, 0x05b4); // prefetch off
+    m.arm7_step(0x0800_0020, true, 0xdf12, 0);
+    m.clock.set(0);
+    m.bios(18, &[0x0800_0000, 0x0600_0000]);
+    let without_prefetch = m.clock.get();
+    assert!(without_prefetch > 400, "LZ77UnCompVram must advance BIOS stall cycles, got {without_prefetch}");
+    assert_eq!(m.u8(0x0600_0000), 0x55);
+    assert_eq!(m.u8(0x0600_001f), 0x55);
+    m.set_raw(0x0400_0204, 0x45b4); // prefetch on (matches mGBA GBAMemoryStall)
+    m.arm7_step(0x0800_0020, true, 0xdf12, 0);
+    m.clock.set(0);
+    m.bios(18, &[0x0800_0000, 0x0600_0000]);
+    let with_prefetch = m.clock.get();
+    assert!(with_prefetch < without_prefetch, "prefetch should reduce LZ77 VRAM stall ({with_prefetch} vs {without_prefetch})");
 }

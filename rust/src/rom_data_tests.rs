@@ -61,6 +61,66 @@ pub(crate) fn block(data: Vec<u8>, p: u32, size: u32) -> (u32, Packed) {
 }
 
 #[test]
+fn unknown_fragments_require_a_bounded_record() {
+    let mut raw = halves([0x4b01,0x0080,0x5818,0x4770]);
+    raw.extend(words(&[START+64,0x3c00,START+512,0x89ff00ff]));
+    raw.resize(64,0);
+    raw.extend(words(&(0..18).map(|n| START+160+n*16).collect::<Vec<_>>()));
+    raw.resize(512, 0xab);
+    raw.extend(words(&[0, 16000*1024, 0, 128]));
+    raw.resize(768, 0x5c);
+    let check = |bytes: &[u8]| {
+        let t = tempfile::tempdir().unwrap();
+        let folder = t.path().join("recovered");
+        std::fs::create_dir_all(folder.join("data/unknown_data")).unwrap();
+        std::fs::write(folder.join("functions.tsv"), "f\t08000000\tT\t08000000-08000007\t-\t4\n").unwrap();
+        std::fs::write(folder.join("unpackers.json"), "[]").unwrap();
+        let source = t.path().join("fixture.gba");
+        let mut rows = String::new();
+        let cards = [176,432,528,656].map(|offset| {
+            let a = START+offset;
+            let file = format!("data/unknown_data/data_{a:08x}.c");
+            rows += &format!("{a:08x}\t{:08x}\tunknown\t0\t-\tunused\n",a+16);
+            std::fs::write(folder.join(&file),format!("ROM {a:08x} to {:08x},",a+16)).unwrap();
+            json!({"file":file,"kind":"data","id":offset.to_string(),"recovered":true})
+        });
+        std::fs::write(folder.join("pieces.tsv"),rows).unwrap();
+        std::fs::write(&source, bytes).unwrap();
+        carry(&json!({"root":folder,"source":source,"cards":cards}), &t.path().join("port")).unwrap()
+    };
+    let result = check(&raw);
+    assert_eq!(result["432"]["state"],"partial");
+    assert_eq!(result["656"]["state"],"partial");
+    assert_eq!(result["176"]["state"],"done");
+    assert_eq!(result["528"]["state"],"done");
+    raw[4] = 0;
+    raw[524..528].copy_from_slice(&u32::MAX.to_le_bytes());
+    let invalid = check(&raw);
+    assert!(invalid.values().all(|v| v["state"]=="partial"));
+}
+
+#[test]
+fn exported_instructions_inside_an_unknown_piece_leave_gaps_unclassified() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("recovered");
+    std::fs::create_dir_all(folder.join("data/unknown_data")).unwrap();
+    let source = temp.path().join("fixture.gba");
+    std::fs::write(&source, halves([0x2001, 0x4770, 0xabcd, 0x4770])).unwrap();
+    std::fs::write(folder.join("functions.tsv"), "f\t08000000\tT\t08000000-08000007\t-\t0\n").unwrap();
+    std::fs::write(folder.join("pcode.tsv"), "F\t08000000\tf\nI\t08000000\t08000002\tmov r0,#1\nI\t08000002\t-\tbx lr\nI\t08000006\t-\tbx lr\n").unwrap();
+    std::fs::write(folder.join("unpackers.json"), "[]").unwrap();
+    std::fs::write(folder.join("pieces.tsv"), "08000000\t08000004\tunknown\t0\t-\tunused\n08000004\t08000008\tunknown\t0\t-\tunused\n").unwrap();
+    let cards = [0, 4].map(|at| {
+        let file = format!("data/unknown_data/data_{:08x}.c", START + at);
+        std::fs::write(folder.join(&file), format!("ROM {:08x} to {:08x},", START + at, START + at + 4)).unwrap();
+        json!({"file":file,"kind":"data","id":at.to_string(),"recovered":true})
+    });
+    let result = carry(&json!({"root":folder,"source":source,"cards":cards}), temp.path()).unwrap();
+    assert_eq!(result["4"]["state"], "partial");
+    assert_eq!(result["0"]["state"], "done");
+}
+
+#[test]
 fn every_file_stands_for_exactly_its_bytes() {
     let mut r = Chance::new(1);
     for kind in ["tiles", "sprites", "sound", "colours", "maps", "text", "table", "bitmap", "animation", "positions", "values", "unknown", "other"] {
@@ -360,7 +420,7 @@ fn the_unpacker_of_an_unknown_game_is_found() {
     let known: Functions = at.iter().map(|a| (*a as u64, crate::rom_calls::Function { address: *a as u64, thumb: true, ..Default::default() })).collect();
     let colours = START + data.windows(8).position(|x| x == halves([0, 97, 194, 291])).unwrap() as u32;
     let pieces: Vec<u32> = starts.iter().copied().chain([START, colours]).collect::<BTreeSet<_>>().into_iter().collect();
-    let seen = watch(&cart, 1, 300).unwrap();
+    let seen = watch(&cart, t.path(), 1, 300).unwrap();
     let how = unpackers(&m, &cart, &pieces, &seen, &known).unwrap();
     assert_eq!((how[0].function & !1, how[0].order, how[0].skip, how[0].size, how[0].same.clone()), (names["grow"], 0, 8, Some(1), [(0, 77)].into_iter().collect()));
     let packed = unpack(&m, &cart, &pieces, &how, None).unwrap();
@@ -369,4 +429,128 @@ fn the_unpacker_of_an_unknown_game_is_found() {
     let kinds = name(&m, &pieces, &packed, &seen, &Functions::new());
     assert!(starts.iter().all(|p| kinds[p].0 == "tiles"));
     assert_eq!(kinds[&colours].0, "colours");
+}
+
+#[test]
+fn lz10_checks_source_distance_and_exact_output_length() {
+    let mut packed = lz(&[3; 96]);
+    assert_eq!(lz10_span(&packed), Some(18)); // two trailing alignment bytes
+    assert_eq!(lz10_span(&packed[..17]), None);
+    packed[1] = 95;
+    assert_eq!(lz10_span(&packed), None);
+    packed[1] = 96;
+    packed[4] = 0x80;
+    assert_eq!(lz10_span(&packed), None);
+}
+
+#[test]
+fn palette_dma_requires_all_three_writes_and_checks_bounds() {
+    let mut image = halves([0x4905,0x4806,0xe000,0xffff,0x6008,0x20a0,0x04c0,0x6048,0x4803,0x6088,0,0]);
+    image.extend(words(&[0x040000d4,START+40,0x80000100]));
+    image.resize(552,0);
+    assert_eq!(palette_dma(&image,START,START),Some((START+40,START+552)));
+    image[32]=1;
+    assert_eq!(palette_dma(&image,START,START),None);
+    image[32]=0;
+    image[8]=0;
+    assert_eq!(palette_dma(&image,START,START),None);
+}
+
+#[test]
+fn palette_evidence_stops_at_invalid_banks() {
+    let mut image = halves(0..768);
+    image[1025] |= 128;
+    assert_eq!(palette_banks(&image),1024);
+    assert_eq!(palette_banks(&[0;512]),0);
+}
+
+#[test]
+fn sound_spans_require_ordered_and_terminated_records() {
+    let mut b = vec![0;16];
+    b.extend([0xbc,0,0,0xb1,0xbc,0,0,0xb1]);
+    b.extend(words(&[0x80000002,START,START+16,START+20]));
+    assert_eq!(sound_spans(&b,START,24).unwrap().len(),2);
+    b[19]=0;
+    assert!(sound_spans(&b,START,24).is_none());
+    b[19]=0xb1;
+    b[36]=15;
+    assert!(sound_spans(&b,START,24).is_none());
+}
+#[test]
+fn extended_sound_header_requires_four_valid_track_boundaries() {
+    let mut b=vec![0;16];
+    for _ in 0..4 { b.extend([0xbc,0,0,0xb1]); }
+    b.extend(words(&[0x80824204,START,START+16,START+20,START+24,START+28]));
+    assert_eq!(sound_spans(&b,START,32).unwrap().len(),4);
+    b[32]=3;
+    assert!(sound_spans(&b,START,32).is_none());
+}
+
+#[test]
+fn standard_sound_header_without_reverb_requires_valid_track_boundaries() {
+    let mut b = vec![0; 16];
+    b.extend([0xbc, 0, 0, 0xb1, 0xbc, 0, 0, 0xb1]);
+    b.extend(words(&[0x00820002, START, START + 16, START + 20]));
+    assert_eq!(sound_spans(&b, START, 24).unwrap().len(), 2);
+    b[19] = 0;
+    assert!(sound_spans(&b, START, 24).is_none());
+}
+
+#[test]
+fn lz10_sequence_accepts_aligned_back_to_back_blocks_and_rejects_gaps() {
+    let one = lz(&[3; 96]);
+    let mut seq = one.clone();
+    seq.resize(seq.len().next_multiple_of(4), 0);
+    seq.extend(&one);
+    seq.resize(seq.len().next_multiple_of(4), 0);
+    assert_eq!(lz10_sequence(&seq), Some(seq.len()));
+    let mut bad = seq.clone();
+    bad[one.len()] = 0x42;
+    assert_eq!(lz10_sequence(&bad), None);
+    let mut single_padded = one.clone();
+    single_padded.extend([0xff, 0xff, 0xff, 0xff]);
+    assert_eq!(lz10_sequence(&single_padded), Some(18));
+}
+
+#[test]
+fn sentinel_i16_curve_validates_smoothness_and_terminator() {
+    let vals: Vec<i16> = (-8..=10).chain([0x7fff, 0]).collect();
+    let bytes: Vec<u8> = vals.iter().flat_map(|v| v.to_le_bytes()).collect();
+    assert_eq!(sentinel_i16_curve(&bytes), Some(bytes.len()));
+    let mut bad = bytes.clone();
+    bad[0..2].copy_from_slice(&500i16.to_le_bytes());
+    assert_eq!(sentinel_i16_curve(&bad), None);
+    let no_term: Vec<u8> = (-8..=10i16).flat_map(|v| v.to_le_bytes()).collect();
+    assert_eq!(sentinel_i16_curve(&no_term), None);
+}
+
+#[test]
+fn embedded_gba_header_requires_logo_and_valid_checksum() {
+    let mut image = vec![0u8; 0x300];
+    image[3] = 0xea;
+    image[4..0xa0].iter_mut().enumerate().for_each(|(i, b)| *b = (i as u8).wrapping_mul(7).wrapping_add(3));
+    image[0xb2] = 0x96;
+    // Place valid embedded copy at 0x100
+    image.copy_within(0..0xc0, 0x100);
+    let sum = image[0x1a0..0x1bd].iter().fold(0x19u8, |a, &b| a.wrapping_add(b));
+    image[0x1bd] = 0u8.wrapping_sub(sum);
+    let r = Rom { words: crate::bytes::words(&image), rom: image, base: START, folder: PathBuf::new(), end: START + 0x300, code: vec![], behind: START + 0x300, formats: Default::default() };
+    assert!(embedded_gba_header(&r, START + 0x100));
+    let mut bad = r.rom.clone();
+    bad[0x1bd] ^= 1;
+    let r_bad = Rom { words: crate::bytes::words(&bad), rom: bad, base: START, folder: PathBuf::new(), end: START + 0x300, code: vec![], behind: START + 0x300, formats: Default::default() };
+    assert!(!embedded_gba_header(&r_bad, START + 0x100));
+}
+
+#[test]
+fn ptr_count_table_requires_aligned_data_ptrs_and_null_terminator() {
+    let mut image = vec![0u8; 0x200];
+    for i in 0..4u32 {
+        let base = (i * 8) as usize;
+        image[base..base + 4].copy_from_slice(&(START + 0x100 + i * 4).to_le_bytes());
+        image[base + 4..base + 8].copy_from_slice(&(8u32 + i).to_le_bytes());
+    }
+    let r = Rom { words: crate::bytes::words(&image), rom: image, base: START, folder: PathBuf::new(), end: START + 0x200, code: vec![], behind: START + 0x200, formats: Default::default() };
+    assert_eq!(ptr_count_table(&r, START, START + 0x80), Some(40));
+    assert_eq!(ptr_count_table(&r, START, START + 32), None);
 }

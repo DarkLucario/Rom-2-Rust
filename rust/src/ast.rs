@@ -41,6 +41,19 @@ pub struct Node<'a> {
     pub postfix: bool,
     pub has_init: bool,
     pub has_var: bool,
+    // C++ metadata fields (empty/false for plain C nodes).
+    pub mangled: &'a str,
+    pub access: &'a str,
+    pub is_implicit: bool,
+    pub is_virtual: bool,
+    pub is_override: bool,
+    pub is_pure: bool,
+    pub is_const: bool,
+    pub is_static: bool,
+    pub is_deleted: bool,
+    pub is_defaulted: bool,
+    pub constexpr: bool,
+    pub is_scoped_enum: bool,
     pub loc: Place<'a>,
     pub begin: Place<'a>,
     pub end: Place<'a>,
@@ -77,6 +90,26 @@ impl<'a> Node<'a> {
     /// The type with the names of types worked out.
     pub fn plain_type(&self) -> &'a str {
         self.desugared.unwrap_or(self.qual)
+    }
+
+    /// C++ base class specifier entries on a `CXXRecordDecl`.
+    pub fn bases(&self) -> &'a [N<'a>] {
+        self.part("bases")
+    }
+
+    /// C++ constructor member initializer entries on a `CXXConstructorDecl`.
+    pub fn ctor_inits(&self) -> &'a [N<'a>] {
+        self.part("ctorInits")
+    }
+
+    /// True for C++ class member functions, constructors, destructors, or conversion ops.
+    pub fn is_cpp_method(&self) -> bool {
+        matches!(self.kind, "CXXMethodDecl" | "CXXConstructorDecl" | "CXXDestructorDecl" | "CXXConversionDecl")
+    }
+
+    /// True when this node comes from a namespace or linkage block.
+    pub fn is_scope_block(&self) -> bool {
+        matches!(self.kind, "NamespaceDecl" | "LinkageSpecDecl")
     }
 
     /// The same node with other things below it.
@@ -240,6 +273,9 @@ impl<'a> Reader<'a> {
                     "aliasee" => n.aliasee = x,
                     "targetLabelDeclId" => n.label = x,
                     "declId" => n.decl_id = x,
+                    "mangledName" => n.mangled = x,
+                    "access" => n.access = x,
+                    "scopedEnumTag" => n.is_scoped_enum = !x.is_empty(),
                     "init" => n.init = true,
                     "qualType" => n.qual = x, // `argType` and the like: a part that is only a type
                     "desugaredQualType" => n.desugared = Some(x),
@@ -254,6 +290,16 @@ impl<'a> Reader<'a> {
                     "isPostfix" => n.postfix = x,
                     "hasInit" => n.has_init = x,
                     "hasVar" => n.has_var = x,
+                    "isImplicit" => n.is_implicit = x,
+                    "isVirtual" | "virtual" => n.is_virtual = x,
+                    "isOverride" => n.is_override = x,
+                    "isPure" | "pure" => n.is_pure = x,
+                    "isConst" => n.is_const = x,
+                    "isStatic" => n.is_static = x,
+                    "isDeleted" => n.is_deleted = x,
+                    "isDefaulted" => n.is_defaulted = x,
+                    "constexpr" => n.constexpr = x,
+                    "scopedEnumTag" => n.is_scoped_enum = x,
                     _ => {}
                 },
                 Value::Node(x) => { names.push((key, kids.len(), kids.len() + 1)); kids.push(x); }
@@ -334,10 +380,153 @@ impl<'a> Reader<'a> {
         }
         if let Some(n) = length {
             (self.place.0, self.place.1) = (file.unwrap_or(self.place.0), line.unwrap_or(self.place.1));
-            (self.told.0, self.told.1) = (told.0.or(self.told.0), told.1.unwrap_or(self.told.1));
+            if file.is_some() && told.0.is_none() {
+                self.told = (None, 0);
+            } else {
+                (self.told.0, self.told.1) = (told.0.or(self.told.0), told.1.unwrap_or(self.told.1));
+            }
             (p.file, p.line) = match self.told.0 { Some(f) if !f.is_empty() => (f, self.told.1), _ => self.place };
             p.length = n as usize;
         }
         Ok(p)
+    }
+}
+
+/// Counts reported by `prune_system_headers`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PruneStats {
+    pub total_top: usize,
+    pub kept_top: usize,
+    pub dropped_top: usize,
+}
+
+fn norm_slash(s: &str) -> String {
+    s.replace('\\', "/").to_lowercase()
+}
+
+/// True when `file` appears to belong to `source_root` (or the main unnamed TU) rather than a system/external header.
+fn is_user_file(file: &str, root_lower: &str) -> bool {
+    if file.is_empty() || file == "<stdin>" || file == "<command line>" {
+        return true;
+    }
+    let norm = norm_slash(file);
+    if norm.contains("/microsoft visual studio/")
+        || norm.contains("/windows kits/")
+        || norm.contains("/externals/")
+        || norm.contains("/third_party/")
+        || norm.contains("/toolchains/llvm/")
+    {
+        return false;
+    }
+    if root_lower.is_empty() {
+        return true;
+    }
+    norm.starts_with(root_lower)
+}
+
+/// Collects declaration IDs referenced anywhere inside a node subtree.
+fn collect_refs<'a>(node: N<'a>, out: &mut std::collections::HashSet<&'a str>) {
+    for x in walk(node) {
+        if !x.decl_id.is_empty() {
+            out.insert(x.decl_id);
+        }
+        if let Some(r) = x.refers()
+            && !r.id.is_empty()
+        {
+            out.insert(r.id);
+        }
+    }
+}
+
+/// Indexes declaration IDs inside a top-level subtree so transitive references keep their defining decl.
+fn index_decl_ids<'a>(node: N<'a>, idx: usize, map: &mut std::collections::HashMap<&'a str, Vec<usize>>) {
+    for x in walk(node) {
+        if !x.id.is_empty() && x.kind.ends_with("Decl") {
+            map.entry(x.id).or_default().push(idx);
+        }
+    }
+}
+
+/// Drops top-level system/external declarations that are not transitively referenced by any user declaration.
+/// Preserves the structure of `TranslationUnitDecl` and recursively compacts `NamespaceDecl` / `LinkageSpecDecl` blocks.
+pub fn prune_system_headers<'a>(root: N<'a>, source_root: &std::path::Path, arena: &'a Bump) -> (N<'a>, PruneStats) {
+    use std::collections::{HashMap, HashSet, VecDeque};
+    let mut root_lower = norm_slash(&source_root.to_string_lossy());
+    if !root_lower.is_empty() && !root_lower.ends_with('/') {
+        root_lower.push('/');
+    }
+    let items = root.inner();
+    let total_top = items.len();
+    let mut by_id: HashMap<&'a str, Vec<usize>> = HashMap::new();
+    let mut keep = vec![false; total_top];
+    let mut queue = VecDeque::new();
+
+    for (i, item) in items.iter().enumerate() {
+        index_decl_ids(item, i, &mut by_id);
+        if is_user_file(item.loc.file, &root_lower) {
+            keep[i] = true;
+            queue.push_back(i);
+        }
+    }
+    // Propagate keep flags through transitively referenced declaration IDs (e.g. std:: types/helpers used by user code).
+    let mut seen_ids: HashSet<&'a str> = HashSet::new();
+    while let Some(i) = queue.pop_front() {
+        let mut refs = HashSet::new();
+        collect_refs(items[i], &mut refs);
+        for id in refs {
+            if !seen_ids.insert(id) {
+                continue;
+            }
+            if let Some(owners) = by_id.get(id) {
+                for &owner in owners {
+                    if !keep[owner] {
+                        keep[owner] = true;
+                        queue.push_back(owner);
+                    }
+                }
+            }
+        }
+    }
+    let mut kept: List<'a, N<'a>> = List::new_in(arena);
+    let mut dropped_top = 0usize;
+    for (i, item) in items.iter().enumerate() {
+        if keep[i] {
+            kept.push(*item);
+        } else {
+            dropped_top += 1;
+        }
+    }
+    let kept_top = kept.len();
+    let new_root = arena.alloc(root.with(arena, &[("inner", kept.into_bump_slice())]));
+    (new_root, PruneStats { total_top, kept_top, dropped_top })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prunes_unreferenced_system_decls_and_keeps_referenced_ones() {
+        let json = br#"{
+          "kind": "TranslationUnitDecl",
+          "id": "0x1",
+          "inner": [
+            {"id": "0x10", "kind": "CXXRecordDecl", "name": "UnusedStd", "loc": {"file": "C:/Program Files/Microsoft Visual Studio/18/Community/VC/Tools/MSVC/include/vector", "line": 1, "tokLen": 1}},
+            {"id": "0x20", "kind": "FunctionDecl", "name": "used_helper", "loc": {"file": "C:/Program Files/Microsoft Visual Studio/18/Community/VC/Tools/MSVC/include/utility", "line": 2, "tokLen": 1}},
+            {"id": "0x30", "kind": "CXXMethodDecl", "name": "run", "isVirtual": true, "isConst": true, "access": "public", "mangledName": "?run@Foo@@UEBAHXZ", "loc": {"file": "C:/src/core/foo.cpp", "line": 5, "tokLen": 3},
+              "inner": [{"id": "0x31", "kind": "DeclRefExpr", "referencedDecl": {"id": "0x20", "kind": "FunctionDecl", "name": "used_helper"}}]}
+          ]
+        }"#;
+        let arena = Bump::new();
+        let tree = read(json, &arena).unwrap();
+        let (pruned, stats) = prune_system_headers(tree, std::path::Path::new("C:/src"), &arena);
+        assert_eq!(stats, PruneStats { total_top: 3, kept_top: 2, dropped_top: 1 });
+        let names: Vec<&str> = pruned.inner().iter().map(|n| n.name()).collect();
+        assert_eq!(names, vec!["used_helper", "run"]);
+        let m = pruned.inner()[1];
+        assert!(m.is_cpp_method());
+        assert!(m.is_virtual && m.is_const);
+        assert_eq!(m.access, "public");
+        assert_eq!(m.mangled, "?run@Foo@@UEBAHXZ");
     }
 }

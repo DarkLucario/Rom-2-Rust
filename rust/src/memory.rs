@@ -46,7 +46,11 @@ fn parts<'a>(name: &str, what: &'a Value) -> Res<Part<'a>> {
 }
 
 fn debugger(root: &Path) -> Option<PathBuf> {
-    let mut all: Vec<PathBuf> = std::fs::read_dir(tools(root)).ok()?.flatten().filter(|x| x.file_name().to_string_lossy().starts_with("arm-gnu-")).map(|x| x.path().join("bin").join("arm-none-eabi-gdb.exe")).filter(|x| x.is_file()).collect();
+    arm_tool(root, "gdb")
+}
+
+pub(crate) fn arm_tool(root: &Path, tool: &str) -> Option<PathBuf> {
+    let mut all: Vec<PathBuf> = std::fs::read_dir(tools(root)).ok()?.flatten().filter(|x| x.file_name().to_string_lossy().starts_with("arm-gnu-")).map(|x| x.path().join("bin").join(format!("arm-none-eabi-{tool}.exe"))).filter(|x| x.is_file()).collect();
     all.sort();
     all.pop()
 }

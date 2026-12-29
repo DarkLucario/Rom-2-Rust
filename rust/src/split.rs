@@ -12,7 +12,7 @@ use crate::bytes::hex;
 use crate::cards::{DATA, load, needs, progress, save, strs, text, write_whole};
 use crate::common::{Res, any_text, ending, head, inside, resolve, resolve_new, stem, tail, write_text};
 use crate::source::re;
-use crate::{cmd, common, intake, json as plain, leash, packed, relatives, rom_data, roms, sources};
+use crate::{apk, archive, cmake_graph, cmd, common, intake, json as plain, leash, packed, relatives, rom_data, roms, sources};
 
 /// Tokens of original source for each card.
 pub const BUDGET: u64 = 5000;
@@ -23,12 +23,12 @@ const BRACE_LANGS: [&str; 12] = [".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hh
 const INDENT_LANGS: [&str; 2] = [".py", ".rb"];
 const RUST_ANYTHING: [(&str, &str); 12] = [(".c", "c"), (".go", "go"), (".java", "java"), (".kt", "kotlin"), (".cs", "csharp"), (".swift", "swift"), (".php", "php"),
     (".py", "python"), (".rb", "ruby"), (".js", "js"), (".mjs", "js"), (".ts", "ts")];
-pub const SKIP: [&str; 16] = [".git", ".gradle", ".idea", "build", "target", "node_modules", "out", "dist", "__pycache__", "vendor", "third_party", "test", "tests", "androidTest", "tools", "docs"];
+pub const SKIP: [&str; 21] = [".git", ".gradle", ".idea", "build", "target", "node_modules", "out", "dist", "__pycache__", "vendor", "third_party", "externals", "extern", "submodules", "deps", "CMakeFiles", "test", "tests", "androidTest", "tools", "docs"];
 const KEYWORDS: [&str; 18] = ["if", "for", "while", "switch", "return", "sizeof", "do", "else", "case", "catch", "synchronized", "new", "throw", "using", "lock", "foreach", "when", "defined"];
 re!(PLATFORM, concat!(
     r"\b(?:REG_\w+|Dma\w*Copy\w*|gMain\.vblank\w*|SetVBlankCallback|LoadPalette|sce(?:Gu|Ge|Ctrl|Audio|Display|Mpeg|Atrac|Power|Utility)\w*",
     r"|gl[A-Z]\w+|SDL_\w+|vk[A-Z]\w+|AudioTrack|SoundPool|MediaPlayer|SurfaceView|GLSurfaceView|Canvas|Bitmap|MotionEvent|KeyEvent",
-    r"|D3D\w+|XInput\w+|Direct(?:Draw|Sound|Input)\w*|CreateWindow\w*|UnityEngine|SpriteBatch)\b|\bandroid\.(?:graphics|view|opengl|media|app|widget)\b"));
+    r"|D3D\w+|XInput\w+|Direct(?:Draw|Sound|Input)\w*|CreateWindow\w*|UnityEngine|SpriteBatch|NativeActivity)\b|\bandroid\.(?:graphics|view|opengl|media|app|widget)\b"));
 re!(STANDARD, r"\A(?:(?:U?(?:INT|LONG|LLONG|SHRT|CHAR|INTPTR|INTMAX)\d*|SCHAR|SIZE|FLT|DBL|SSIZE|RAND)_(?:MAX|MIN|EPSILON|BIT)|EXIT_(?:SUCCESS|FAILURE))\z");
 re!(WORD, r"[A-Za-z_]\w+");
 re!(INIT, r"(?m)^\s*(?:\.\w+|\[[^\]\n]+\])\s*=|=\s*\{");
@@ -135,12 +135,19 @@ fn without_literals(code: &str) -> String {
 }
 
 fn kind(code: &str, ext: &str) -> &'static str {
+    re!(CLASS_BODY, r"(?m)\b(?:static|init)\s*\{|\b(?:fun|constructor)\b[^\n;{]*\{|\b[A-Za-z_]\w*\s*\([^;{=]*\)\s*(?:throws\s+[\w.,\s]+|:\s*[\w<>\[\],.? ]+)?\s*\{");
     // Real functions must be ported, however many tables stand beside them.
     let functions = [".c", ".h"].contains(&ext) && FUNCTION.is_match(&ORDERS.replace_all(code, ""));
     let mut code = std::borrow::Cow::Borrowed(code);
     if !functions && !INDENT_LANGS.contains(&ext) {
         code = without_literals(&code).into();
-        let (bodies, filled) = (BODY.find_iter(&code).count(), INIT.find_iter(&code).count());
+        let class_lang = CLASS_LANGS.contains(&ext);
+        let bodies = if class_lang {
+            CLASS_BODY.find_iter(&code).count()
+        } else {
+            BODY.find_iter(&code).count()
+        };
+        let filled = INIT.find_iter(&code).count();
         if filled > 20 * bodies { // tables, wherever they live: big games keep them in headers
             return if bodies > 0 || filled >= 3 || filled >= DECL.find_iter(&code).count() { "data" } else { "types" };
         }
@@ -316,8 +323,41 @@ pub fn cut(data: &mut Value, cid: &str, apart: &[&str]) -> Res<Vec<(String, bool
 }
 
 pub fn make_cards(root: &Path, budget: u64, recovered: bool) -> Res<Vec<Value>> {
+    regroup(root, budget, recovered, &Value::Null)
+}
+
+// Keep previous cuts, including cards isolated after a failed comparison.
+pub(crate) fn regroup(root: &Path, budget: u64, recovered: bool, previous: &Value) -> Res<Vec<Value>> {
+    regroup_filtered(root, budget, recovered, previous, None).map(|(cards, _)| cards)
+}
+
+pub(crate) fn regroup_filtered(
+    root: &Path,
+    budget: u64,
+    recovered: bool,
+    previous: &Value,
+    exclude: Option<&dyn Fn(&str) -> bool>,
+) -> Res<(Vec<Value>, usize)> {
+    let mut owners = HashMap::new();
+    if !previous.is_null() {
+        let old = any_text(&Path::new(text(previous,"root")).join("recovered.c"))?;
+        let lines: Vec<_> = old.split('\n').collect();
+        let mut groups: Vec<_> = crate::cards::cards(previous).iter().filter(|c| text(c,"file") == "recovered.c").collect();
+        groups.sort_by_key(|c| span(c).1);
+        for (a,b) in segments(&old, ".c") {
+            if let Some(c) = groups.get(groups.partition_point(|c| span(c).1 < a)) {
+                owners.insert(lines[a-1..b].join("\n"), text(c,"id"));
+            }
+        }
+    }
     let mut all = vec![];
     files(root, &mut all);
+    let mut excluded = 0usize;
+    if let Some(skip) = exclude {
+        let before = all.len();
+        all.retain(|p| !skip(&sources::below(p, root)));
+        excluded = before - all.len();
+    }
     let helper = |p: &PathBuf| INDENT_LANGS.contains(&ending(p).as_str());
     let helpers: Vec<&PathBuf> = all.iter().filter(|p| helper(p)).collect();
     if !helpers.is_empty() && all.iter().filter(|p| ending(p) == ".c").count() > 3 { // they build or maintain the program and never run inside it
@@ -333,18 +373,23 @@ pub fn make_cards(root: &Path, budget: u64, recovered: bool) -> Res<Vec<Value>> 
         let (whole, ext, rel) = (any_text(path)?, ending(path), sources::below(path, root));
         let lines: Vec<&str> = whole.split('\n').collect();
         let (mut chunks, mut now, mut size): (Vec<(usize, usize)>, Option<(usize, usize)>, _) = (vec![], None, 0);
+        let mut last = None;
         for (a, b) in segments(&whole, &ext) {
+            let group = if rel == "recovered.c" && !owners.is_empty() { owners.get(&lines[a-1..b].join("\n")) } else { None };
             let n: usize = lines[a - 1..b].iter().map(|x| x.len() + 1).sum();
-            if now.is_some() && size + n > limit {
+            if now.is_some() && (last != group || (group.is_none() && size + n > limit)) {
                 chunks.extend(now.take());
                 size = 0;
             }
+            last = group;
             (now, size) = (Some((now.map_or(a, |x| x.0), b)), size + n);
         }
         chunks.extend(now);
         let start = format!("{}-{}", ODD.replace_all(rel.rsplit_once('.').map_or(&*rel, |x| x.0), "-").trim_matches('-'), &ext[1..]);
         for (i, (a, b)) in chunks.into_iter().enumerate() {
-            if lines[a - 1..b].iter().all(|x| x.trim().is_empty()) {
+            if lines[a - 1..b].iter().all(|x| x.trim().is_empty())
+                || (recovered && strip(&lines[a - 1..b].join("\n")).trim().is_empty())
+            {
                 continue;
             }
             let cid = format!("{start}-{:03}", i + 1);
@@ -381,7 +426,7 @@ pub fn make_cards(root: &Path, budget: u64, recovered: bool) -> Res<Vec<Value>> 
     }
     let rank: HashMap<String, usize> = order(&mut cards).into_iter().enumerate().map(|(n, cid)| (cid, n)).collect();
     cards.sort_by_key(|c| rank[text(c, "id")]);
-    Ok(cards)
+    Ok((cards, excluded))
 }
 
 /// Unpacking Ghidra can date a processor's finished file a second before its source. Ghidra then rebuilds it, and fails
@@ -411,8 +456,14 @@ pub fn named(line: &str, known: &std::collections::BTreeMap<u64, String>) -> Str
     parts.join("\t")
 }
 
+pub(crate) mod ghidra;
+
 /// Recovers pseudo-C from a readable binary with the installed Ghidra. Encrypted input is refused.
 pub fn decompile(binary: &Path, out: &Path, minutes: u64) -> Res<PathBuf> {
+    recover(binary, out, minutes, None, false)
+}
+
+pub(crate) fn recover(binary: &Path, out: &Path, minutes: u64, previous: Option<&Path>, reuse_regions: bool) -> Res<PathBuf> {
     re!(TROUBLE, r"ERROR|Exception|No load spec|Unsupported");
     let root = common::root()?;
     if let Some(reason) = intake::encrypted_program(binary)? {
@@ -447,12 +498,17 @@ pub fn decompile(binary: &Path, out: &Path, minutes: u64) -> Res<PathBuf> {
             notes.push(format!("{} functions have their names from the symbols of this ROM, or of a related one. `rom2rust identify` found them.", known.len()));
         }
     }
-    let mut cmd: Vec<OsString> = cmd![ghidra, tmp, "split", "-import", binary, "-scriptPath", packed::folder(&root)?.join("ghidra_scripts")];
-    cmd.extend(before.into_iter().chain(after).map(OsString::from));
-    cmd.extend(cmd!["-postScript", "ExportPseudoC.java", &target]);
-    cmd.extend(is_rom.then(|| "rom".into()));
-    cmd.extend(cmd!["-deleteProject", "-analysisTimeoutPerFile", (minutes * 60).to_string()]);
-    let done = leash::output(&cmd, &std::env::current_dir().map_err(said)?, minutes * 90)?.text;
+    let managed = platform == "gba" && out.parent().is_some_and(|p| p.join(DATA).join("analysis-route.json").exists());
+    let done = if managed {
+        ghidra::Replay { root: &root, ghidra: &ghidra, image: &binary, before: &before, target: &target, previous, minutes }.run()?
+    } else {
+        let mut cmd: Vec<OsString> = cmd![ghidra, tmp, "split", "-import", binary, "-scriptPath", packed::folder(&root)?.join("ghidra_scripts")];
+        cmd.extend(before.into_iter().chain(after).map(OsString::from));
+        cmd.extend(cmd!["-postScript", "ExportPseudoC.java", &target]);
+        cmd.extend(is_rom.then(|| "rom".into()));
+        cmd.extend(cmd!["-deleteProject", "-analysisTimeoutPerFile", (minutes * 60).to_string()]);
+        leash::output(&cmd, &std::env::current_dir().map_err(said)?, minutes * 90)?.text
+    };
     drop(folder);
     if !target.is_file() || !done.contains("EXPORTED") {
         if done.contains("OutOfMemoryError") {
@@ -475,13 +531,31 @@ pub fn decompile(binary: &Path, out: &Path, minutes: u64) -> Res<PathBuf> {
         write_text(&target, &(notes.iter().map(|n| format!("// {n}\n")).collect::<String>() + "\n" + &code))?;
         println!("{}", notes.join("\n"));
         if platform == "gba" && out.join("pcode.tsv").is_file() {
-            rom_data::scan(out, original, &|x| println!("{x}"))?;
+            let start = std::time::Instant::now();
+            let reused = match previous {
+                Some(prev) if reuse_regions => ghidra::reuse_regions(prev, out)?,
+                _ => false,
+            };
+            if !reused {
+                rom_data::scan(out, original, &|x| println!("{x}"))?;
+            }
+            if managed {
+                let report = out.join("recovery.json");
+                let mut stats = crate::cards::read_json(&report)?;
+                stats["region_seconds"] = json!(start.elapsed().as_secs_f64());
+                stats["reused_regions"] = json!(reused);
+                write_whole(&report, &stats.to_string())?;
+            }
         }
     }
     Ok(out.to_path_buf())
 }
 
 pub fn split(source: &Path, dest: Option<&Path>, budget: u64) -> Res<PathBuf> {
+    split_with_options(source, dest, budget, false)
+}
+
+pub fn split_with_options(source: &Path, dest: Option<&Path>, budget: u64, with_native: bool) -> Res<PathBuf> {
     re!(ODD, r"[^\w.-]+");
     let source = resolve(source).map_err(|e| format!("{}: {e}", source.display()))?;
     let dest = match dest {
@@ -495,16 +569,155 @@ pub fn split(source: &Path, dest: Option<&Path>, budget: u64) -> Res<PathBuf> {
     if source.is_dir() && inside(&dest, &source) {
         return Err("Choose a work folder outside the original source.".into());
     }
+    if source.is_file() && intake::detect_platform(&source)?.0 == "apk" {
+        let mut unpacked = apk::unpack(&common::root()?, &source, &dest.join("apk"), 30)?;
+        for note in &unpacked.notes {
+            println!("{note}");
+        }
+        let native_recovered = if with_native {
+            let (ok, notes) = apk::decompile_app_native(&unpacked, &dest.join("apk").join("native-recovered"), |so, out| decompile(so, out, 60));
+            for note in &notes {
+                println!("{note}");
+            }
+            unpacked.notes.extend(notes);
+            unpacked.manifest.insert("native_recovered".into(), json!(ok.iter().map(|(n, p)| json!({"lib": n, "dir": p.to_string_lossy()})).collect::<Vec<_>>()));
+            ok
+        } else {
+            vec![]
+        };
+        if unpacked.java_sources.is_none() && native_recovered.is_empty() {
+            return Err(apk::native_next_hint(&unpacked, &apk::display_name(&source, &unpacked.manifest)));
+        }
+        split_apk_with_native(&source, unpacked.java_sources.as_deref(), &native_recovered, &unpacked.manifest, &dest, budget)?;
+        return Ok(dest);
+    }
+    if source.is_file() && archive::looks_like_source_archive(&source) {
+        let unpacked = archive::unpack(&source, &dest.join("source"))?;
+        split_from_source(&source, &unpacked, &dest, budget, false)?;
+        return Ok(dest);
+    }
     let root = if source.is_file() { decompile(&source, &dest.join("recovered"), 60)? } else { source.clone() };
-    split_from(&source, &root, &dest, budget)?;
+    let recovered = source.is_file();
+    split_from_source(&source, &root, &dest, budget, recovered)?;
     Ok(dest)
+}
+
+/// Split decompiled APK/AAB Java/Kotlin sources into cards while skipping framework/SDK packages.
+#[cfg(test)]
+pub(crate) fn split_apk(
+    source: &Path,
+    java_sources: &Path,
+    manifest: &serde_json::Map<String, Value>,
+    dest: &Path,
+    budget: u64,
+) -> Res<()> {
+    split_apk_with_native(source, Some(java_sources), &[], manifest, dest, budget)
+}
+
+pub(crate) fn split_apk_with_native(
+    source: &Path,
+    java_sources: Option<&Path>,
+    native_recovered: &[(String, PathBuf)],
+    manifest: &serde_json::Map<String, Value>,
+    dest: &Path,
+    budget: u64,
+) -> Res<()> {
+    std::fs::create_dir_all(dest.join(DATA)).map_err(|e| format!("{}: {e}", dest.display()))?;
+    let mut cards = Vec::new();
+    let mut skipped = 0usize;
+    if let Some(java_root) = java_sources {
+        let (java_cards, java_skipped) = regroup_filtered(java_root, budget, false, &Value::Null, Some(&apk::is_framework_path))?;
+        skipped = java_skipped;
+        if skipped > 0 {
+            println!("Skipped {skipped} framework/SDK/generated Java files (androidx, kotlin, com.google.android, R/BuildConfig).");
+        }
+        cards.extend(java_cards);
+    }
+    for (lib_name, rec_dir) in native_recovered {
+        if rec_dir.join("recovered.c").is_file() {
+            let mut native_cards = make_cards(rec_dir, budget, true)?;
+            for c in &mut native_cards {
+                c["native_lib"] = json!(lib_name);
+                c["recovered_root"] = json!(rec_dir.to_string_lossy());
+            }
+            cards.extend(native_cards);
+        }
+    }
+    if cards.is_empty() {
+        return Err("No app Java/Kotlin or native recovered source files remained after filtering.".into());
+    }
+    let root_path = java_sources
+        .or_else(|| native_recovered.first().map(|(_, p)| p.as_path()))
+        .unwrap_or(dest);
+    let had = dest.join(DATA).join("cards.json").is_file();
+    let (was, old) = if had { load(dest)? } else { (json!({}), json!({})) };
+    let key = |c: &Value| format!("{}{}", text(c, "sha256"), text(c, "file"));
+    let before: HashMap<String, &str> = was["cards"].as_array().into_iter().flatten().map(|c| (key(c), text(c, "id"))).collect();
+    let status: serde_json::Map<String, Value> = cards.iter().filter_map(|c| Some((text(c, "id").to_owned(), old.get(before.get(&key(c))?)?.clone()))).collect();
+    let mut data = json!({
+        "root": root_path.to_string_lossy(),
+        "source": source.to_string_lossy(),
+        "budget": budget,
+        "flags": was.get("flags").cloned().unwrap_or(json!([])),
+        "platform": "apk",
+        "apk_manifest": manifest,
+        "apk_skipped_framework_files": skipped,
+    });
+    if !native_recovered.is_empty() {
+        data["apk_native_recovered"] = json!(native_recovered.iter().map(|(n, p)| json!({"lib": n, "dir": p.to_string_lossy()})).collect::<Vec<_>>());
+    }
+    if !text(&was, "prepare").is_empty() {
+        data["prepare"] = was["prepare"].clone();
+    }
+    data["cards"] = cards.into();
+    write_whole(&dest.join(DATA).join("cards.json"), &plain::indented(&data, 1, true))?;
+    write_text(&dest.join("START-HERE.md"), &format!("Run this to see the next card, and again after each one:\n\nrom2rust work \"{}\"\n\n\
+        Do not port from memory or read the whole source. A card counts only when its `done` command prints Done.\n", dest.display()))?;
+    save(dest, &status.into())?;
+    println!("{}", progress(dest)?);
+    println!("Work folder: {}", dest.display());
+    println!("Progress map for the user (updates itself): {}", dest.join("PROGRESS.html").display());
+    Ok(())
 }
 
 /// The same with the C that is already in `root`: that of the source itself, or what was recovered from it.
 pub fn split_from(source: &Path, root: &Path, dest: &Path, budget: u64) -> Res<()> {
+    split_from_source(source, root, dest, budget, source.is_file())
+}
+
+/// Splits `root` into work cards, recording whether `root` came from Ghidra recovery (`recovered = true`) or real source code.
+pub fn split_from_source(source: &Path, root: &Path, dest: &Path, budget: u64, recovered: bool) -> Res<()> {
     std::fs::create_dir_all(dest.join(DATA)).map_err(|e| format!("{}: {e}", dest.display()))?;
-    let recovered = source.is_file();
-    let mut cards = make_cards(root, budget, recovered)?;
+    let mut cmake_meta: Option<cmake_graph::CmakeGraph> = None;
+    let mut cmake_note: Option<String> = None;
+    if !recovered && cmake_graph::has_cmake(root) {
+        let build_dir = dest.join("cmake-build");
+        match cmake_graph::configure(root, &build_dir, &[]) {
+            Ok(graph) => {
+                let (c_count, cpp_count) = graph.summary();
+                println!("CMake graph: {c_count} C and {cpp_count} C++ active translation units ({})", graph.compile_commands.display());
+                cmake_meta = Some(graph);
+            }
+            Err(e) => {
+                println!("CMake configure skipped (falling back to source scan): {e}");
+                cmake_note = Some(e);
+            }
+        }
+    }
+    let mut cards = if let Some(ref graph) = cmake_meta {
+        let exclude = |rel: &str| {
+            let ext = ending(Path::new(rel));
+            let is_tu = [".c", ".cpp", ".cc", ".cxx", ".c++", ".mm"].contains(&ext.as_str());
+            is_tu && !graph.is_active_source(rel)
+        };
+        let (cards, skipped) = regroup_filtered(root, budget, recovered, &Value::Null, Some(&exclude))?;
+        if skipped > 0 {
+            println!("Skipped {skipped} inactive translation units not in compile_commands.json.");
+        }
+        cards
+    } else {
+        make_cards(root, budget, recovered)?
+    };
     if recovered {
         rom_data::parts(root, source, &mut cards)?;
     }
@@ -520,6 +733,14 @@ pub fn split_from(source: &Path, root: &Path, dest: &Path, budget: u64) -> Res<(
     if !text(&was, "prepare").is_empty() {
         data["prepare"] = was["prepare"].clone();
     }
+    if let Some(ref graph) = cmake_meta {
+        let (c_count, cpp_count) = graph.summary();
+        data["cmake_build_dir"] = json!(graph.build_dir.to_string_lossy());
+        data["cmake_compile_commands"] = json!(graph.compile_commands.to_string_lossy());
+        data["cmake_active_units"] = json!({"c": c_count, "cpp": cpp_count});
+    } else if let Some(note) = cmake_note {
+        data["cmake_warning"] = json!(note);
+    }
     data["cards"] = cards.into();
     write_whole(&dest.join(DATA).join("cards.json"), &plain::indented(&data, 1, true))?;
     write_text(&dest.join("START-HERE.md"), &format!("Run this to see the next card, and again after each one:\n\nrom2rust work \"{}\"\n\n\
@@ -529,4 +750,23 @@ pub fn split_from(source: &Path, root: &Path, dest: &Path, budget: u64) -> Res<(
     println!("Work folder: {}", dest.display());
     println!("Progress map for the user (updates itself): {}", dest.join("PROGRESS.html").display());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recovered_comment_only_stub_creates_no_card() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("recovered.c");
+        std::fs::write(
+            &file,
+            "int real_fn(void) {\n    return 1;\n}\n\n// address 080a53a8, 140 bytes\n// NOT CODE, or only partly understood: FUN_080a53a8;\n",
+        )
+        .unwrap();
+        let cards = make_cards(dir.path(), 1, true).unwrap();
+        assert_eq!(cards.len(), 1, "comment-only stub must not become a card: {cards:?}");
+        assert_eq!(strs(&cards[0], "defines"), vec!["real_fn"]);
+    }
 }

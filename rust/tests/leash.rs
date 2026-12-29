@@ -68,14 +68,20 @@ fn the_pipeline_is_killed() {
     all_gone(&note, 2);
 }
 
-/// ExitProcess ends the other thread while it holds the lock that the next clean-up step wants.
+/// Model a child already in shutdown. Give it a finite lifetime so an OS refusal
+/// to terminate it cannot leave an orphan. The parent must not wait on its pipes.
 #[test]
 fn one_that_hangs_while_it_ends() {
     let (_t, note) = note();
-    let hang = "import ctypes,os,sys\nopen(sys.argv[1],'a').write(str(os.getpid())+'\\n')\nk=ctypes.WinDLL('kernel32'); n=ctypes.WinDLL('ntdll'); n.NtTerminateProcess.argtypes=[ctypes.c_void_p,ctypes.c_uint]\nn.NtTerminateProcess(None,3)\nwhile 1: pass";
+    let hang = "import ctypes,os,sys\nopen(sys.argv[1],'a').write(str(os.getpid())+'\\n')\nk=ctypes.WinDLL('kernel32'); n=ctypes.WinDLL('ntdll'); n.NtTerminateProcess.argtypes=[ctypes.c_void_p,ctypes.c_uint]\nn.NtTerminateProcess(None,3)\nimport time; time.sleep(10)";
     let start = Instant::now();
-    assert!(matches!(python(hang).args([&note]).at_most(Duration::from_secs(3)).run(), Err(Problem::TooSlow)));
-    assert!(start.elapsed() < Duration::from_secs(10));
+    let result = python(hang).args([&note]).out(Out::Kept).at_most(Duration::from_secs(3)).run();
+    match result {
+        Err(Problem::TooSlow) => assert!(!alive(numbers(&note, 1)[0])),
+        Err(Problem::Other(e)) => assert_eq!(e.kind(), std::io::ErrorKind::TimedOut),
+        _ => panic!("expected a timeout"),
+    }
+    assert!(start.elapsed() < Duration::from_secs(9));
     all_gone(&note, 1);
 }
 

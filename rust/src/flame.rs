@@ -445,6 +445,10 @@ fn builds<V: Copy>(sums: &IndexMap<Stack, V>, plus: impl Fn(V, V) -> V) -> Index
 pub fn show(store: &Path) -> String {
     let mut total = Total::of(store);
     now_folders(store).iter().filter_map(|f| read(&f.join("sums.json"))).for_each(|more| total.add(&more));
+    graph(store, total)
+}
+
+fn graph(store: &Path, total: Total) -> String {
     let drive = read(&store.join("disk.json")).unwrap_or(Value::Null);
     let sizes: IndexMap<Stack, f64> = rows(&drive["sizes"]).map(|(k, v)| (k, v.as_f64().unwrap_or(0.0))).collect();
     let mut built: IndexMap<Stack, f64> = sizes.keys().flat_map(|k| k.iter().enumerate().filter(|(_, x)| *x == "target").map(|(i, _)| (k[i..].to_vec(), 0.0))).collect();
@@ -531,7 +535,9 @@ struct Measured {
 
 impl Measured {
     fn start(action: &str, args: &[PathBuf], output: &Path) -> io::Result<(Measured, std::sync::Arc<Recorder>)> {
-        let (store, places) = project(args, output);
+        let (store, places) = if action == "pipeline-build" {
+            (output.join("pipeline-build"), args.to_vec())
+        } else { project(args, output) };
         fs::create_dir_all(&store)?;
         if !store.join(".gitignore").is_file() {
             fs::write(store.join(".gitignore"), "*\r\n")?; // numbers that change all the time have no place in the project's history
@@ -557,11 +563,18 @@ impl Measured {
         let age = fs::metadata(&file).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
         age.is_some_and(|a| a.as_secs() < 600) && read(&file).is_some_and(|x| x["at"].is_string())
     }
+
+    fn latest(&self) -> io::Result<()> {
+        let Some(snapshot) = read(&self.folder.join("sums.json")) else { return Ok(()) };
+        let mut total = Total::default();
+        total.add(&snapshot);
+        write(&self.store.join("latest.js"), &graph(&self.store, total))
+    }
 }
 
 /// Runs one command of rom2rust and writes down where its time and data went. Whatever goes wrong with that, the command goes on.
 pub fn command<T>(action: &str, args: &[PathBuf], output: &Path, main: impl FnOnce() -> T) -> T {
-    if std::env::var_os(format!("{}_OFF", record::VAR)).is_some_and(|x| !x.is_empty()) || record::recorder().is_some() || matches!(action, "home" | "report") || action == "flame" && args.is_empty() {
+    if std::env::var_os(format!("{}_OFF", record::VAR)).is_some_and(|x| !x.is_empty()) || record::recorder().is_some() || matches!(action, "home" | "report" | "convert") || action == "flame" && args.is_empty() {
         return main();
     }
     let began = clock::monotonic();
@@ -579,6 +592,7 @@ pub fn command<T>(action: &str, args: &[PathBuf], output: &Path, main: impl FnOn
                     scanned = Some(clock::monotonic()); // every ten minutes in a long run
                     let _ = look_at_disk(&m.store, &m.places);
                 }
+                if action == "pipeline-build" { let _ = m.latest(); }
                 let _ = publish(&m.store);
             }
         });
@@ -588,9 +602,10 @@ pub fn command<T>(action: &str, args: &[PathBuf], output: &Path, main: impl FnOn
     recorder.close();
     let mut m = lock();
     let _ = m.write(true);
-    if clock::monotonic() - began > 30.0 || action == "flame" || !m.places.is_empty() && !m.store.join("disk.json").is_file() {
+    if clock::monotonic() - began > 30.0 || matches!(action, "flame" | "pipeline-build") || !m.places.is_empty() && !m.store.join("disk.json").is_file() {
         let _ = look_at_disk(&m.store, &m.places);
     }
+    if action == "pipeline-build" { let _ = m.latest(); }
     if let Ok(_alone) = Alone::new(&m.store.join("lock")) {
         let _ = take(&m.store, &ended(&m.store)).and_then(|()| publish(&m.store));
     }
@@ -608,6 +623,25 @@ mod tests {
 
     fn s(names: &[&str]) -> Stack {
         names.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn latest_build_excludes_older_measurements() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = temp.path().to_owned();
+        let folder = store.join("now-test");
+        fs::create_dir(&folder).unwrap();
+        let m = Measured { store, places: vec![], sums: Sums::new(&folder), folder, since: String::new() };
+        fs::write(m.store.join("total.json"), r#"{"commands":3,"time":[[["cargo build"],40]]}"#).unwrap();
+        let snapshot = json!({"commands":1,"time":[[["cargo build","link"],2]],"moved":[[["cargo build"],[11,13]]]});
+        fs::write(m.folder.join("sums.json"), snapshot.to_string()).unwrap();
+        m.latest().unwrap();
+        let script = fs::read_to_string(m.store.join("latest.js")).unwrap();
+        let d: Value = serde_json::from_str(script.trim().strip_prefix("flame(").unwrap().strip_suffix(')').unwrap()).unwrap();
+        assert_eq!(d["commands"], 1);
+        assert_eq!(d["timeBuilds"][2], 2);
+        assert_eq!(d["movedBuilds"][4], json!([11,13]));
+        assert_eq!(Total::of(&m.store).commands, 3);
     }
 
     fn sums(files: &[(&str, &str)]) -> IndexMap<Stack, f64> {

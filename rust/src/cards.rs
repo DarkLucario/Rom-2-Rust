@@ -153,12 +153,38 @@ pub fn note(dest: &Path, cid: &str, entry: &Value, before: &Value) -> Res<bool> 
 
 // ---- What happened ----
 
+#[test]
+fn report_counts_each_card_once_per_reason() {
+    let t = tempfile::tempdir().unwrap();
+    let dir = t.path().join(DATA);
+    std::fs::create_dir_all(dir.join("run")).unwrap();
+    std::fs::write(dir.join("cards.json"), "{}").unwrap();
+    std::fs::write(dir.join("status.json"), r#"{"one":{"state":"blocked"},"two":{"state":"blocked"}}"#).unwrap();
+    std::fs::write(dir.join("run/one.json"), r#"{"wrong":{"a":"Return value 1","b":"Return value 2"}}"#).unwrap();
+    std::fs::write(dir.join("run/two.json"), r#"{"wrong":{"c":"Return value 3"}}"#).unwrap();
+    let text = aside(t.path()).unwrap();
+    assert!(text.contains("2 cards / 3 functions"), "{text}");
+    std::fs::write(dir.join("status.json"), r#"{"three":{"state":"blocked","reason":"SET ASIDE (FUN_12345678: it jumps out of its own code near 00000ff0; FUN_12345679: the recorder lost execution or stack state near 00000ab0)."}} "#).unwrap();
+    let summary = aside(t.path()).unwrap();
+    assert!(summary.contains("1 card / 2 functions  Execution or stack state lost"), "{summary}");
+    std::fs::write(dir.join("status.json"), r#"{
+        "a":{"state":"blocked","reason":"2 function(s) cannot be compared yet: FUN_0010 (no input was found at 10); FUN_0020 (the recorder lost execution or stack state near 20)"},
+        "b":{"state":"blocked","reason":"SET ASIDE (FUN_0030: no input was found at 30)."},
+        "c":{"state":"partial","part":"Nobody knows yet what 12 of the 12 bytes are: no game that the pipeline played used them."}
+    }"#).unwrap();
+    let report = aside(t.path()).unwrap();
+    assert!(report.contains("2 cards / 2 functions  No runnable input found"), "{report}");
+    assert!(report.contains("1 card / 1 function  Execution or stack state lost"), "{report}");
+    assert!(report.contains("1 card  Unidentified data"), "{report}");
+}
+
 /// Why cards are not finished, the same reasons together: one repair of the pipeline often helps many cards.
 pub fn aside(dest: &Path) -> Res<String> {
+    re!(FUNCTION, r"(FUN_[0-9a-fA-F]+)(?:: | \()([^;\n]+)");
     re!(LINE, r"\A\s*(?:error|Calls to|Global |Return value|The port |The original |The memory|attempt)");
     re!(NUMBER, r"0x[0-9a-f]+|\b\d+\b");
     let (_, status) = load(dest)?;
-    let mut why: IndexMap<String, Vec<String>> = IndexMap::new();
+    let mut why: IndexMap<String, Vec<(&str, Option<String>)>> = IndexMap::new();
     for (cid, v) in status.as_object().into_iter().flatten() {
         if !["blocked", "partial"].contains(&text(v, "state")) {
             continue;
@@ -166,22 +192,50 @@ pub fn aside(dest: &Path) -> Res<String> {
         let read = |p: PathBuf| if p.is_file() { read_json(&p) } else { Ok(json!({})) };
         let (drafts, run, mut found) = (read(dest.join(DATA).join("compare").join(cid).join("drafts.json"))?, read(dest.join(DATA).join("run").join(format!("{cid}.json")))?, false);
         for (name, said) in drafts["why"].as_object().into_iter().flatten() {
-            why.entry(format!("not written: {}", said.as_str().unwrap_or(""))).or_default().push(format!("{cid} {name}"));
+            why.entry(format!("not written: {}", said.as_str().unwrap_or(""))).or_default().push((cid, Some(name.clone())));
             found = true;
         }
         for (name, said) in run["wrong"].as_object().into_iter().flatten() {
             let said = said.as_str().unwrap_or("");
             let line = said.split('\n').find(|x| LINE.is_match(x)).map_or_else(|| said.trim().split('\n').next().unwrap_or(""), str::trim);
-            why.entry(format!("wrong: {}", head(&NUMBER.replace_all(line, "N"), 140))).or_default().push(format!("{cid} {name}"));
+            why.entry(format!("wrong: {}", head(&NUMBER.replace_all(line, "N"), 140))).or_default().push((cid, Some(name.clone())));
             found = true;
         }
+        if !found && let Some(reason) = v["reason"].as_str().filter(|s| s.contains("SET ASIDE") || s.contains("cannot be compared yet:")) {
+            for item in FUNCTION.captures_iter(reason) {
+                let detail = item[2].strip_suffix(").").or_else(|| item[2].strip_suffix(')')).unwrap_or(&item[2]);
+                let group = if detail.starts_with("it jumps out") || detail.starts_with("the recorder lost") {
+                    "Execution or stack state lost"
+                } else if detail.starts_with("no input was found") {
+                    "No runnable input found"
+                } else { head(detail, 140) };
+                why.entry(group.into()).or_default().push((cid, Some(item[1].into())));
+                found = true;
+            }
+        }
         if !found {
-            why.entry(head(v["reason"].as_str().unwrap_or(text(v, "state")), 200).into()).or_default().push(cid.clone());
+            let reason = if v["state"] == "partial" && text(v, "part").starts_with("Nobody knows yet what ") {
+                "Unidentified data"
+            } else {
+                v["reason"].as_str().or_else(|| v["part"].as_str()).unwrap_or(text(v, "state"))
+            };
+            why.entry(head(reason, 200).into()).or_default().push((cid, None));
         }
     }
-    let mut rows: Vec<_> = why.into_iter().collect();
-    rows.sort_by_key(|x| std::cmp::Reverse(x.1.len()));
-    let rows: Vec<String> = rows.iter().map(|(reason, who)| format!("{:4}  {reason}\n      {}{}", who.len(), who[..who.len().min(4)].join(", "), if who.len() > 4 { " ..." } else { "" })).collect();
+    let mut rows: Vec<_> = why.into_iter().map(|(reason, who)| {
+        let cards = who.iter().map(|x| x.0).collect::<HashSet<_>>().len();
+        (cards, reason, who)
+    }).collect();
+    rows.sort_by_key(|(cards, _, who)| std::cmp::Reverse((*cards, who.len())));
+    let rows: Vec<String> = rows.into_iter().map(|(cards, reason, who)| {
+        let unit = if cards == 1 { "card" } else { "cards" };
+        let n = who.iter().filter(|x| x.1.is_some()).count();
+        let functions = match n { 0 => String::new(), 1 => " / 1 function".into(), _ => format!(" / {n} functions") };
+        let examples = who.iter().take(4).map(|(cid, name)| match name {
+            Some(f) => format!("{cid} {f}"), None => cid.to_string(),
+        }).collect::<Vec<_>>().join(", ");
+        format!("{cards:4} {unit}{functions}  {reason}\n      {examples}{}", if who.len() > 4 { " ..." } else { "" })
+    }).collect();
     Ok(if rows.is_empty() { "No card is set aside.".into() } else { rows.join("\n") })
 }
 
@@ -241,6 +295,15 @@ fn prepared(data: &Value, clang: &Path) -> Res<IndexMap<String, String>> {
 
 pub fn threads() -> usize {
     std::thread::available_parallelism().map_or(4, |n| n.get())
+}
+
+/// Every card that is set aside is open again, for the next `run` or `convert`. Finished cards stay finished.
+pub fn again(dest: &Path) -> Res<String> {
+    let (_, mut status) = load(dest)?;
+    let open: Vec<String> = status.as_object().into_iter().flatten().filter(|(_, v)| v["state"] == ASIDE).map(|(k, _)| k.clone()).collect();
+    open.iter().for_each(|k| { remove(&mut status, k); });
+    save(dest, &status)?;
+    Ok(format!("{} cards that were set aside are open again. Finished cards stay as they are.\n{}", open.len(), progress(dest)?))
 }
 
 /// After a change in the prepare script: the cards that it now reads differently are open again. One card may write what another reads, so both must follow
@@ -451,6 +514,20 @@ fn title(data: &Value) -> String {
     if ["source", "src"].contains(&name.to_lowercase().as_str()) { root.parent().map_or(String::new(), common::file_name) } else { name }
 }
 
+/// The page itself, the same for every project.
+fn page_text() -> String {
+    include_str!("../texts/progress.html").replace("<!--FEATURES-->", &features::page()).replace("<!--FLAME-->", &flame::page(""))
+}
+
+/// Shows on the page what a conversion is doing while no cards are in work. The page is there from the start, before there are any cards.
+pub fn doing(dest: &Path, step: &str) -> Res<()> {
+    std::fs::create_dir_all(dest.join(DATA)).map_err(|e| format!("{}: {e}", dest.display()))?;
+    if !dest.join("PROGRESS.html").is_file() {
+        common::write_plain(&dest.join("PROGRESS.html"), &page_text())?;
+    }
+    write_text(&dest.join(DATA).join("now.js"), &format!("now({})\n", python::dumps(&json!({"at": clock::now().iso_micros(), "cards": [], "step": step, "percent": 0})).replace("</", "<\\/")))
+}
+
 /// PROGRESS.html: one square for each card, grouped by part of the program, and the feature map. The page reloads the data by itself.
 pub fn draw_map(dest: &Path) -> Res<PathBuf> {
     let (data, status) = load(dest)?;
@@ -458,12 +535,17 @@ pub fn draw_map(dest: &Path) -> Res<PathBuf> {
     let areas = categories(&shown);
     let states: serde_json::Map<String, Value> = status.as_object().into_iter().flatten().filter(|(_, v)| ["done", "blocked", "partial"].contains(&text(v, "state")))
         .map(|(k, v)| (k.clone(), json!({"s": if v["state"] == "partial" { "part" } else { text(v, "state") }, "why": reason(v)}))).collect();
-    let out = json!({"at": clock::now().iso_micros(), "name": title(&data), "next": pick(&data, &status, "").map(id), "status": states, "log": log(dest).into_iter().rev().take(12).collect::<Vec<_>>(),
+    let project = dest.parent().unwrap_or(dest).display().to_string();
+    let out = json!({"at": clock::now().iso_micros(), "name": title(&data), "source": text(&data, "source"), "project": project, "next": pick(&data, &status, "").map(id), "status": states, "log": log(dest).into_iter().rev().take(12).collect::<Vec<_>>(),
         "cards": shown.iter().map(|c| json!([id(c), file(c), c["kind"], areas[id(c)], c["tokens"]])).collect::<Vec<_>>(), "features": features::of_project(dest, &shown)});
+    let mut out = out;
+    if let Ok(gameplay) = read_json(&dest.join(DATA).join("gameplay.json")) {
+        out["gameplay"] = gameplay;
+    }
     let tmp = dest.join(DATA).join("progress.js.tmp");
     write_text(&tmp, &format!("show({})\n", python::compact(&out).replace("</", "<\\/")))?;
     replace(&tmp, &dest.join(DATA).join("progress.js"))?;
-    let (page, own) = (dest.join("PROGRESS.html"), include_str!("../texts/progress.html").replace("<!--FEATURES-->", &features::page()).replace("<!--FLAME-->", &flame::page("")));
+    let (page, own) = (dest.join("PROGRESS.html"), page_text());
     if std::fs::read(&page).ok().as_deref() != Some(own.as_bytes()) {
         common::write_plain(&page, &own)?;
     }
@@ -476,6 +558,7 @@ pub fn progress(dest: &Path) -> Res<String> {
     if !made.is_empty() {
         rows.push(format!("types     nothing to do: the pipeline writes them ({} header cards skipped)", made.len()));
     }
+    let (mut total, mut done, mut blocked, mut partial) = (0, 0, 0, 0);
     for kind in ["types", "logic", "platform", "data"] {
         let all: Vec<&Value> = cards(&data).iter().filter(|c| c["kind"] == kind).collect();
         let count = |some: &[&Value], want: &str| some.iter().filter(|c| state(&status, id(c)) == want).count();
@@ -484,9 +567,14 @@ pub fn progress(dest: &Path) -> Res<String> {
             continue;
         }
         let more = |n: usize, says: &str| if n > 0 { format!(", {n} {says}") } else { String::new() };
+        total += some.len();
+        done += count(&some, "done");
+        blocked += count(&some, "blocked");
+        partial += count(&some, "partial");
         rows.push(format!("{kind:<9} {}/{} done (matches the original){}{}{}, about {} tokens of source", count(&some, "done"), some.len(), more(count(&some, "partial"), "not fully compared, so not done"),
             more(count(&some, "blocked"), "blocked"), more(count(&all, "unused"), "more are not in this version of the program"), commas(some.iter().map(|c| c["tokens"].as_u64().unwrap_or(0) as usize).sum())));
     }
+    rows.push(format!("total     {done}/{total} done, {} left, {blocked} blocked, {partial} partially compared", total - done));
     Ok(rows.join("\n"))
 }
 
@@ -528,8 +616,8 @@ pub fn pick<'a>(data: &'a Value, status: &Value, group: &str) -> Option<&'a Valu
     let old = |v: &Value, k: &str, now: u32| v[k].as_u64().unwrap_or(0) < now as u64;
     let again = |k: &str, v: &Value| { // a newer pipeline may manage it
         let why = text(v, "reason");
-        why.starts_with(BETTER) && (old(v, "kit", compare::KIT) || kinds.get(k).is_some_and(|c| rom_calls::from_rom(data, c)) && old(v, "recorder", rom_calls::RECORDER))
-            || [STUCK, WAITING, REST].iter().any(|x| why.starts_with(x)) && old(v, "ask", compare::ASK)
+        let rom = kinds.get(k).is_some_and(|c| rom_calls::from_rom(data, c)) && old(v, "recorder", rom_calls::RECORDER);
+        why.starts_with(BETTER) && (rom || old(v, "kit", compare::KIT)) || [STUCK, WAITING, REST].iter().any(|x| why.starts_with(x)) && (rom || old(v, "ask", compare::ASK))
     };
     let mut settled: HashSet<&str> = status.as_object().into_iter().flatten().filter(|(k, v)| ["done", "blocked", "partial", "unused"].contains(&text(v, "state")) && !again(k, v)).map(|(k, _)| k.as_str()).collect();
     settled.extend(&made);
@@ -671,5 +759,6 @@ pub fn inputs(dest: &Path, c: &Value) -> Res<String> {
 
 /// Is this card's comparison there, written by this pipeline and with the present rules for its inputs?
 pub fn written(dest: &Path, made: &Value, c: &Value) -> bool {
+    if made["refresh_for_playback"] == true { return false; }
     made["ask"] == compare::ASK && dest.join(DATA).join("compare").join(id(c)).join("stub.rs").is_file() && (made.get("rom").is_some() || inputs(dest, c).is_ok_and(|x| made["rules"] == kit::rules(&x).as_str()))
 }

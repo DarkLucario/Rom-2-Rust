@@ -5,7 +5,7 @@
 use std::ffi::{OsStr, OsString, c_void};
 use std::io::{self, Read, Write};
 use std::os::windows::io::AsRawHandle;
-use std::os::windows::process::CommandExt;
+use std::os::windows::process::{ChildExt, CommandExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::LazyLock;
@@ -14,32 +14,30 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use regex::Regex;
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler};
-use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next};
 use windows_sys::Win32::System::JobObjects::*;
-use windows_sys::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, CREATE_SUSPENDED, OpenThread, THREAD_TERMINATE, TerminateThread, WaitForSingleObject};
+use windows_sys::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, CREATE_SUSPENDED, ResumeThread, WaitForSingleObject};
 
 use crate::common::Res;
 use crate::record;
 
-#[link(name = "ntdll")]
-unsafe extern "system" {
-    fn NtResumeProcess(process: HANDLE) -> i32;
-}
-
 struct Job(HANDLE);
 
 impl Job {
-    /// JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE is always on. `more` adds other limits.
-    fn new(more: u32) -> io::Result<Job> {
+    /// A nonzero commit limit covers the entire process tree, including nested jobs.
+    fn new(memory_bytes: usize) -> io::Result<Job> {
         let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
         if handle.is_null() {
             return Err(io::Error::last_os_error());
         }
         let job = Job(handle);
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | more;
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if memory_bytes != 0 {
+            limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_JOB_MEMORY;
+            limits.JobMemoryLimit = memory_bytes;
+        }
         let size = size_of_val(&limits) as u32;
         if unsafe { SetInformationJobObject(job.0, JobObjectExtendedLimitInformation, (&raw const limits).cast::<c_void>(), size) } == 0 {
             return Err(io::Error::last_os_error());
@@ -56,7 +54,12 @@ impl Job {
             return Err(error);
         }
         ready(self.0);
-        unsafe { NtResumeProcess(child.as_raw_handle()) };
+        // Only use the primary thread handle returned by our own spawn.
+        if unsafe { ResumeThread(child.main_thread_handle().as_raw_handle()) } == u32::MAX {
+            let error = io::Error::last_os_error();
+            let _ = child.kill();
+            return Err(error);
+        }
         Ok(child)
     }
 
@@ -68,11 +71,17 @@ impl Job {
     }
 
     /// Ends the program and everything it started.
-    fn end(self, child: &mut Child) {
+    fn end(self, child: &mut Child) -> io::Result<()> {
         unsafe { TerminateJobObject(self.0, 1) };
+        drop(self); // KILL_ON_JOB_CLOSE also applies if termination failed.
         if !ended(child, Duration::from_secs(2)) {
-            end_threads(child.id());
+            let _ = child.kill();
+            if !ended(child, Duration::from_secs(2)) {
+                // Do not block joining pipe readers if the child still owns a writer.
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "Windows did not confirm child shutdown"));
+            }
         }
+        Ok(())
     }
 }
 
@@ -134,6 +143,7 @@ impl std::fmt::Display for Problem {
 }
 
 pub struct Program {
+    memory_bytes: usize,
     exe: OsString,
     command: Command,
     input: Option<Vec<u8>>,
@@ -146,7 +156,12 @@ pub struct Program {
 impl Program {
     /// It gets no input and its text is shown, unless something else is asked for.
     pub fn new(exe: impl AsRef<OsStr>) -> Self {
-        Program { exe: exe.as_ref().into(), command: Command::new(exe), input: None, out: Out::Shown, at_most: None, low: false, wanted: None }
+        Program { memory_bytes: 0, exe: exe.as_ref().into(), command: Command::new(exe), input: None, out: Out::Shown, at_most: None, low: false, wanted: None }
+    }
+
+    pub fn memory_limit(mut self, bytes: usize) -> Self {
+        self.memory_bytes = bytes;
+        self
     }
 
     pub fn args<S: AsRef<OsStr>>(mut self, a: impl IntoIterator<Item = S>) -> Self {
@@ -193,7 +208,7 @@ impl Program {
     }
 
     pub fn run(self) -> Result<Done, Problem> {
-        let Program { exe, mut command, input, out, at_most, low, wanted } = self;
+        let Program { exe, mut command, input, out, at_most, low, wanted, memory_bytes } = self;
         command.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
         let mut together = None;
         match out {
@@ -213,7 +228,7 @@ impl Program {
             command.env(record::VAR, told);
             note
         });
-        let job = Job::new(0).map_err(Problem::Other)?;
+        let job = Job::new(memory_bytes).map_err(Problem::Other)?;
         let mut child = job.start(&mut command, if low { BELOW_NORMAL_PRIORITY_CLASS } else { 0 }, |job| if let (Some(w), Some(n)) = (&watch, note) { w.began(job, n) }).map_err(|e| match e.kind() {
             io::ErrorKind::NotFound => Problem::NotFound(exe.to_string_lossy().into_owned()),
             _ => Problem::Other(e),
@@ -231,7 +246,7 @@ impl Program {
         if let Some(w) = &watch {
             w.ended(job.0);
         }
-        job.end(&mut child); // before the texts are complete: what it left running still holds the pipes
+        job.end(&mut child).map_err(Problem::Other)?; // before the texts are complete: what it left running still holds the pipes
         let text = |t: Option<thread::JoinHandle<Vec<u8>>>| t.and_then(|t| t.join().ok()).unwrap_or_default();
         let (out, err) = (text(out), text(err));
         Ok(Done { code: code?, out, err, most_gb })
@@ -263,29 +278,6 @@ fn wait(child: &mut Child, at_most: Option<Duration>, wanted: Option<&(dyn Fn() 
 /// Whether it ends within this time.
 fn ended(child: &Child, within: Duration) -> bool {
     unsafe { WaitForSingleObject(child.as_raw_handle(), within.as_millis() as u32) == WAIT_OBJECT_0 }
-}
-
-/// A program that hangs while it shuts down counts as ended already. Windows then refuses to end it, but its threads can still be ended.
-fn end_threads(pid: u32) {
-    unsafe {
-        let all = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-        if all == INVALID_HANDLE_VALUE {
-            return;
-        }
-        let mut t = THREADENTRY32 { dwSize: size_of::<THREADENTRY32>() as u32, ..Default::default() };
-        let mut more = Thread32First(all, &mut t);
-        while more != 0 {
-            if t.th32OwnerProcessID == pid {
-                let thread = OpenThread(THREAD_TERMINATE, 0, t.th32ThreadID);
-                if !thread.is_null() {
-                    TerminateThread(thread, 1);
-                    CloseHandle(thread);
-                }
-            }
-            more = Thread32Next(all, &mut t);
-        }
-        CloseHandle(all);
-    }
 }
 
 // ---- The usual way to run a program ----

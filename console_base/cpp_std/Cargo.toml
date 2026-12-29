@@ -1,0 +1,9 @@
+[package]
+name = "cpp_std"
+version = "0.1.0"
+edition = "2024"
+description = "Rust runtime bridge for common C++ STL types used by drafted emulators"
+publish = false
+
+[lib]
+path = "src/lib.rs"

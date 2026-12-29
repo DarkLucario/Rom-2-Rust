@@ -2,7 +2,7 @@
 //!
 //! Never decrypts, cracks, or bypasses DRM/keys. Emits normalized reference.json,
 //! port.toml, parity.md, and oracle-schema.md for any supported game or app container.
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -388,18 +388,6 @@ pub fn detect_platform(path: &Path) -> Res<(&'static str, Facts)> {
     Ok(("generic", known))
 }
 
-fn apk_facts(root: &Path, apk: &Path, aapt: &Path) -> Res<Facts> {
-    let failed = |e: String| format!("{}: {e}", apk.display());
-    let zip = zip::ZipArchive::new(File::open(apk).map_err(|e| failed(e.to_string()))?).map_err(|e| failed(e.to_string()))?;
-    let lib = Regex::new(r"\Alib/([\w-]+)/[^/]+\.so\z").unwrap();
-    let dex = Regex::new(r"\Aclasses\d*\.dex\z").unwrap();
-    let names: Vec<String> = zip.file_names().filter_map(|n| Some(n.ok()?.into_owned())).collect();
-    let abis: Vec<String> = names.iter().filter_map(|n| Some(lib.captures(n)?[1].to_owned())).collect();
-    let said = common::run([aapt.as_os_str(), "dump".as_ref(), "badging".as_ref(), apk.as_os_str()], root)?;
-    let package = Regex::new(r"package: name='([\w.]+)'").unwrap().captures(&said).map_or_else(|| stem(apk), |m| m[1].to_owned());
-    Ok(facts(json!({"package": package, "dex_files": names.iter().filter(|n| dex.is_match(n)).count(), "native_libraries": abis.len(), "abis": abis.iter().collect::<BTreeSet<_>>()})))
-}
-
 /// Puts the values in the places. A value may have braces of its own.
 fn fill(form: &str, values: &[(&str, String)]) -> String {
     static PLACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{([A-Z]+)\}").unwrap());
@@ -415,9 +403,8 @@ pub fn write_intake(root: &Path, path: &Path, folder: Option<&Path>) -> Res<Path
     let sha = sha256_file(&src)?;
     let (id, mut facts) = detect_platform(&src)?;
     let meta = platform(id)?;
-    let aapt = common::android_sdk()?.join("build-tools/36.0.0/aapt.exe");
-    if id == "apk" && aapt.is_file() {
-        facts.extend(apk_facts(root, &src, &aapt)?);
+    if id == "apk" {
+        facts.extend(crate::apk::inspect(root, &src)?);
     }
     if sha256_file(&src)? != sha {
         return Err("Input file changed during intake.".into());

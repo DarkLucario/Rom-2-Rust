@@ -22,6 +22,109 @@ use crate::leash::{Out, Problem, Program, output};
 pub const TARGET: [&str; 13] = ["--target=x86_64-pc-windows-gnu", "-mno-ms-bitfields", "-fms-extensions", "-fms-compatibility", "-fms-compatibility-version=19.40", "-D_M_X64=100", "-D_M_AMD64=100", "-D_WIN64", "-fno-auto-import",
     "-Wno-error=incompatible-function-pointer-types", "-Wno-error=int-conversion", "-Wno-error=implicit-function-declaration", "-Wno-error=implicit-int"];
 
+/// Default target/ABI flags for Windows C++ TUs matched against MSVC-compiled emulators (e.g. Azahar).
+pub const CPP_TARGET: [&str; 7] = [
+    "--target=x86_64-pc-windows-msvc",
+    "-fms-extensions",
+    "-fms-compatibility",
+    "-fms-compatibility-version=19.40",
+    "-D_M_X64=100",
+    "-D_WIN64",
+    "-D_CRT_USE_BUILTIN_OFFSETOF",
+];
+
+/// Compat defines allowing NDK Clang 18/19 to parse VS 18 / MSVC 14.51 C++20 STL headers.
+pub const CPP_CLANG_STL_COMPAT: [&str; 4] = [
+    "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH",
+    "-D__is_layout_compatible(A,B)=false",
+    "-D__is_pointer_interconvertible_base_of(A,B)=false",
+    "-D__builtin_verbose_trap(A,B)=__builtin_trap()",
+];
+
+/// Returns `CPP_TARGET` plus STL compatibility defines only when `clang_pp` is older than Clang 20.
+pub fn cpp_target_flags(clang_pp: &Path) -> Vec<OsString> {
+    let mut out: Vec<OsString> = CPP_TARGET.iter().map(Into::into).collect();
+    let old = output(&cmd![clang_pp, "--version"], clang_pp.parent().unwrap_or(clang_pp), 15)
+        .ok()
+        .and_then(|d| {
+            static VER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"clang version (\d+)\.").unwrap());
+            VER.captures(&d.text)?.get(1)?.as_str().parse::<u32>().ok()
+        })
+        .is_some_and(|major| major < 20);
+    if old {
+        out.extend(CPP_CLANG_STL_COMPAT.iter().map(Into::into));
+    }
+    out
+}
+
+/// Converts a CMake `CompileUnit`'s flags (MSVC `cl` or GNU/Clang) into `clang++`-compatible syntax flags.
+pub fn cpp_flags_from_unit(unit: &crate::cmake_graph::CompileUnit, clang_pp: &Path) -> Vec<OsString> {
+    let mut out: Vec<OsString> = cpp_target_flags(clang_pp);
+    out.push("-w".into());
+    if let Some(std) = &unit.std {
+        let std_clean = std.trim_start_matches("c++");
+        let mapped = match std_clean {
+            "latest" => "c++23".to_owned(),
+            _ if std.starts_with("c++") || std.starts_with("gnu++") => std.clone(),
+            _ => format!("c++{std_clean}"),
+        };
+        out.push(format!("-std={mapped}").into());
+    } else {
+        out.push("-std=c++20".into());
+    }
+    for def in &unit.defines {
+        out.push(format!("-D{def}").into());
+    }
+    for inc in &unit.includes {
+        out.push("-isystem".into());
+        out.push(inc.as_os_str().to_owned());
+    }
+    let mut i = 0;
+    while i < unit.args.len() {
+        let arg = &unit.args[i];
+        if matches!(arg.as_str(), "/EHsc" | "-fexceptions" | "/EHa") {
+            if !out.iter().any(|x| x == "-fexceptions") {
+                out.push("-fexceptions".into());
+            }
+        } else if arg == "-fno-exceptions" {
+            out.push("-fno-exceptions".into());
+        } else if matches!(arg.as_str(), "/FI" | "-include") {
+            if let Some(next) = unit.args.get(i + 1) {
+                out.push("-include".into());
+                out.push(next.into());
+                i += 1;
+            }
+        } else if let Some(h) = arg.strip_prefix("/FI")
+            && !h.is_empty()
+        {
+            out.push("-include".into());
+            out.push(h.into());
+        }
+        i += 1;
+    }
+    for sys in crate::common::c_headers() {
+        out.push("-isystem".into());
+        out.push(sys.into_os_string());
+    }
+    // Pre-include <string> for project headers that rely on transitive includes (e.g. logging/backend.h).
+    out.push("-include".into());
+    out.push("string".into());
+    out
+}
+
+/// Runs `clang++ -fsyntax-only -Xclang -ast-dump=json` on a C++ source file, streaming out huge array initializers via `lean`.
+pub fn dump_cpp_ast(clang_pp: &Path, flags: &[OsString], source: &Path, root: &Path) -> Res<Vec<u8>> {
+    let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
+    cpp_listing(clang_pp, flags, source, root, scratch.path())
+}
+
+pub(crate) fn cpp_listing(clang_pp: &Path, flags: &[OsString], source: &Path, root: &Path, scratch: &Path) -> Res<Vec<u8>> {
+    let mut cmd = cmd![clang_pp, "-x", "c++"];
+    cmd.extend_from_slice(flags);
+    cmd.extend(cmd!["-fsyntax-only", "-Xclang", "-ast-dump=json", source]);
+    listing_inner(&cmd, root, scratch, true)
+}
+
 /// Runs the program's own prepare step: a Python script, or any other program that takes the same arguments.
 pub fn prepare_step(prepare: &str, given: &[OsString], folder: &Path) -> Res<()> {
     let mut cmd = if prepare.to_lowercase().ends_with(".py") {
@@ -187,7 +290,36 @@ fn table(whole: &[u8], long: usize) -> Option<usize> {
 
 /// Clang's listing, while clang writes it, without the values of long tables. Nothing here reads those: tables.rs carries them over from the compiled program.
 /// They can be most of it. One file with the statistics of a game's creatures gave 4.8 GB, which took all the memory; 0.1 GB is left of it.
-pub fn lean(mut block: impl FnMut() -> Res<Option<Vec<u8>>>, long: usize) -> Res<Vec<u8>> {
+pub fn lean(block: impl FnMut() -> Res<Option<Vec<u8>>>, long: usize) -> Res<Vec<u8>> {
+    lean_inner(block, long, false)
+}
+
+// Clang pretty-prints deeply nested templates. Discard indentation only after
+// table detection, which relies on the original newlines and column offsets.
+fn append_json(out: &mut Vec<u8>, part: &[u8], compact: bool) {
+    if !compact {
+        out.extend_from_slice(part);
+        return;
+    }
+    let mut start = 0;
+    for end in memchr::memchr_iter(b'\n', part) {
+        out.extend_from_slice(part[start..=end].trim_ascii_start());
+        start = end + 1;
+    }
+    out.extend_from_slice(part[start..].trim_ascii_start());
+}
+
+#[test]
+fn compact_listing_preserves_strings_and_structure() {
+    let json = b"{\n    \"inner\": [\n    {\n      \"name\": \"  a  b  \"\n    }\n  ]\n}";
+    let mut chunks = json.chunks(7).map(|s| s.to_vec());
+    let compact = lean_inner(|| Ok(chunks.next()), 5000, true).unwrap();
+    assert!(compact.len() < json.len());
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&compact).unwrap(),
+        serde_json::from_slice::<serde_json::Value>(json).unwrap());
+}
+
+fn lean_inner(mut block: impl FnMut() -> Res<Option<Vec<u8>>>, long: usize, compact: bool) -> Res<Vec<u8>> {
     let (mut buf, mut out): (Vec<u8>, Vec<u8>) = Default::default();
     let (mut at, mut seen) = (0, 0); // where the declaration that is being read begins, and how far it was searched
     let mut said: Option<Last> = None; // inside a table
@@ -219,7 +351,7 @@ pub fn lean(mut block: impl FnMut() -> Res<Option<Vec<u8>>>, long: usize) -> Res
             let z = next.unwrap_or(buf.len());
             if z - at > long && let Some(begins) = table(&buf[at..z], long) {
                 let begins = at + begins;
-                out.extend_from_slice(&buf[at..begins]);
+                append_json(&mut out, &buf[at..begins], compact);
                 (said, at, seen) = (Some(Last::new()), begins, begins);
                 continue;
             }
@@ -228,16 +360,20 @@ pub fn lean(mut block: impl FnMut() -> Res<Option<Vec<u8>>>, long: usize) -> Res
                 break;
             }
             let part = &buf[at..z];
-            if part.len() > long && has(&part[..400], "\n      \"kind\": \"RecordDecl\"") { widths(part, &mut out) } else { out.extend_from_slice(part) }
+            if part.len() > long && has(&part[..400], "\n      \"kind\": \"RecordDecl\"") { widths(part, &mut out) } else { append_json(&mut out, part, compact) }
             (at, seen) = (z, z);
         }
     }
-    out.extend_from_slice(&buf[at..]);
+    append_json(&mut out, &buf[at..], compact);
     Ok(out)
 }
 
 /// What clang knows about a file. Clang writes it into a file, several times faster than into a pipe, and it is read at the same time.
 pub fn listing(cmd: &[OsString], root: &Path, work: &Path) -> Res<Vec<u8>> {
+    listing_inner(cmd, root, work, false)
+}
+
+fn listing_inner(cmd: &[OsString], root: &Path, work: &Path, compact: bool) -> Res<Vec<u8>> {
     let (file, errors, ended) = (work.join("ast.json"), work.join("listing.txt"), AtomicBool::new(false));
     let failed = |e: std::io::Error| format!("{}: {e}", file.display());
     let (out, err) = (std::fs::File::create(&file).map_err(failed)?, std::fs::File::create(&errors).map_err(failed)?);
@@ -248,7 +384,7 @@ pub fn listing(cmd: &[OsString], root: &Path, work: &Path) -> Res<Vec<u8>> {
             ended.store(true, SeqCst);
             done
         });
-        let text = lean(|| loop {
+        let text = lean_inner(|| loop {
             let over = ended.load(SeqCst); // asked before reading: what was written until then is there now
             let mut block = Vec::with_capacity(1 << 22);
             (&mut reader).take(1 << 22).read_to_end(&mut block).map_err(failed)?;
@@ -257,7 +393,7 @@ pub fn listing(cmd: &[OsString], root: &Path, work: &Path) -> Res<Vec<u8>> {
                 (_, true) => return Ok(None),
                 _ => std::thread::sleep(Duration::from_millis(5)),
             }
-        }, LONG_TABLE);
+        }, LONG_TABLE, compact);
         (clang.join().unwrap(), text)
     });
     drop(reader);

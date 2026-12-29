@@ -287,7 +287,7 @@ pub fn each<R: Send>(workers: usize, count: usize, f: impl Fn(usize) -> R + Sync
 }
 
 /// The sections of an object file: name, size, and where they stand in it.
-fn sections(raw: &[u8]) -> Vec<(usize, [u8; 8], usize)> {
+pub(crate) fn sections(raw: &[u8]) -> Vec<(usize, [u8; 8], usize)> {
     let count = u16::from_le_bytes([raw[2], raw[3]]) as usize;
     (0..count).map(|i| 20 + 40 * i).filter(|at| at + 40 <= raw.len()).map(|at| (at, raw[at..at + 8].try_into().unwrap(), u32::from_le_bytes(raw[at + 20..at + 24].try_into().unwrap()) as usize)).collect()
 }
