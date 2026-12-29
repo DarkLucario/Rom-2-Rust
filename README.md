@@ -1,5 +1,9 @@
 # Rom-2-Rust
 
+![Version](https://img.shields.io/badge/version-0.8-blue)
+![License](https://img.shields.io/badge/license-MIT-green)
+<a href="https://buymeacoffee.com/darklucario"><img src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black" alt="Buy Me a Coffee"></a>
+
 Turns a program into Rust in small pieces, and checks each piece against the original. It never changes the original and never decrypts anything.
 No games are included. Use only games that you may use.
 
