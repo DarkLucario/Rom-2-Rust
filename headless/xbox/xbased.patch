@@ -1,0 +1,1827 @@
+diff --git a/hw/xbox/hle/vk/back.c b/hw/xbox/hle/vk/back.c
+index a944da8..85e67ec 100644
+--- a/hw/xbox/hle/vk/back.c
++++ b/hw/xbox/hle/vk/back.c
+@@ -312,6 +312,18 @@ static uint64_t vis_count(uint32_t slot)
+         }
+         g_vis.late++;
+         n = 0;
++        if (nc_sim_on) {                /* it may never come (zcheck.c): waited for half a second, then told */
++            for (unsigned i = 0; i < 500 && r == VK_NOT_READY; i++) {
++                nc_sim_host_ms(1);
++                r = T.vkGetQueryPoolResults(g_hvk.dev, g_vis.pool, slot, 1, sizeof(n), &n, sizeof(n),
++                                            VK_QUERY_RESULT_64_BIT);
++            }
++            if (r != VK_SUCCESS) {
++                nc_sim_doubt("count");
++                return 640 * 480;       /* seen */
++            }
++            return n;
++        }
+         r = T.vkGetQueryPoolResults(g_hvk.dev, g_vis.pool, slot, 1, sizeof(n), &n, sizeof(n),
+                                     VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+     }
+diff --git a/hw/xbox/hle/vk/display.c b/hw/xbox/hle/vk/display.c
+index 17a2be9..f1449a5 100644
+--- a/hw/xbox/hle/vk/display.c
++++ b/hw/xbox/hle/vk/display.c
+@@ -9,6 +9,8 @@
+ #include "hw/xbox/hle/vk/display.h"
+ #include "hw/xbox/hle/vk/back_int.h"
+ 
++#include <stdlib.h>
++
+ #define T (g_hvk.t)
+ 
+ enum { SLOT_FREE = 0, SLOT_PENDING, SLOT_READY, SLOT_FRONT };
+@@ -616,6 +618,104 @@ bool hle_disp_front(HleDispLook *l)
+     return s != NULL;
+ }
+ 
++/* The picture shown now, as the presenter would show it but in the console's
++ * own size: a copy made on the GPU and waited for, through the ramp. */
++uint8_t *hle_disp_read(uint32_t *w, uint32_t *h)
++{
++    if (!hle_atomic_load_acquire(&g_disp.inited)) {
++        return NULL;
++    }
++    hle_mutex_lock(&g_disp.lock);
++    HleDispSlot *s = shown_slot();
++    const uint64_t value = s ? s->value : 0;
++    if (s) {
++        s->held = true;
++    }
++    hle_mutex_unlock(&g_disp.lock);
++    if (!s) {
++        return NULL;
++    }
++    hle_tl_wait(value);
++    *w = g_disp.w;
++    *h = g_disp.h;
++    const VkDeviceSize size = (VkDeviceSize)*w * *h * 4;
++    VkBuffer buf = VK_NULL_HANDLE;
++    VkDeviceMemory mem = VK_NULL_HANDLE;
++    VkCommandPool pool = VK_NULL_HANDLE;
++    VkCommandBuffer cb = VK_NULL_HANDLE;
++    VkFence fence = VK_NULL_HANDLE;
++    void *map = NULL;
++    uint8_t *rgb = NULL;
++    const VkBufferCreateInfo bci = { .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size,
++                                     .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT };
++    const VkCommandPoolCreateInfo pci = { .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
++                                          .queueFamilyIndex = g_hvk.qfam };
++    VkCommandBufferAllocateInfo cai = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
++                                        .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1 };
++    const VkFenceCreateInfo fci = { .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
++    const VkCommandBufferBeginInfo bi = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
++                                          .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
++    if (T.vkCreateBuffer(g_hvk.dev, &bci, NULL, &buf) != VK_SUCCESS) {
++        goto out;
++    }
++    VkMemoryRequirements mr;
++    T.vkGetBufferMemoryRequirements(g_hvk.dev, buf, &mr);
++    const int mt = hle_vk_memtype(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
++                                  VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0);
++    const VkMemoryAllocateInfo mai = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
++                                       .allocationSize = mr.size, .memoryTypeIndex = (uint32_t)mt };
++    if (mt < 0 || T.vkAllocateMemory(g_hvk.dev, &mai, NULL, &mem) != VK_SUCCESS ||
++        T.vkBindBufferMemory(g_hvk.dev, buf, mem, 0) != VK_SUCCESS ||
++        T.vkMapMemory(g_hvk.dev, mem, 0, VK_WHOLE_SIZE, 0, &map) != VK_SUCCESS ||
++        T.vkCreateCommandPool(g_hvk.dev, &pci, NULL, &pool) != VK_SUCCESS ||
++        (cai.commandPool = pool, T.vkAllocateCommandBuffers(g_hvk.dev, &cai, &cb)) != VK_SUCCESS ||
++        T.vkCreateFence(g_hvk.dev, &fci, NULL, &fence) != VK_SUCCESS ||
++        T.vkBeginCommandBuffer(cb, &bi) != VK_SUCCESS) {
++        goto out;
++    }
++    hle_img_barrier(cb, s->img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
++                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
++    const VkBufferImageCopy r = { .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
++                                  .imageExtent = { *w, *h, 1 } };
++    T.vkCmdCopyImageToBuffer(cb, s->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buf, 1, &r);
++    hle_img_barrier(cb, s->img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
++                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
++    T.vkEndCommandBuffer(cb);
++    const VkSubmitInfo si = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb };
++    hle_vk_queue_lock();
++    const bool ok = T.vkQueueSubmit(g_hvk.queue, 1, &si, fence) == VK_SUCCESS;
++    hle_vk_queue_unlock();
++    if (ok && T.vkWaitForFences(g_hvk.dev, 1, &fence, VK_TRUE, 10000000000ull) == VK_SUCCESS) {
++        uint8_t ramp[3][256];
++        bool identity = true;
++        uint32_t gen;
++        hle_disp_gamma(ramp, &identity, &gen);
++        rgb = malloc((size_t)*w * *h * 3);
++        const uint8_t *from = map;
++        for (size_t i = 0; i < (size_t)*w * *h; i++) {
++            for (int c = 0; c < 3; c++) {
++                const uint8_t v = from[4 * i + (size_t)c];
++                rgb[3 * i + (size_t)c] = identity ? v : ramp[c][v];
++            }
++        }
++    }
++out:
++    if (fence) {
++        T.vkDestroyFence(g_hvk.dev, fence, NULL);
++    }
++    if (pool) {
++        T.vkDestroyCommandPool(g_hvk.dev, pool, NULL);
++    }
++    if (buf) {
++        T.vkDestroyBuffer(g_hvk.dev, buf, NULL);
++    }
++    if (mem) {
++        T.vkFreeMemory(g_hvk.dev, mem, NULL);
++    }
++    hle_disp_release((int)(s - g_disp.s));
++    return rgb;
++}
++
+ bool hle_disp_gamma(uint8_t rgb[3][256], bool *identity, uint32_t *gen)
+ {
+     const uint32_t s0 = hle_atomic_load_acquire(&g_gamma.seq);
+diff --git a/hw/xbox/hle/vk/pipeasync.c b/hw/xbox/hle/vk/pipeasync.c
+index 28fd488..2fbbe6d 100644
+--- a/hw/xbox/hle/vk/pipeasync.c
++++ b/hw/xbox/hle/vk/pipeasync.c
+@@ -444,6 +444,10 @@ bool hle_pipe_wait(uint64_t hash, int64_t until)
+             return false;
+         }
+ #if defined(__x86_64__) || defined(__i386__)
++        if (nc_sim_on) {
++            nc_sim_sleep(1000);
++            continue;
++        }
+         __builtin_ia32_pause();
+ #elif defined(__aarch64__)
+         __asm__ volatile("yield");
+diff --git a/hw/xbox/hle/vk/timeline.c b/hw/xbox/hle/vk/timeline.c
+index 2e5ab6d..89221c3 100644
+--- a/hw/xbox/hle/vk/timeline.c
++++ b/hw/xbox/hle/vk/timeline.c
+@@ -339,7 +339,7 @@ static void *watch_thread(void *opaque)
+             hle_event_wait(&g_tl.ev);
+             continue;
+         }
+-        uint64_t want = done + 1;
++        uint64_t want = nc_sim_on ? hle_atomic_read(&g_tl.submitted) : done + 1;
+         VkResult r = hle_tl_sem_wait(g_tl.sem, want, 100 * 1000 * 1000ull);
+         if (r == VK_TIMEOUT) {
+             if (++g_tl.timeouts % 10 == 0) {
+@@ -355,6 +355,9 @@ static void *watch_thread(void *opaque)
+         }
+         uint64_t v = 0;
+         T.vkGetSemaphoreCounterValue(g_hvk.dev, g_tl.sem, &v);
++        if (nc_sim_on) {
++            v = want;               /* all there is was waited for */
++        }
+         done = v;
+         publish(v);
+         if (g_tl.on_complete) {
+@@ -447,6 +450,19 @@ bool hle_tl_wait_for(uint64_t value, uint64_t ns)
+     if (hle_tl_completed() >= value) {
+         return true;
+     }
++    /* (nc_sim_on: what isn't submitted yet another thread submits meanwhile,
++     * and what is, all of it, is waited for: the host's GPU is never seen half done) */
++    while (nc_sim_on && nc_sim_me() && hle_tl_submitted() < value) {
++        if (ns < 50000) {
++            return false;
++        }
++        nc_sim_sleep(50000);
++        ns -= 50000;
++    }
++    if (nc_sim_on && nc_sim_me()) {
++        value = hle_tl_submitted();
++        ns = 10000000000ull;
++    }
+     uint32_t pa = hle_hitch_enter(HLE_ACT_GPU);
+     const VkResult r = hle_tl_sem_wait(g_tl.sem, value, ns);
+     if (r != VK_SUCCESS && r != VK_TIMEOUT) {
+@@ -454,6 +470,9 @@ bool hle_tl_wait_for(uint64_t value, uint64_t ns)
+     }
+     uint64_t v = 0;
+     T.vkGetSemaphoreCounterValue(g_hvk.dev, g_tl.sem, &v);
++    if (nc_sim_on && nc_sim_me()) {
++        v = value;
++    }
+     publish(v);
+     hle_hitch_leave(pa);
+     return hle_tl_completed() >= value;
+diff --git a/hw/xbox/hle/vk/zcheck.c b/hw/xbox/hle/vk/zcheck.c
+index 24bd981..889010b 100644
+--- a/hw/xbox/hle/vk/zcheck.c
++++ b/hw/xbox/hle/vk/zcheck.c
+@@ -615,6 +615,15 @@ static void *check_thread(void *arg)
+ 
+ void hle_zcheck_start(void)
+ {
++    if (nc_sim_on) {
++        /* no check: AMD's driver for Windows loses every count for seconds at a
++         * time (26.10.32), and a run has to be as the next one. Its answers there */
++        g_hvk.caps.zsteps = 0;
++        g_hvk.caps.w_repeats = true;
++        g_hvk.caps.bias_unit = 1.0f;
++        g_hvk.caps.bias_unit16 = 2.0f;
++        return;
++    }
+     g_zc.on = true;
+     hle_thread_create(&g_zc.th, "hle.zcheck", check_thread, NULL, HLE_THREAD_JOINABLE);
+ }
+diff --git a/native/CMakeLists.txt b/native/CMakeLists.txt
+index 9b0bb69..771acbb 100644
+--- a/native/CMakeLists.txt
++++ b/native/CMakeLists.txt
+@@ -187,7 +187,7 @@ elseif(NC_MACOS)
+       compat/macos/macos.c)
+   set(NC_SYS_LIBS pthread m resolv)   # (resolv: libslirp's DNS servers, res_ninit)
+ else()
+-  set(NC_PLATFORM_SOURCES core/vm.c core/vm_win.cpp core/fault_win.c compat/win/win.c)
++  set(NC_PLATFORM_SOURCES core/vm.c core/vm_win.cpp core/fault_win.c compat/win/win.c compat/win/sim.c)
+   if(NC_WIN_A64)
+     list(APPEND NC_PLATFORM_SOURCES core/jmp_a64.c)
+   else()
+@@ -425,7 +425,7 @@ if(NC_A64)
+   target_include_directories(a64diff PRIVATE "${NC_REPO}")
+   target_link_libraries(a64diff PRIVATE nc_zydis)
+   if(WIN32)
+-    target_sources(a64diff PRIVATE compat/win/win.c)
++    target_sources(a64diff PRIVATE compat/win/win.c compat/win/sim.c)
+     target_link_libraries(a64diff PRIVATE ws2_32 iphlpapi winmm bcrypt synchronization)
+   else()
+     target_link_libraries(a64diff PRIVATE m)
+diff --git a/native/app/ui/config.c b/native/app/ui/config.c
+index b36e2ad..fd84668 100644
+--- a/native/app/ui/config.c
++++ b/native/app/ui/config.c
+@@ -479,6 +479,10 @@ const char *cfg_data_dir(void)
+     if (dir[0]) {
+         return dir;
+     }
++    if (nc_sim_home()) {
++        snprintf(dir, sizeof(dir), "%s", nc_sim_home());
++        return dir;
++    }
+     const char *exe = cfg_exe_dir();
+     char probe[1100];
+     snprintf(probe, sizeof(probe), "%sportable.txt", exe);
+diff --git a/native/app/win_main.c b/native/app/win_main.c
+index 82c6f13..cb162b3 100644
+--- a/native/app/win_main.c
++++ b/native/app/win_main.c
+@@ -521,7 +521,9 @@ static struct {
+ static void *gpu_early_thread(void *arg)
+ {
+     (void)arg;
++    nc_sim_enter(false);
+     g_gpu_early.ok = nc_hle_gpu_init(g_gpu_early.why, sizeof(g_gpu_early.why));
++    nc_sim_leave();
+     return NULL;
+ }
+ 
+@@ -669,6 +671,7 @@ static pthread_t g_core_thread;
+ static void *core_thread(void *arg)
+ {
+     (void)arg;
++    nc_sim_enter(true);
+     nc_win_thread_name("vcpu");
+     nc_win_thread_priority(1);
+     nc_disc_run_thread();
+@@ -681,6 +684,7 @@ static void *core_thread(void *arg)
+             nc_hle_set_fatal(NC_FATAL_BOOT, "The game stopped while starting.");
+         }
+         SDL_SetAtomicInt(&g_core_state, -1);
++        nc_sim_leave();
+         return NULL;
+     }
+     SDL_SetAtomicInt(&g_core_state, 1);
+@@ -690,6 +694,7 @@ static void *core_thread(void *arg)
+     nc_core_run(&g_core);
+     nc_log("xbased-app", "core: stopped");
+     SDL_SetAtomicInt(&g_core_state, -1);
++    nc_sim_leave();
+     return NULL;
+ }
+ 
+@@ -758,6 +763,11 @@ static void kinds_update(void)
+ 
+ static void pads_changed(void)
+ {
++    if (nc_sim_on) {                    /* the orders' controller alone, whatever the PC has */
++        g_pad_mask = 1;
++        nc_dev_ohci_set_pads(1);
++        return;
++    }
+     kinds_update();
+     const uint64_t now = SDL_GetTicks();
+     unsigned mask = 0;
+@@ -3933,8 +3943,24 @@ static int game_run(SDL_Window *win, bool xbox_dash, const char *disc, bool agai
+     pthread_attr_init(&attr);
+     pthread_attr_setstacksize(&attr, 16u << 20);
+     pthread_create(&g_core_thread, &attr, core_thread, NULL);
++    nc_sim_leave();
+     pthread_attr_destroy(&attr);
+     nc_osd_set_vcpu(g_core_thread);
++    if (nc_sim_on) {
++        /* the game alone: the window shows nothing and asks nothing of it
++         * (sim.c ends the process) */
++        while (SDL_GetAtomicInt(&g_core_state) >= 0) {
++            SDL_Event ev;
++            while (SDL_PollEvent(&ev)) {
++            }
++            SDL_Delay(20);
++        }
++        if (!g_core.kernel.relaunch) {
++            nc_sim_over(g_core.kernel.quit && !nc_hle_fatal() ? 4 : 3);
++        }
++        nc_sim_enter(false);            /* the title's next program: from here on in turn with the others */
++        run_next(NEXT_AGAIN, "relaunch");
++    }
+ 
+     bool paused = false, minimized = false, focused = true, told = false;
+     uint64_t raise_at = 0;
+@@ -4554,7 +4580,7 @@ static SDL_Window *window_up(bool game)
+         nc_log("xbased-app", "no GPU device: %s; the dashboard on a renderer of its own, no game can run", why);
+     } else if (!nc_present_init() || !ui_init_overlay(fonts, ov_present, ov_size)) {
+         nc_log("xbased-app", "no presenter: the dashboard on a renderer of its own, no game can run");
+-    } else {
++    } else if (!nc_sim_on) {
+ #if defined(_WIN32) && !defined(XBASED_UWP)
+         nc_present_prepare_start(&g_nw);
+ #endif
+@@ -4634,6 +4660,7 @@ int main(int argc, char *argv[])
+ #endif
+ #endif
+ {
++    nc_sim_init();
+ #ifndef XBASED_UWP
+     if (!cpu_ok()) {
+         return 1;
+@@ -4815,7 +4842,9 @@ int main(int argc, char *argv[])
+     if (!win) {
+         app_exit(1);
+     }
+-    nc_vsync_start(g_nw.hwnd);
++    if (!nc_sim_on) {
++        nc_vsync_start(g_nw.hwnd);
++    }
+     nc_auto_init(g_data_dir, save_state, load_state);
+     nc_auto_set_dash(quit_to_dash);
+ #ifdef XBASED_DEVCTL
+diff --git a/native/compat/win/include/nc_sim.h b/native/compat/win/include/nc_sim.h
+new file mode 100644
+index 0000000..598b6cd
+--- /dev/null
++++ b/native/compat/win/include/nc_sim.h
+@@ -0,0 +1,102 @@
++/*
++ * xbased, repeatable runs: one of the core's threads at a time, on a clock
++ * that counts the guest's instructions (compat/win/sim.c).
++ *
++ * Off (nc_sim_on false) everything is as without it. On, the threads the
++ * core starts are "managed": they change places only where one waits, so in
++ * the same order each run, and every clock they read is the guest's count.
++ */
++#ifndef NC_SIM_H
++#define NC_SIM_H
++
++#include <pthread.h>
++#include <semaphore.h>
++#include <stdbool.h>
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++extern bool nc_sim_on;
++/* Reads the orders (XBASED_SIM names the file); the process's first thing. */
++void nc_sim_init(void);
++/* The calling thread managed from here on; guest: the guest's CPU's. The
++ * clock runs while one that entered so is there. */
++void nc_sim_enter(bool guest);
++void nc_sim_leave(void);
++bool nc_sim_me(void);
++/* The folder for settings, saves and the log (NULL: as without this) */
++const char *nc_sim_home(void);
++/* The process ends: 3 on an error, 4 as the title says so */
++void nc_sim_over(int code);
++/* true once: the title starts itself again now (a test's order) */
++bool nc_sim_again(void);
++
++/* The guest's cycles (733.33 MHz) and the same as nanoseconds */
++uint64_t nc_sim_cycles(void);
++uint64_t nc_sim_ns(void);
++/* The translated code's counters: *left goes down, the time is *end - *left */
++extern int64_t *nc_sim_left;
++extern uint64_t *nc_sim_end;
++void nc_sim_place(int64_t *left, uint64_t *end);
++void nc_sim_unplace(void);              /* before their memory goes */
++/* The guest's slice is over: the others' turn, then a new one */
++void nc_sim_slice(void);
++/* The guest leaves its code at the next block (an interrupt for it) */
++void nc_sim_cut(void);
++
++/* Something came that another run may not have */
++void nc_sim_doubt(const char *what);
++void nc_sim_host_ms(unsigned ms);       /* the PC's time, not the guest's */
++void nc_sim_sleep(uint64_t ns);
++int nc_sim_cond_until(pthread_cond_t *c, pthread_mutex_t *m, uint64_t due_ns);
++
++/* The orders */
++typedef struct NcSimPad {
++    uint16_t buttons;
++    uint8_t analog[8];
++    int16_t stick[4];
++} NcSimPad;
++bool nc_sim_pad(NcSimPad *p);
++void nc_sim_run_start(void);            /* the title's first instruction is next */
++void nc_sim_sound(const void *samples, int bytes);
++/* The keeper's, in the HLE: the picture shown now as RGB, malloc'd */
++uint8_t *hle_disp_read(uint32_t *w, uint32_t *h);
++uint8_t *hle_pa_ptr(uint32_t pa, uint32_t n);
++
++int nc_sim_create(pthread_t *t, const pthread_attr_t *a, void *(*fn)(void *), void *arg);
++int nc_sim_join(pthread_t t, void **ret);
++int nc_sim_lock(pthread_mutex_t *m);
++int nc_sim_trylock(pthread_mutex_t *m);
++int nc_sim_unlock(pthread_mutex_t *m);
++int nc_sim_cond_wait(pthread_cond_t *c, pthread_mutex_t *m);
++int nc_sim_signal(pthread_cond_t *c);
++int nc_sim_broadcast(pthread_cond_t *c);
++int nc_sim_sem_wait(sem_t *s);
++int nc_sim_sem_trywait(sem_t *s);
++int nc_sim_sem_timedwait(sem_t *s, const struct timespec *ts);
++int nc_sim_sem_post(sem_t *s);
++int nc_sim_yield(void);
++
++#ifndef NC_SIM_REAL
++#define pthread_create nc_sim_create
++#define pthread_join nc_sim_join
++#define pthread_mutex_lock nc_sim_lock
++#define pthread_mutex_trylock nc_sim_trylock
++#define pthread_mutex_unlock nc_sim_unlock
++#define pthread_cond_wait nc_sim_cond_wait
++#define pthread_cond_signal nc_sim_signal
++#define pthread_cond_broadcast nc_sim_broadcast
++#define sem_wait nc_sim_sem_wait
++#define sem_trywait nc_sim_sem_trywait
++#define sem_timedwait nc_sim_sem_timedwait
++#define sem_post nc_sim_sem_post
++#define sched_yield nc_sim_yield
++#endif
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif
+diff --git a/native/compat/win/include/nc_win_posix.h b/native/compat/win/include/nc_win_posix.h
+index 8d5c034..8325772 100644
+--- a/native/compat/win/include/nc_win_posix.h
++++ b/native/compat/win/include/nc_win_posix.h
+@@ -194,6 +194,8 @@ int nc_cond_timedwait(pthread_cond_t *c, pthread_mutex_t *m, const struct timesp
+ #define clock_nanosleep nc_clock_nanosleep
+ #define pthread_cond_timedwait nc_cond_timedwait
+ 
++#include "nc_sim.h"
++
+ /* Signals the core names; the faults themselves come through a vectored
+  * exception handler (compat/win/win.c). */
+ #ifndef SIGBUS
+diff --git a/native/compat/win/sim.c b/native/compat/win/sim.c
+new file mode 100644
+index 0000000..fb7a090
+--- /dev/null
++++ b/native/compat/win/sim.c
+@@ -0,0 +1,861 @@
++/*
++ * xbased, repeatable runs (nc_sim.h).
++ *
++ * One token goes round the managed threads: ready ones take it in the order
++ * they became ready, and whoever has it keeps it until it waits (a lock
++ * another one holds, a condition, a semaphore, a sleep, a thread's end) or,
++ * for the guest's CPU, until its slice of instructions is used up. With
++ * nobody ready the clock jumps to the first deadline. The time others take
++ * on the host counts nothing.
++ */
++#include <windows.h>
++#define NC_SIM_REAL
++#include "nc_sim.h"
++#undef pthread_create
++#undef pthread_join
++#undef pthread_mutex_lock
++#undef pthread_mutex_trylock
++#undef pthread_mutex_unlock
++#undef pthread_cond_wait
++#undef pthread_cond_signal
++#undef pthread_cond_broadcast
++#undef sem_wait
++#undef sem_trywait
++#undef sem_timedwait
++#undef sem_post
++#undef sched_yield
++#include <errno.h>
++#include <sched.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++void nc_log(const char *tag, const char *fmt, ...);
++
++#define NEVER UINT64_MAX
++#define SLICE_MOST 733333       /* a millisecond */
++#define SLICE_BUSY 4000         /* others are ready */
++#define SLICE_LEAST 600         /* over a block's most instructions */
++#define REAL_S 1600000000ull    /* CLOCK_REALTIME at the clock's 0, s */
++#define HELD_MOST 32
++
++typedef struct Th {
++    struct Th *next;            /* in the ready or the waiting list */
++    volatile LONG go;
++    bool guest, main, done, joined, timed_out;
++    const void *on;             /* what it waits for */
++    uint64_t due;
++    const void *held[HELD_MOST];
++    unsigned nheld;
++    pthread_t pt;
++    void *(*fn)(void *);
++    void *arg, *ret;
++    struct Th *all;
++} Th;
++
++typedef struct List {
++    Th *head, *tail;
++} List;
++
++bool nc_sim_on;
++static uint64_t g_t0;           /* the title's start, ns */
++static SRWLOCK L = SRWLOCK_INIT;
++static List g_ready, g_waiting;
++static Th *g_cur, *g_all;
++/* What reached the managed threads from others: wakes, locks waited for.
++ * A run is only sure to be like the next one with none after its start. */
++static unsigned g_outside;
++static const char *g_outside_who = "";
++static unsigned g_mains;        /* threads the clock runs for */
++static __thread Th *me;
++static bool g_cut;              /* an interrupt waits: no slice till it is taken */
++static volatile LONG g_again;   /* the title starts itself again (for tests) */
++
++static int64_t g_left0;
++static uint64_t g_end0 = 733333333333ull;   /* a clock of 0 means "none" in places */
++int64_t *nc_sim_left = &g_left0;
++uint64_t *nc_sim_end = &g_end0;
++
++uint64_t nc_sim_cycles(void)
++{
++    return *nc_sim_end - (uint64_t)*nc_sim_left;
++}
++
++static uint64_t ns_of(uint64_t c)
++{
++    return (uint64_t)((unsigned __int128)c * 15 / 11);
++}
++
++static uint64_t cycles_of(uint64_t ns)      /* the first count whose time is ns or later */
++{
++    return (uint64_t)(((unsigned __int128)ns * 11 + 14) / 15);
++}
++
++/* A thread that looks at the clock until it says something else gets there:
++ * each look takes a little. */
++uint64_t nc_sim_ns(void)
++{
++    if (me) {
++        *nc_sim_end += 8;
++    }
++    return ns_of(nc_sim_cycles());
++}
++
++void nc_sim_place(int64_t *left, uint64_t *end)
++{
++    *left = *nc_sim_left;
++    *end = *nc_sim_end;
++    nc_sim_left = left;
++    nc_sim_end = end;
++}
++
++void nc_sim_unplace(void)
++{
++    if (nc_sim_left != &g_left0) {
++        nc_sim_place(&g_left0, &g_end0);
++        g_cut = false;
++    }
++}
++
++bool nc_sim_me(void)
++{
++    return me != NULL;
++}
++
++/* the time stays, the count left is n */
++static void leave_left(int64_t n)
++{
++    const uint64_t now = nc_sim_cycles();
++    *nc_sim_left = n;
++    *nc_sim_end = now + (uint64_t)n;
++}
++
++static void add(List *l, Th *t)
++{
++    t->next = NULL;
++    if (l->tail) {
++        l->tail->next = t;
++    } else {
++        l->head = t;
++    }
++    l->tail = t;
++}
++
++static void take(List *l, Th *t)
++{
++    Th *prev = NULL;
++    for (Th *p = l->head; p; prev = p, p = p->next) {
++        if (p == t) {
++            *(prev ? &prev->next : &l->head) = t->next;
++            if (l->tail == t) {
++                l->tail = prev;
++            }
++            return;
++        }
++    }
++}
++
++static void hand(Th *t)
++{
++    g_cur = t;
++    InterlockedExchange(&t->go, 1);
++    WakeByAddressSingle((void *)&t->go);
++}
++
++static void make_ready(Th *t, bool late)
++{
++    take(&g_waiting, t);
++    t->on = NULL;
++    t->timed_out = late;
++    add(&g_ready, t);
++    if (me && me->guest && g_cur == me && *nc_sim_left > SLICE_BUSY) {
++        leave_left(SLICE_BUSY);
++    }
++}
++
++/* the waiting ones whose time has come, the earliest first */
++static uint64_t wake_due(void)
++{
++    const uint64_t now = ns_of(nc_sim_cycles());
++    for (;;) {
++        Th *first = NULL;
++        for (Th *t = g_waiting.head; t; t = t->next) {
++            if (t->due != NEVER && (!first || t->due < first->due)) {
++                first = t;
++            }
++        }
++        if (!first || first->due > now) {
++            return first ? first->due : NEVER;
++        }
++        make_ready(first, true);
++    }
++}
++
++/* L held: the next one's turn. NULL: nobody can go on. */
++static Th *next_one(void)
++{
++    for (;;) {
++        const uint64_t due = g_mains ? wake_due() : NEVER;
++        Th *t = g_ready.head;
++        if (t) {
++            take(&g_ready, t);
++            return t;
++        }
++        if (due == NEVER) {
++            return NULL;
++        }
++        const uint64_t now = nc_sim_cycles(), then = cycles_of(due);
++        if (then > now) {
++            *nc_sim_end += then - now;
++        }
++    }
++}
++
++static void wait_turn(Th *t)
++{
++    for (int i = 0; i < 3000 && !t->go; i++) {
++        YieldProcessor();
++    }
++    LONG none = 0;
++    while (!t->go) {
++        WaitOnAddress((void *)&t->go, &none, sizeof(none), INFINITE);
++    }
++    InterlockedExchange(&t->go, 0);
++}
++
++static void new_slice(void)
++{
++    if (g_cut) {
++        leave_left(0);
++        return;
++    }
++    int64_t n = SLICE_MOST;
++    if (g_ready.head) {
++        n = SLICE_BUSY;
++    } else {
++        const uint64_t now = ns_of(nc_sim_cycles());
++        for (Th *t = g_waiting.head; t; t = t->next) {
++            if (t->due != NEVER) {
++                const uint64_t d = t->due > now ? t->due - now : 0;
++                n = d < 1000000 && (int64_t)cycles_of(d) < n ? (int64_t)cycles_of(d) : n;
++            }
++        }
++    }
++    leave_left(n < SLICE_LEAST ? SLICE_LEAST : n);
++}
++
++/* L held and let go: this thread is in a list (or done), another one goes on;
++ * back when it is this one's turn. */
++static void turn(void)
++{
++    Th *t = next_one();
++    if (t == me) {
++        g_cur = me;
++        ReleaseSRWLockExclusive(&L);
++    } else {
++        if (t) {
++            hand(t);
++        } else {
++            g_cur = NULL;
++        }
++        ReleaseSRWLockExclusive(&L);
++        if (me->done) {
++            return;
++        }
++        wait_turn(me);
++    }
++    if (me->guest) {
++        AcquireSRWLockExclusive(&L);
++        new_slice();
++        ReleaseSRWLockExclusive(&L);
++    }
++}
++
++/* L held: somebody made ready by a thread that isn't managed */
++static void kick(void)
++{
++    if (!g_cur) {
++        Th *t = next_one();
++        if (t) {
++            hand(t);
++        }
++    }
++}
++
++/* waits for on (NULL: the time alone); true: woken, false: the time came */
++static bool block(const void *on, uint64_t due)
++{
++    me->on = on;
++    me->due = due;
++    me->timed_out = false;
++    add(&g_waiting, me);
++    turn();
++    return !me->timed_out;
++}
++
++static void outside(const char *who)
++{
++    if (g_t0) {
++        g_outside++;
++        g_outside_who = who;
++    }
++}
++
++void nc_sim_host_ms(unsigned ms)
++{
++    Sleep(ms);
++}
++
++void nc_sim_doubt(const char *what)
++{
++    AcquireSRWLockExclusive(&L);
++    outside(what);
++    ReleaseSRWLockExclusive(&L);
++}
++
++static void wake(const void *on, bool every)
++{
++    for (Th *t = g_waiting.head, *n; t; t = n) {
++        n = t->next;
++        if (t->on == on) {
++            if (!me) {
++                outside("wake");
++            }
++            make_ready(t, false);
++            if (!every) {
++                break;
++            }
++        }
++    }
++    kick();
++}
++
++static Th *new_th(void)
++{
++    Th *t = calloc(1, sizeof(*t));
++    t->all = g_all;
++    g_all = t;
++    return t;
++}
++
++void nc_sim_enter(bool guest)
++{
++    if (!nc_sim_on) {
++        return;
++    }
++    if (me) {                           /* started by one of ours (a title's next program) */
++        AcquireSRWLockExclusive(&L);
++        g_mains += !me->main;
++        me->main = true;
++        me->guest = guest;
++        if (guest) {
++            new_slice();
++        }
++        ReleaseSRWLockExclusive(&L);
++        return;
++    }
++    AcquireSRWLockExclusive(&L);
++    while (g_mains || g_cur || g_ready.head) {  /* the ones before it come to rest first: always the same way */
++        ReleaseSRWLockExclusive(&L);
++        Sleep(1);
++        AcquireSRWLockExclusive(&L);
++    }
++    Th *t = new_th();
++    t->guest = guest;
++    t->main = true;
++    t->pt = pthread_self();
++    g_mains++;
++    add(&g_ready, t);
++    kick();
++    ReleaseSRWLockExclusive(&L);
++    wait_turn(t);
++    me = t;
++    if (guest) {
++        AcquireSRWLockExclusive(&L);
++        new_slice();
++        ReleaseSRWLockExclusive(&L);
++    }
++}
++
++void nc_sim_leave(void)
++{
++    if (!me) {
++        return;
++    }
++    AcquireSRWLockExclusive(&L);
++    me->done = true;
++    g_mains -= me->main;
++    wake(me, true);
++    turn();
++    me = NULL;
++}
++
++void nc_sim_slice(void)
++{
++    AcquireSRWLockExclusive(&L);
++    add(&g_ready, me);
++    turn();
++    AcquireSRWLockExclusive(&L);
++    g_cut = false;
++    new_slice();
++    ReleaseSRWLockExclusive(&L);
++}
++
++void nc_sim_cut(void)
++{
++    if (me) {
++        g_cut = true;
++        leave_left(0);
++    }
++}
++
++void nc_sim_sleep(uint64_t ns)
++{
++    AcquireSRWLockExclusive(&L);
++    if (!ns) {
++        add(&g_ready, me);
++        turn();
++    } else {
++        block(NULL, ns_of(nc_sim_cycles()) + ns);
++    }
++}
++
++int nc_sim_yield(void)
++{
++    if (!me) {
++        return sched_yield();
++    }
++    nc_sim_sleep(1000);
++    return 0;
++}
++
++/* ------------------------------------------------------------- threads */
++
++static void *run(void *p)
++{
++    Th *t = p;
++    wait_turn(t);
++    me = t;
++    t->ret = t->fn(t->arg);
++    void *ret = t->ret;
++    nc_sim_leave();
++    return ret;
++}
++
++int nc_sim_create(pthread_t *pt, const pthread_attr_t *a, void *(*fn)(void *), void *arg)
++{
++    if (!me) {
++        return pthread_create(pt, a, fn, arg);
++    }
++    AcquireSRWLockExclusive(&L);
++    Th *t = new_th();
++    t->fn = fn;
++    t->arg = arg;
++    const int r = pthread_create(pt, a, run, t);
++    if (r) {
++        t->done = t->joined = true;
++    } else {
++        t->pt = *pt;
++        make_ready(t, false);
++    }
++    ReleaseSRWLockExclusive(&L);
++    return r;
++}
++
++int nc_sim_join(pthread_t pt, void **ret)
++{
++    if (me) {
++        AcquireSRWLockExclusive(&L);
++        Th *t = g_all;
++        while (t && (t->joined || !pthread_equal(t->pt, pt))) {
++            t = t->all;
++        }
++        while (t && !t->done) {
++            block(t, NEVER);
++            AcquireSRWLockExclusive(&L);
++        }
++        if (t) {
++            t->joined = true;
++        }
++        ReleaseSRWLockExclusive(&L);
++    }
++    return pthread_join(pt, ret);
++}
++
++/* --------------------------------------------------------------- locks */
++
++static void hold(const void *m)
++{
++    if (me->nheld < HELD_MOST) {
++        me->held[me->nheld] = m;
++    }
++    me->nheld++;
++}
++
++static bool one_of_ours_holds(const void *m)
++{
++    for (Th *t = g_all; t; t = t->all) {
++        for (unsigned i = 0; !t->done && i < t->nheld && i < HELD_MOST; i++) {
++            if (t->held[i] == m) {
++                return true;
++            }
++        }
++    }
++    return false;
++}
++
++int nc_sim_lock(pthread_mutex_t *m)
++{
++    if (!me) {
++        return pthread_mutex_lock(m);
++    }
++    while (pthread_mutex_trylock(m)) {
++        AcquireSRWLockExclusive(&L);
++        if (one_of_ours_holds(m)) {
++            block(m, NEVER);
++            continue;
++        }
++        outside("lock");
++        ReleaseSRWLockExclusive(&L);
++        const int r = pthread_mutex_lock(m);
++        if (r) {
++            return r;
++        }
++        break;
++    }
++    hold(m);
++    return 0;
++}
++
++int nc_sim_trylock(pthread_mutex_t *m)
++{
++    const int r = pthread_mutex_trylock(m);
++    if (me && !r) {
++        hold(m);
++    }
++    return r;
++}
++
++/* waiters: a look at the list costs less than the lock around it */
++static void lock_free(const void *m)
++{
++    for (unsigned i = me->nheld < HELD_MOST ? me->nheld : HELD_MOST; i--;) {
++        if (me->held[i] == m) {
++            memmove(me->held + i, me->held + i + 1, (HELD_MOST - 1 - i) * sizeof(me->held[0]));
++            me->nheld--;
++            break;
++        }
++    }
++    for (Th *t = g_waiting.head; t; t = t->next) {
++        if (t->on == m) {
++            AcquireSRWLockExclusive(&L);
++            wake(m, true);
++            ReleaseSRWLockExclusive(&L);
++            break;
++        }
++    }
++}
++
++int nc_sim_unlock(pthread_mutex_t *m)
++{
++    const int r = pthread_mutex_unlock(m);
++    if (me) {
++        lock_free(m);
++    }
++    return r;
++}
++
++/* ---------------------------------------------- conditions, semaphores */
++
++int nc_sim_cond_until(pthread_cond_t *c, pthread_mutex_t *m, uint64_t due)
++{
++    nc_sim_unlock(m);
++    AcquireSRWLockExclusive(&L);
++    const bool woken = block(c, due);
++    nc_sim_lock(m);
++    return woken ? 0 : ETIMEDOUT;
++}
++
++int nc_sim_cond_wait(pthread_cond_t *c, pthread_mutex_t *m)
++{
++    return me ? nc_sim_cond_until(c, m, NEVER) : pthread_cond_wait(c, m);
++}
++
++static int signal_to(pthread_cond_t *c, bool every)
++{
++    if (nc_sim_on) {
++        AcquireSRWLockExclusive(&L);
++        wake(c, every);
++        ReleaseSRWLockExclusive(&L);
++    }
++    return every ? pthread_cond_broadcast(c) : pthread_cond_signal(c);
++}
++
++int nc_sim_signal(pthread_cond_t *c)
++{
++    return signal_to(c, false);
++}
++
++int nc_sim_broadcast(pthread_cond_t *c)
++{
++    return signal_to(c, true);
++}
++
++static int sem_until(sem_t *s, uint64_t due)
++{
++    for (;;) {
++        AcquireSRWLockExclusive(&L);
++        if (!sem_trywait(s)) {
++            ReleaseSRWLockExclusive(&L);
++            return 0;
++        }
++        if (!block(s, due)) {
++            errno = ETIMEDOUT;
++            return -1;
++        }
++    }
++}
++
++int nc_sim_sem_wait(sem_t *s)
++{
++    return me ? sem_until(s, NEVER) : sem_wait(s);
++}
++
++int nc_sim_sem_trywait(sem_t *s)
++{
++    return sem_trywait(s);
++}
++
++int nc_sim_sem_timedwait(sem_t *s, const struct timespec *ts)
++{
++    return me ? sem_until(s, ((uint64_t)ts->tv_sec - REAL_S) * 1000000000ull + (uint64_t)ts->tv_nsec)
++              : sem_timedwait(s, ts);
++}
++
++int nc_sim_sem_post(sem_t *s)
++{
++    const int r = sem_post(s);
++    if (nc_sim_on) {
++        AcquireSRWLockExclusive(&L);
++        wake(s, false);
++        ReleaseSRWLockExclusive(&L);
++    }
++    return r;
++}
++
++/* ---------------------------------------------------------- the orders */
++
++/* The file XBASED_SIM names, a line each:
++ *   out FOLDER              where everything goes
++ *   end FRAME               the run's end
++ *   shot FRAME / ram FRAME  FRAME.rgb (width, height, RGB), FRAME.ram
++ *   pad FRAME BUTTONS A B X Y BLACK WHITE LT RT LX LY RX RY
++ * A frame is a 60th of a second of the guest's clock from its first
++ * instruction on; lines in their frames' order. sound.raw: 48 kHz stereo. */
++typedef struct Order {
++    uint64_t frame;
++    char what;
++    NcSimPad pad;
++} Order;
++
++static Order *g_orders;
++static unsigned g_norders, g_next_pad;
++static char g_out[1024];
++static char g_home[1100];
++static FILE *g_sound;
++static uint64_t g_sound_bytes;
++static bool g_sound_gap;
++
++void nc_sim_init(void)
++{
++    const char *path = getenv("XBASED_SIM");
++    FILE *f = path ? fopen(path, "r") : NULL;
++    if (!f) {
++        return;
++    }
++    char line[1100];
++    while (fgets(line, sizeof(line), f)) {
++        Order o = {0};
++        unsigned long long n = 0;
++        unsigned b, a[8];
++        int s[4];
++        line[strcspn(line, "\r\n")] = 0;
++        if (!strncmp(line, "home ", 5)) {
++            snprintf(g_home, sizeof(g_home), "%s/", line + 5);
++            continue;
++        }
++        if (!strncmp(line, "out ", 4)) {
++            snprintf(g_out, sizeof(g_out), "%s", line + 4);
++            continue;
++        }
++        if (sscanf(line, "pad %llu %u %u %u %u %u %u %u %u %u %d %d %d %d", &n, &b, a, a + 1, a + 2, a + 3, a + 4,
++                   a + 5, a + 6, a + 7, s, s + 1, s + 2, s + 3) == 14) {
++            o.what = 'p';
++            o.pad.buttons = (uint16_t)b;
++            for (int i = 0; i < 8; i++) {
++                o.pad.analog[i] = (uint8_t)a[i];
++                o.pad.stick[i & 3] = (int16_t)s[i & 3];
++            }
++        } else if (sscanf(line, "shot %llu", &n) == 1) {
++            o.what = 's';
++        } else if (sscanf(line, "again %llu", &n) == 1) {
++            o.what = 'a';
++        } else if (sscanf(line, "ram %llu", &n) == 1) {
++            o.what = 'r';
++        } else if (sscanf(line, "end %llu", &n) == 1) {
++            o.what = 'e';
++        } else {
++            continue;
++        }
++        o.frame = n;
++        g_orders = realloc(g_orders, (g_norders + 1) * sizeof(o));
++        g_orders[g_norders++] = o;
++    }
++    fclose(f);
++    nc_sim_on = true;
++}
++
++const char *nc_sim_home(void)
++{
++    return g_home[0] ? g_home : NULL;
++}
++
++bool nc_sim_again(void)
++{
++    return g_again && InterlockedExchange(&g_again, 0);
++}
++
++static uint64_t frame_at(uint64_t frame)
++{
++    return g_t0 + frame * 1000000000ull / 60;
++}
++
++bool nc_sim_pad(NcSimPad *p)
++{
++    static NcSimPad now;
++    if (!nc_sim_on) {
++        return false;
++    }
++    const uint64_t t = ns_of(nc_sim_cycles());
++    for (; g_t0 && g_next_pad < g_norders; g_next_pad++) {
++        const Order *o = &g_orders[g_next_pad];
++        if (frame_at(o->frame) > t) {
++            break;
++        }
++        if (o->what == 'p') {
++            now = o->pad;
++        }
++    }
++    *p = now;
++    return true;
++}
++
++static FILE *out(const char *name)
++{
++    char p[1100];
++    snprintf(p, sizeof(p), "%s/%s", g_out, name);
++    return fopen(p, "wb");
++}
++
++static void say_frame(const char *name, uint64_t frame)
++{
++    FILE *f = out(name);
++    if (f) {
++        fprintf(f, "%llu %llu %u %s\n", (unsigned long long)frame, (unsigned long long)nc_sim_cycles(), g_outside,
++                g_outside_who);
++        fclose(f);
++    }
++}
++
++void nc_sim_over(int code)
++{
++    const uint64_t now = ns_of(nc_sim_cycles());
++    say_frame("done", g_t0 && now > g_t0 ? (now - g_t0) * 60 / 1000000000ull : 0);
++    fflush(NULL);
++    _exit(code);
++}
++
++static void *keeper(void *arg)
++{
++    for (unsigned i = 0; i < g_norders; i++) {
++        const Order *o = &g_orders[i];
++        if (o->what == 'p') {
++            continue;
++        }
++        for (;;) {                      /* a second at a time: the runner sees that it goes on */
++            const uint64_t at = frame_at(o->frame), now = ns_of(nc_sim_cycles());
++            if (at <= now) {
++                break;
++            }
++            const uint64_t beat = frame_at((now - g_t0) * 60 / 1000000000ull / 60 * 60 + 60);
++            nc_sim_sleep((beat < at ? beat : at) - now);
++            if (beat <= at) {
++                say_frame("now", (ns_of(nc_sim_cycles()) - g_t0) * 60 / 1000000000ull);
++            }
++        }
++        char name[40];
++        if (o->what == 'a') {
++            InterlockedExchange(&g_again, 1);
++        } else if (o->what == 's') {
++            uint32_t wh[2] = {0, 0};
++            uint8_t *rgb = hle_disp_read(&wh[0], &wh[1]);
++            snprintf(name, sizeof(name), "%06llu.rgb", (unsigned long long)o->frame);
++            FILE *f = out(name);
++            if (f) {
++                fwrite(wh, 4, 2, f);
++                fwrite(rgb ? rgb : (uint8_t *)"", 3, rgb ? (size_t)wh[0] * wh[1] : 0, f);
++                fclose(f);
++            }
++            free(rgb);
++        } else if (o->what == 'r') {
++            snprintf(name, sizeof(name), "%06llu.ram", (unsigned long long)o->frame);
++            FILE *f = out(name);
++            const uint8_t *ram = hle_pa_ptr(0, 64u << 20);
++            if (f) {
++                fwrite(ram, 1, ram ? 64u << 20 : 0, f);
++                fclose(f);
++            }
++        } else {
++            say_frame("done", o->frame);
++            fflush(NULL);
++            _exit(0);
++        }
++    }
++    return arg;
++}
++
++void nc_sim_run_start(void)
++{
++    if (!nc_sim_on) {
++        return;
++    }
++    if (g_t0) {                         /* the title's next program: its sound starts later */
++        g_sound_gap = true;
++        return;
++    }
++    g_t0 = ns_of(nc_sim_cycles());
++    pthread_t t;
++    nc_sim_create(&t, NULL, keeper, NULL);
++    nc_log("xbased-sim", "one thread at a time, on the game's own clock");
++}
++
++/* The sound the device takes now; silence before the first of it. */
++void nc_sim_sound(const void *samples, int bytes)
++{
++    if (!g_sound || g_sound_gap) {
++        g_sound = g_sound ? g_sound : out("sound.raw");
++        if (!g_sound) {
++            return;
++        }
++        g_sound_gap = false;
++        const uint64_t due = g_t0 ? (ns_of(nc_sim_cycles()) - g_t0) * 48 / 1000000 * 4 : 0;
++        const uint64_t before = due > g_sound_bytes ? due - g_sound_bytes : 0;
++        g_sound_bytes += before;
++        static const uint8_t none[4096];
++        for (uint64_t n = before; n; n -= n < sizeof(none) ? n : sizeof(none)) {
++            fwrite(none, 1, n < sizeof(none) ? (size_t)n : sizeof(none), g_sound);
++        }
++    }
++    fwrite(samples, 1, (size_t)bytes, g_sound);
++    g_sound_bytes += (uint64_t)bytes;
++}
+diff --git a/native/compat/win/win.c b/native/compat/win/win.c
+index 45b7e67..ff82865 100644
+--- a/native/compat/win/win.c
++++ b/native/compat/win/win.c
+@@ -123,6 +123,9 @@ static void clock_init(void)
+  * changes no oftener than that. */
+ uint64_t nc_coarse_ns(void)
+ {
++    if (nc_sim_on && nc_sim_me()) {
++        return nc_sim_ns() / 1000000 * 1000000;
++    }
+     volatile const uint32_t *it = (volatile const uint32_t *)(uintptr_t)0x7FFE0008u;
+     uint32_t hi1, lo, hi2;
+     do {
+@@ -135,6 +138,9 @@ uint64_t nc_coarse_ns(void)
+ 
+ uint64_t nc_monotonic_ns(void)
+ {
++    if (nc_sim_on && nc_sim_me()) {
++        return nc_sim_ns();
++    }
+     if (g_tsc_ok) {
+         return g_ns_base + (uint64_t)(((unsigned __int128)(rdtsc_now() - g_tsc_base) * g_tsc_mult) >> 32);
+     }
+@@ -144,6 +150,12 @@ uint64_t nc_monotonic_ns(void)
+ int nc_clock_gettime(clockid_t clk, struct timespec *ts)
+ {
+     uint64_t ns;
++    if (clk == CLOCK_REALTIME && nc_sim_on && nc_sim_me()) {
++        ns = nc_sim_ns();
++        ts->tv_sec = (time_t)(1600000000ull + ns / 1000000000ull);
++        ts->tv_nsec = (long)(ns % 1000000000ull);
++        return 0;
++    }
+     if (clk == CLOCK_REALTIME) {
+         FILETIME ft;
+         GetSystemTimePreciseAsFileTime(&ft);
+@@ -354,6 +366,14 @@ int nc_posix_memalign(void **p, size_t align, size_t size)
+ 
+ void nc_arc4random_buf(void *buf, size_t n)
+ {
++    if (nc_sim_on) {                    /* the same each run */
++        static uint64_t s = 0x9E3779B97F4A7C15ull;
++        for (size_t i = 0; i < n; i++) {
++            s = s * 6364136223846793005ull + 1442695040888963407ull;
++            ((uint8_t *)buf)[i] = (uint8_t)(s >> 56);
++        }
++        return;
++    }
+     BCryptGenRandom(NULL, buf, (ULONG)n, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+ }
+ 
+@@ -748,6 +768,10 @@ static HANDLE thread_timer(void)
+ 
+ static void sleep_100ns(int64_t ticks)
+ {
++    if (nc_sim_on && nc_sim_me()) {
++        nc_sim_sleep(ticks > 0 ? (uint64_t)ticks * 100 : 1000);
++        return;
++    }
+     if (ticks <= 0) {
+         SwitchToThread();
+         return;
+@@ -803,6 +827,10 @@ int nc_clock_nanosleep(clockid_t clk, int flags, const struct timespec *req, str
+  * of seconds since 1970, a CLOCK_MONOTONIC one the time since boot. */
+ int nc_cond_timedwait(pthread_cond_t *c, pthread_mutex_t *m, const struct timespec *abstime)
+ {
++    if (nc_sim_on && nc_sim_me()) {
++        const uint64_t due = (uint64_t)ts_ns(abstime);
++        return nc_sim_cond_until(c, m, abstime->tv_sec > 1000000000 ? due - 1600000000ull * 1000000000ull : due);
++    }
+     struct timespec now, rel;
+     clock_gettime(abstime->tv_sec > 1000000000 ? CLOCK_REALTIME : CLOCK_MONOTONIC, &now);
+     int64_t left = ts_ns(abstime) - ts_ns(&now);
+diff --git a/native/core/core.c b/native/core/core.c
+index b5e7a15..02c97d8 100644
+--- a/native/core/core.c
++++ b/native/core/core.c
+@@ -480,6 +480,7 @@ void nc_core_run(NcCore *c)
+     prctl(PR_SET_TIMERSLACK, 1000UL, 0, 0, 0);
+     /* a savestate: the thread it was running, or the scheduler first */
+     const NcCpuContext *start = g_loaded ? nc_kstate_start_context(&c->kernel) : &g_boot->ctx;
++    nc_sim_run_start();
+     nc_cpu_run(c->cpu, start ? start : &g_boot->ctx);
+     const NcKernel *k = &c->kernel;
+     if (k->stop) {
+diff --git a/native/core/irq.c b/native/core/irq.c
+index 385ca14..5977be0 100644
+--- a/native/core/irq.c
++++ b/native/core/irq.c
+@@ -648,7 +648,7 @@ static uint32_t idle_wait(uint64_t deadline_ns, uint64_t max_ns, const uint32_t
+     if (deadline_ns && deadline_ns < until) {
+         until = deadline_ns;
+     }
+-    if (g_idle_short) {
++    if (g_idle_short && !nc_sim_on) {
+         const uint64_t watch = now_ns + IDLE_WATCH_NS < until ? now_ns + IDLE_WATCH_NS : until;
+         __atomic_store_n(&g_nc_idle_waiting, 2, __ATOMIC_RELAXED);
+         __atomic_thread_fence(__ATOMIC_SEQ_CST);    /* against wake_idle's */
+diff --git a/native/core/waitline.h b/native/core/waitline.h
+index 5c13896..0b5bfda 100644
+--- a/native/core/waitline.h
++++ b/native/core/waitline.h
+@@ -75,6 +75,12 @@ __attribute__((target("waitpkg"))) static inline void nc_wait_umwait(const volat
+  * user mode has one, PAUSEs elsewhere. */
+ static inline void nc_wait_line(const volatile uint32_t *p, uint32_t seen)
+ {
++    if (nc_sim_on && nc_sim_me()) {
++        if (__atomic_load_n(p, __ATOMIC_ACQUIRE) == seen) {
++            nc_sim_sleep(5000);
++        }
++        return;
++    }
+     const int kind = nc_wait_line_kind();
+     if (kind == 1) {
+         nc_wait_mwaitx(p, seen);
+diff --git a/native/cpu/cpu_x86.cpp b/native/cpu/cpu_x86.cpp
+index 03a251f..d47a262 100644
+--- a/native/cpu/cpu_x86.cpp
++++ b/native/cpu/cpu_x86.cpp
+@@ -138,6 +138,7 @@ struct Block {
+     uint8_t *entry;          /* where it's run from: code, or the look at its guest code first (self_check) */
+     bool bypass;             /* the hook at eip is skipped (nc_frame_bypass_hook) */
+     bool dead;
++    uint32_t cost = 1;       /* what the poll counts (nc_sim_on) */
+ #ifdef NC_CPU_DIAG
+     std::vector<uint8_t> src; /* NC_SMC_CHECK: the guest bytes it was made from */
+ #endif
+@@ -236,6 +237,9 @@ static volatile LONG64 g_poll_faults, g_poll_lost, g_int_requests, g_int_sysops;
+ 
+ static uint64_t rdtsc_now()
+ {
++    if (nc_sim_on) {
++        return nc_sim_cycles();
++    }
+     unsigned lo, hi;
+     __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+     return (uint64_t)hi << 32 | lo;
+@@ -245,6 +249,9 @@ static uint64_t rdtsc_now()
+ static uint64_t tsc_hz()
+ {
+     static uint64_t hz;
++    if (nc_sim_on) {
++        return 733333333;
++    }
+     if (hz) {
+         return hz;
+     }
+@@ -1020,9 +1027,16 @@ struct Translator {
+     bool rdtsc()
+     {
+         a.op(ZYDIS_MNEMONIC_PUSHFQ, {});
+-        a.op(ZYDIS_MNEMONIC_RDTSC, {});
+-        a.op(ZYDIS_MNEMONIC_SHL, {R(ZYDIS_REGISTER_RDX), I(32)});
+-        a.op(ZYDIS_MNEMONIC_OR, {R(ZYDIS_REGISTER_RAX), R(ZYDIS_REGISTER_RDX)});
++        if (nc_sim_on) {
++            a.bytes({0x48, 0x8B, 0x05});            /* mov rax, [rip + end] */
++            a.u32((uint32_t)((uintptr_t)nc_sim_end - (uintptr_t)(a.p + 4)));
++            a.bytes({0x48, 0x2B, 0x05});            /* sub rax, [rip + left] */
++            a.u32((uint32_t)((uintptr_t)nc_sim_left - (uintptr_t)(a.p + 4)));
++        } else {
++            a.op(ZYDIS_MNEMONIC_RDTSC, {});
++            a.op(ZYDIS_MNEMONIC_SHL, {R(ZYDIS_REGISTER_RDX), I(32)});
++            a.op(ZYDIS_MNEMONIC_OR, {R(ZYDIS_REGISTER_RAX), R(ZYDIS_REGISTER_RDX)});
++        }
+         a.op(ZYDIS_MNEMONIC_SUB, {R(ZYDIS_REGISTER_RAX), FR8(cycle_offset, 0)});
+         a.op(ZYDIS_MNEMONIC_MOV, {R(ZYDIS_REGISTER_RDX), FR8(tsc_ratio, 0)});
+         a.op(ZYDIS_MNEMONIC_MUL, {R(ZYDIS_REGISTER_RDX)});
+@@ -1918,7 +1932,25 @@ static Block *translate(NcCpu *cpu, uint32_t eip, bool bypass)
+     Asm &a = t.a;
+ 
+     /* the interrupt poll: a load through the poll pointer, flags untouched */
+-    if (!bypass) {
++    uint8_t *cost = nullptr;
++    if (!bypass && nc_sim_on) {
++        /* the block's instructions off what the slice has left; below 0 the
++         * load is from the page of no access, which lies before the poll
++         * pointer's. The flags stay the guest's. */
++        const auto rel = [&a](const void *to) { a.u32((uint32_t)((uintptr_t)to - (uintptr_t)(a.p + 4))); };
++        a.bytes({0x4C, 0x8B, 0x1D});                /* mov r11, [rip + left] */
++        rel(nc_sim_left);
++        a.bytes({0x4D, 0x8D, 0x9B});                /* lea r11, [r11 - cost] */
++        cost = a.p;
++        a.u32(0);
++        a.bytes({0x4C, 0x89, 0x1D});                /* mov [rip + left], r11 */
++        rel(nc_sim_left);
++        a.bytes({0x4C, 0x0F, 0xBE, 0x1D});          /* movsx r11, byte [rip + left + 7]: 0 or -1 */
++        rel((const uint8_t *)nc_sim_left + 7);
++        a.bytes({0x4C, 0x8D, 0x15});                /* lea r10, [rip + the poll pointer's page] */
++        rel((const void *)cpu->poll_ptr);
++        a.bytes({0x47, 0x8A, 0x1C, 0x1A});          /* mov r11b, [r10 + r11] */
++    } else if (!bypass) {
+         a.bytes({0x4C, 0x8B, 0x1D});                /* mov r11, [rip + the poll pointer's place] */
+         a.u32((uint32_t)((uintptr_t)cpu->poll_ptr - (uintptr_t)(a.p + 4)));
+         a.bytes({0x45, 0x8A, 0x1B});                /* mov r11b, [r11] */
+@@ -2016,6 +2048,11 @@ static Block *translate(NcCpu *cpu, uint32_t eip, bool bypass)
+         ended = r == Translator::END;
+     }
+     b->end = t.eip;
++    if (cost) {
++        b->cost = n + 1;
++        const int32_t off = -(int32_t)b->cost;
++        memcpy(cost, &off, 4);
++    }
+     if (t.eip > eip) {
+         dep_end = std::max(dep_end, (uint64_t)t.eip);
+     }
+@@ -2330,6 +2367,12 @@ extern "C" uint8_t *nc_x86_sysop_entry(NcFrame *f)
+     f->sysop_info = 0;
+     const auto op = (enum NcSysOp)(info & 0xFF);
+     const unsigned size = (info >> 8) & 0xFF;
++    if (op == NC_SYSOP_INTERRUPT && nc_sim_on) {
++        nc_sim_slice();
++        if (!__atomic_load_n(&f->interrupt_pending, __ATOMIC_ACQUIRE)) {
++            return next_for(cpu, f);
++        }
++    }
+     if (op == NC_SYSOP_INTERRUPT) {
+         InterlockedIncrement64(&g_int_sysops);
+         if (!f->x87_load) {
+@@ -2410,6 +2453,12 @@ extern "C" uint8_t *nc_x86_lookup_entry(NcFrame *f)
+  * interrupts a frame, 1.3 ms of it (#429). */
+ static void poll_arm(NcCpu *cpu, bool on)
+ {
++    if (nc_sim_on) {
++        if (on) {
++            nc_sim_cut();
++        }
++        return;
++    }
+     __atomic_store_n(cpu->poll_ptr, on ? cpu->poll_trap : cpu->poll, __ATOMIC_SEQ_CST);
+ }
+ 
+@@ -2459,6 +2508,9 @@ static LONG CALLBACK poll_handler(PEXCEPTION_POINTERS ep)
+         InterlockedIncrement64(&g_poll_lost);
+         return EXCEPTION_CONTINUE_EXECUTION; /* not a block's poll: just let it read */
+     }
++    if (nc_sim_on) {
++        *nc_sim_left += b->cost;    /* the block runs again from its start */
++    }
+     NcFrame *f = cpu->frame;
+     f->rip = b->eip;
+     f->sysop_info = NC_SYSOP_INTERRUPT;
+@@ -2627,6 +2679,7 @@ extern "C" void nc_context_import(NcCpuContext *c, const NcCpuState *st)
+  * next run's is a new one, untouched, as a fresh process has it. */
+ static void release_region(NcCpu *cpu)
+ {
++    nc_sim_unplace();
+ #ifdef XBASED_UWP
+     nc_jit_forget(&cpu->jit);
+     nc_jit_release(cpu->region, REGION_SIZE);
+@@ -2683,6 +2736,9 @@ extern "C" NcCpu *nc_cpu_create(const NcCpuConfig *cfg, uint32_t fs_base)
+     cpu->poll_trap = cpu->region + REGION_POLL_TRAP;
+     cpu->poll_ptr = (volatile uint8_t *volatile *)(cpu->region + REGION_POLL_PTR);
+     *cpu->poll_ptr = cpu->poll;
++    if (nc_sim_on) {
++        nc_sim_place((int64_t *)(cpu->region + REGION_POLL_PTR + 64), (uint64_t *)(cpu->region + REGION_POLL_PTR + 72));
++    }
+     DWORD old;
+     VirtualProtect((void *)cpu->poll, 0x1000, PAGE_READONLY, &old);
+     VirtualProtect((void *)cpu->poll_trap, 0x1000, PAGE_NOACCESS, &old);
+diff --git a/native/dev/apu/out.c b/native/dev/apu/out.c
+index d139c31..cf12991 100644
+--- a/native/dev/apu/out.c
++++ b/native/dev/apu/out.c
+@@ -344,6 +344,9 @@ static void *drain_thread(void *arg)
+             usleep((unsigned long long)(left / 1000));
+         }
+         fill(buf, len);
++        if (nc_sim_on) {
++            nc_sim_sound(buf, len);
++        }
+     }
+     return NULL;
+ }
+@@ -364,7 +367,7 @@ static void stream_close(void)
+ int apu_out_open(int capacity_bytes, int samples, pthread_cond_t *wake)
+ {
+ #ifndef XBASED_UWP
+-    const bool up = audio_up();
++    const bool up = !nc_sim_on && audio_up();
+ #endif
+     if (!samples) {
+         samples = device_samples();
+@@ -399,7 +402,10 @@ int apu_out_open(int capacity_bytes, int samples, pthread_cond_t *wake)
+     play_fine();
+     pthread_mutex_unlock(&g_out.mu);
+     __atomic_store_n(&g_out.live, true, __ATOMIC_SEQ_CST);
+-    if (!g_sdl) {
++    if (!g_sdl && g_out.drain_on) {
++        /* (opened again without a close between: the drain goes on, a second
++         * one took the sound at twice its speed) */
++    } else if (!g_sdl) {
+         nc_log("xbased-apu", "no output stream (SDL: %s); draining without sound", SDL_GetError());
+         g_out.drain_stop = false;
+         apu_thread_start(&g_out.drain, "apu.drain", drain_thread, NULL, true);
+diff --git a/native/dev/nv2a.c b/native/dev/nv2a.c
+index 5f74d13..0b07208 100644
+--- a/native/dev/nv2a.c
++++ b/native/dev/nv2a.c
+@@ -1691,6 +1691,10 @@ int64_t hle_host_flip_slot(int64_t want, int64_t every)
+ static void spin_until(uint64_t until)
+ {
+     while (now_ns() < until) {
++        if (nc_sim_on) {
++            nc_sim_sleep(1000);
++            continue;
++        }
+ #if defined(__x86_64__) || defined(__i386__)
+         __builtin_ia32_pause();
+ #elif defined(__aarch64__)
+@@ -1740,6 +1744,11 @@ static void WaitOnAddress(volatile void *p, void *expected, size_t n, unsigned m
+ }
+ #endif
+ 
++#ifdef _WIN32
++/* (nc_sim_on: a look every 50 us, the wait being the system's own) */
++#define WaitOnAddress(p, seen, n, ms) (nc_sim_on ? (nc_sim_sleep(50000), TRUE) : WaitOnAddress((p), (seen), (n), (ms)))
++#endif
++
+ static void flip_waits(void)
+ {
+     __atomic_add_fetch(&g_flip_waits, 1, __ATOMIC_RELEASE);
+diff --git a/native/dev/xid.c b/native/dev/xid.c
+index 5538e2a..a5570be 100644
+--- a/native/dev/xid.c
++++ b/native/dev/xid.c
+@@ -245,6 +245,18 @@ static void make_report(unsigned player, uint8_t r[20])
+     pthread_mutex_lock(&g_lock);
+     p = g_pad[player];
+     pthread_mutex_unlock(&g_lock);
++    NcSimPad sim;
++    if (nc_sim_pad(&sim)) {
++        memset(&p, 0, sizeof(p));
++        if (player == 0) {
++            p.buttons = sim.buttons;
++            memcpy(p.analog, sim.analog, sizeof(sim.analog));
++            p.lx = sim.stick[0];
++            p.ly = sim.stick[1];
++            p.rx = sim.stick[2];
++            p.ry = sim.stick[3];
++        }
++    }
+ 
+     if (player == 0 && g_nscript) {
+         if (!g_script_t0) {
+diff --git a/native/hle/glue.c b/native/hle/glue.c
+index afe1b8c..d814628 100644
+--- a/native/hle/glue.c
++++ b/native/hle/glue.c
+@@ -296,6 +296,9 @@ static bool smp_sample(uint32_t *pc)
+     if (!g_smp_ready) {
+         return false;
+     }
++    if (nc_sim_on) {
++        return false;
++    }
+     bool ok = false;
+     pthread_mutex_lock(&g_smp_mu);
+     if (g_smp_ready && SuspendThread(g_smp_handle) != (DWORD)-1) {   /* (smp_end: under the lock) */
+diff --git a/native/kernel/ex.c b/native/kernel/ex.c
+index 2ae2808..a49b3dd 100644
+--- a/native/kernel/ex.c
++++ b/native/kernel/ex.c
+@@ -1559,6 +1559,17 @@ static uint64_t HalReturnToFirmware(NcKernel *k, NcFrame *f, const uint32_t *a)
+     return 0;
+ }
+ 
++void nc_kernel_sim_again(NcKernel *k)
++{
++    memset(g_handoff.page, 0, sizeof(g_handoff.page));
++    snprintf((char *)g_handoff.page + LAUNCH_PATH_OFF, LAUNCH_PATH_LEN, "%s", "\\Device\\CdRom0;default.xbe");
++    g_handoff.test_run = false;
++    g_handoff.have = true;
++    k->relaunch = true;
++    nc_mm_keep_save(k, g_av_saved);
++    nc_kernel_stop_guest(k, "again, for a test");
++}
++
+ static uint64_t HalInitiateShutdown(NcKernel *k, NcFrame *f, const uint32_t *a)
+ {
+     k->quit = true;
+@@ -1663,6 +1674,10 @@ static uint64_t KeStallExecutionProcessor(NcKernel *k, NcFrame *f, const uint32_
+ #if defined(__aarch64__)
+             __asm__ volatile("yield");
+ #else
++            if (nc_sim_on) {
++                nc_sim_sleep(until - now);
++                continue;
++            }
+             __builtin_ia32_pause();
+ #endif
+         }
+diff --git a/native/kernel/io.c b/native/kernel/io.c
+index 8e84137..960f4f3 100644
+--- a/native/kernel/io.c
++++ b/native/kernel/io.c
+@@ -3370,6 +3370,12 @@ static void host_times(const char *path, const struct stat *st, uint64_t times[4
+     (void)st;
+     uint64_t ft[3] = {DISC_TIME, DISC_TIME, DISC_TIME};
+     nc_file_times(path, ft);
++    if (nc_sim_on) {
++        /* (what the PC wrote in this run or put there for it: the disc's date,
++         * so that the next run sees the same; an older one is a title's own) */
++        ft[2] = ft[2] < 129067776000000000ull /* 2010 */ ? ft[2] : DISC_TIME;
++        ft[0] = ft[1] = ft[2];
++    }
+     times[0] = ft[0];
+     times[1] = ft[1];
+     times[2] = times[3] = ft[2];
+@@ -3771,6 +3777,9 @@ static void part_scan(uint32_t mask)
+ 
+ static void part_prescan(void)
+ {
++    if (nc_sim_on) {
++        return;                         /* the title's own first query starts it, in its turn */
++    }
+     pthread_mutex_lock(&g_pu.mu);
+     part_scan(0x3Eu);                   /* partitions 1 - 5 */
+     pthread_mutex_unlock(&g_pu.mu);
+@@ -3897,7 +3906,8 @@ static uint32_t volume_info(NcKernel *k, const NcFile *nf, uint32_t cls, uint32_
+             uint64_t freeb = known ? (uint64_t)vfs.f_bavail * vfs.f_frsize : UINT64_MAX;
+ #else
+             struct statvfs vfs;
+-            uint64_t freeb = statvfs(g_hdd_root, &vfs) == 0 ? (uint64_t)vfs.f_bavail * vfs.f_frsize : 0;
++            uint64_t freeb = nc_sim_on ? UINT64_MAX :
++                             statvfs(g_hdd_root, &vfs) == 0 ? (uint64_t)vfs.f_bavail * vfs.f_frsize : 0;
+ #endif
+             const int part = nf->partition >= 1 && nf->partition <= 5 ? nf->partition : 1;
+             if (nf->partition != PART_MU && nc_mem_path(nc_io_part_root(part))) {
+diff --git a/native/kernel/ke.c b/native/kernel/ke.c
+index dd5360f..cabefc1 100644
+--- a/native/kernel/ke.c
++++ b/native/kernel/ke.c
+@@ -936,7 +936,7 @@ void nc_ke_spin(NcKernel *k, NcFrame *f, uint32_t eip)
+     if (g_spin.eip != eip || !same || now - g_spin.last_ns > 50000) {
+         g_spin.eip = eip;               /* a new wait (a gap: the loop was left meanwhile) */
+         g_spin.since = now;
+-    } else if (now - g_spin.since > 100000) {
++    } else if (now - g_spin.since > (nc_sim_on ? 500 : 100000)) {
+         const NcThread *cur = k->current;
+         bool wait = cur && cur->state == NC_T_RUNNING && !k->in_isr && !k->redirected && nc_frame_if(f);
+         uint64_t slice = 0;
+diff --git a/native/kernel/kernel.c b/native/kernel/kernel.c
+index 4f6c3f3..abf2e5a 100644
+--- a/native/kernel/kernel.c
++++ b/native/kernel/kernel.c
+@@ -1902,6 +1902,9 @@ bool nc_kernel_sysop(void *opaque, NcFrame *f, enum NcSysOp op, unsigned size)
+ {
+     g_nc_in_sysop = 1;
+     nc_kernel_pause_point(opaque, f, false);
++    if (nc_sim_on && nc_sim_again()) {
++        nc_kernel_sim_again(opaque);
++    }
+     if (nc_kernel_host_stop_take(opaque)) {
+         /* the host ends the run: the entry's call not run, the guest's CPU
+          * out at the stop stub (nc_cpu_run returns). An interrupt's entry
+diff --git a/native/kernel/kernel.h b/native/kernel/kernel.h
+index 15c76bb..72e7412 100644
+--- a/native/kernel/kernel.h
++++ b/native/kernel/kernel.h
+@@ -1009,6 +1009,8 @@ bool nc_x86mmio_hook(NcKernel *k, NcFrame *f, uint32_t eip);
+ bool nc_kernel_sysop(void *opaque, NcFrame *f, enum NcSysOp op, unsigned size);
+ 
+ /* Stops the guest at the next return from a system op. */
++/* The disc's first program again, as if the title had asked for it (nc_sim_again) */
++void nc_kernel_sim_again(NcKernel *k);
+ void nc_kernel_request_stop(NcKernel *k, NcFrame *f, const char *fmt, ...)
+     __attribute__((format(printf, 3, 4)));
+ 
