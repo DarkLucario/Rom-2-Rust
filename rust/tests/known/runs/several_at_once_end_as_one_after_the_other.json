@@ -1,7 +1,7 @@
 {
   "split @orig @cards": [
     0,
-    "types     nothing to do: the pipeline writes them (1 header cards skipped)\nlogic     0/5 done (matches the original), about 170 tokens of source\nWork folder: PLACE\\cards\nProgress map for the user (updates itself): PLACE\\cards\\PROGRESS.html\n",
+    "types     nothing to do: the pipeline writes them (1 header cards skipped)\nlogic     0/5 done (matches the original), about 170 tokens of source\ntotal     0/5 done, 5 left, 0 blocked, 0 partially compared\nWork folder: PLACE\\cards\nProgress map for the user (updates itself): PLACE\\cards\\PROGRESS.html\n",
     ""
   ],
   "history @ on": [
@@ -11,7 +11,7 @@
   ],
   "run @cards @toy --models none --at-once 4": [
     0,
-    "TIME  Run: without a model\nTIME  5 cards at once: half-c-001, macros-h-001, one-c-001, two-c-001, wrong-c-001\nTIME    half-c-001: Written without a model: 1 of 2 functions. The rest is for a model.\nTIME    macros-h-001: This card has no functions, so there is nothing to port. The pipeline writes its types and constants where a card needs them.\nTIME    Done: one-c-001, all 2 functions match the original.\nTIME    Done: two-c-001, all 2 functions match the original.\nTIME    Done: wrong-c-001, all 2 functions match the original.\nTIME    5 cards in N min. comparisons N s, build N s, compare N s, Android N s\nTIME  No cards are left. This run: 3 done, 1 set aside, N hours.\nEvery card had its turn. When none is set aside any more, the last step of the pipeline is to test the whole program: see \"The last step\" in the README.\ntypes     nothing to do: the pipeline writes them (2 header cards skipped)\nlogic     3/4 done (matches the original), 1 blocked, about 141 tokens of source\n",
+    "TIME  Run: without a model\nTIME  5 cards at once: half-c-001, macros-h-001, one-c-001, two-c-001, wrong-c-001\nTIME    half-c-001: Written without a model: 1 of 2 functions. The rest is for a model.\nTIME    macros-h-001: This card has no functions, so there is nothing to port. The pipeline writes its types and constants where a card needs them.\nTIME    Done: one-c-001, all 2 functions match the original.\nTIME    Done: two-c-001, all 2 functions match the original.\nTIME    Done: wrong-c-001, all 2 functions match the original.\nTIME    5 cards in N min. comparisons N s, build N s, compare N s, Android N s\nTIME  No cards are left. This run: 3 done, 1 set aside, N hours.\nEvery card had its turn. When none is set aside any more, the last step of the pipeline is to test the whole program: see \"The last step\" in the README.\ntypes     nothing to do: the pipeline writes them (2 header cards skipped)\nlogic     3/4 done (matches the original), 1 blocked, about 141 tokens of source\ntotal     3/4 done, 1 left, 1 blocked, 0 partially compared\n",
     ""
   ],
   "questions": [],
@@ -39,12 +39,12 @@
     "cards/.rom2rust/lock": "e3b0c44298fc",
     "cards/.rom2rust/log.jsonl": "b9dac693ddf5",
     "cards/.rom2rust/now.js": "4ae13210814f",
-    "cards/.rom2rust/progress.js": "6a6e5debbeb2",
+    "cards/.rom2rust/progress.js": "07c77428c694",
     "cards/.rom2rust/run/half-c-001.json": "eba3b45299fa",
     "cards/.rom2rust/run.lock": "e3b0c44298fc",
     "cards/.rom2rust/run.log": "77d10c14f282",
-    "cards/.rom2rust/status.json": "01cf6b848546",
-    "cards/PROGRESS.html": "82dce08430e2",
+    "cards/.rom2rust/status.json": "d38c610fcbd0",
+    "cards/PROGRESS.html": "6d552686df78",
     "cards/START-HERE.md": "905459611aa8",
     "opencode.json": "fe41b4b6e619",
     "orig/all.h": "87fa755e4bfa",
@@ -68,7 +68,7 @@
   },
   "split @orig @cards (2)": [
     0,
-    "types     nothing to do: the pipeline writes them (1 header cards skipped)\nlogic     0/5 done (matches the original), about 170 tokens of source\nWork folder: PLACE\\cards\nProgress map for the user (updates itself): PLACE\\cards\\PROGRESS.html\n",
+    "types     nothing to do: the pipeline writes them (1 header cards skipped)\nlogic     0/5 done (matches the original), about 170 tokens of source\ntotal     0/5 done, 5 left, 0 blocked, 0 partially compared\nWork folder: PLACE\\cards\nProgress map for the user (updates itself): PLACE\\cards\\PROGRESS.html\n",
     ""
   ],
   "history @ on (2)": [
@@ -78,7 +78,7 @@
   ],
   "run @cards @toy --models none --at-once 1": [
     0,
-    "TIME  Run: without a model\nTIME  half-c-001\nTIME    Written without a model: 1 of 2 functions. 1 of the card's 2 match now\nTIME    rest, N min\nTIME  macros-h-001\nTIME    This card has no functions, so there is nothing to port. The pipeline writes its types and constants where a card needs them.\nTIME    cut, N min\nTIME  one-c-001\nTIME    Written without a model: 2 of 2 functions. 2 of the card's 2 match now\nTIME    Done: one-c-001, all of it matches the original.\nTIME    done, N min\nTIME  two-c-001\nTIME    Written without a model: 2 of 2 functions. 2 of the card's 2 match now\nTIME    Done: two-c-001, all of it matches the original.\nTIME    done, N min\nTIME  wrong-c-001\nTIME    Written without a model: 2 of 2 functions. 2 of the card's 2 match now\nTIME    Done: wrong-c-001, all of it matches the original.\nTIME    done, N min\nTIME  No cards are left. This run: 3 done, 1 set aside, N hours.\nEvery card had its turn. When none is set aside any more, the last step of the pipeline is to test the whole program: see \"The last step\" in the README.\ntypes     nothing to do: the pipeline writes them (2 header cards skipped)\nlogic     3/4 done (matches the original), 1 blocked, about 141 tokens of source\n",
+    "TIME  Run: without a model\nTIME  half-c-001\nTIME    Written without a model: 1 of 2 functions. 1 of the card's 2 match now\nTIME    rest, N min\nTIME  macros-h-001\nTIME    This card has no functions, so there is nothing to port. The pipeline writes its types and constants where a card needs them.\nTIME    cut, N min\nTIME  one-c-001\nTIME    Written without a model: 2 of 2 functions. 2 of the card's 2 match now\nTIME    Done: one-c-001, all of it matches the original.\nTIME    done, N min\nTIME  two-c-001\nTIME    Written without a model: 2 of 2 functions. 2 of the card's 2 match now\nTIME    Done: two-c-001, all of it matches the original.\nTIME    done, N min\nTIME  wrong-c-001\nTIME    Written without a model: 2 of 2 functions. 2 of the card's 2 match now\nTIME    Done: wrong-c-001, all of it matches the original.\nTIME    done, N min\nTIME  No cards are left. This run: 3 done, 1 set aside, N hours.\nEvery card had its turn. When none is set aside any more, the last step of the pipeline is to test the whole program: see \"The last step\" in the README.\ntypes     nothing to do: the pipeline writes them (2 header cards skipped)\nlogic     3/4 done (matches the original), 1 blocked, about 141 tokens of source\ntotal     3/4 done, 1 left, 1 blocked, 0 partially compared\n",
     ""
   ],
   "questions (2)": [],
@@ -106,15 +106,15 @@
     "cards/.rom2rust/lock": "e3b0c44298fc",
     "cards/.rom2rust/log.jsonl": "7a2d4311b412",
     "cards/.rom2rust/now.js": "4ae13210814f",
-    "cards/.rom2rust/progress.js": "884e8bf29c4b",
+    "cards/.rom2rust/progress.js": "326e1236152b",
     "cards/.rom2rust/run/half-c-001.json": "eba3b45299fa",
     "cards/.rom2rust/run/one-c-001.json": "f8559618ccf3",
     "cards/.rom2rust/run/two-c-001.json": "df9f0ca64fee",
     "cards/.rom2rust/run/wrong-c-001.json": "49da41d4538a",
     "cards/.rom2rust/run.lock": "e3b0c44298fc",
     "cards/.rom2rust/run.log": "6d94b9e8512e",
-    "cards/.rom2rust/status.json": "8db4e3782980",
-    "cards/PROGRESS.html": "82dce08430e2",
+    "cards/.rom2rust/status.json": "7a676f3ab484",
+    "cards/PROGRESS.html": "6d552686df78",
     "cards/START-HERE.md": "905459611aa8",
     "opencode.json": "fe41b4b6e619",
     "orig/all.h": "87fa755e4bfa",

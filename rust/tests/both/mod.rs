@@ -76,7 +76,7 @@ pub fn known(what: &str, new: &Value) {
     }
 }
 
-/// Without what is different on each PC and each time: folders, times and numbers of snapshots and processes.
+/// Without what is different on each PC and each time: folders, times and numbers of snapshots and processes, and RECORDER, which every repair raises.
 pub fn steady(text: &str) -> String {
     use std::sync::LazyLock;
     static FOLDERS: LazyLock<Vec<(regex::Regex, &str)>> = LazyLock::new(|| {
@@ -88,7 +88,7 @@ pub fn steady(text: &str) -> String {
     static OTHER: LazyLock<Vec<(regex::Regex, &str)>> = LazyLock::new(|| {
         [(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d)?(\.\d+)?([+-]\d\d:\d\d)?", "TIME"), (r"(?m)^\d\d-\d\d \d\d:\d\d", "TIME"), (r"(?m)^[0-9a-f]{7}  TIME", "SNAPSHOT  TIME"), (r"count: \d+, size: [\d.]+", "count"),
             (r"rom2rust-\w+", "TEMP"), (r"(?m)^ +(Blocking waiting for|Locking) .*\n", ""), (r"thread 'main' \(\d+\)", "thread 'main' (N)"), (r"finished in [\d.]+s", "finished"), (r"\b[\d.]+ min\b", "N min"), (r"\b\d+ s\b", "N s"),
-            (r"\b[\d.]+ hours\b", "N hours"), (r#""(at|seconds|pid)": ?[\d.e-]+"#, "\"$1\":N")].map(|(a, b)| (regex::Regex::new(a).unwrap(), b)).into()
+            (r"\b[\d.]+ hours\b", "N hours"), (r#""(at|seconds|pid|recorder)": ?[\d.e-]+"#, "\"$1\":N")].map(|(a, b)| (regex::Regex::new(a).unwrap(), b)).into()
     });
     FOLDERS.iter().chain(OTHER.iter()).fold(text.replace("\r\n", "\n"), |text, (find, put)| find.replace_all(&text, *put).into_owned())
 }

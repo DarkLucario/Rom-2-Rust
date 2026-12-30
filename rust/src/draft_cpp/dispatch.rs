@@ -59,7 +59,7 @@ pub fn emit_vtable_struct(class_name: &str, methods: &[VirtualMethod], ctx: &mut
 pub fn draft_try<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<(), String> {
     let kids = node.inner();
     let try_body = kids.first().copied().ok_or("empty CXXTryStmt")?;
-    let mut tctx = Ctx::new();
+    let mut tctx = ctx.child();
     tctx.indent = ctx.indent + 1;
     tctx.ref_locals = ctx.ref_locals.clone();
     tctx.mut_locals = ctx.mut_locals.clone();

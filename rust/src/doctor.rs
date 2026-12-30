@@ -19,6 +19,8 @@ pub fn checks(root: &Path) -> Res<Vec<(String, String, String)>> {
         ("CHECK", "PSP emulator", console(".iso")),
         ("CHECK", "3DS emulator", console(".3ds")),
         ("CHECK", "PlayStation 2 emulator", console(".chd")),
+        ("INFO", "Xbox emulator", console(".xiso")),
+        ("INFO", "Xbox emulator, xbased itself", console(".xiso").with_file_name("xbased").join("xbased.exe")),
         ("INFO", "Java platform", newest_sdk_tool(sdk.join("platforms"), &["android.jar"])),
         ("INFO", "APK metadata", newest_sdk_tool(sdk.join("build-tools"), &["aapt.exe"])),
         ("INFO", "ADB", sdk.join("platform-tools").join("adb.exe")),

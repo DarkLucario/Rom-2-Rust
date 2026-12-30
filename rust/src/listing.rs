@@ -103,6 +103,14 @@ pub fn cpp_flags_from_unit(unit: &crate::cmake_graph::CompileUnit, clang_pp: &Pa
         i += 1;
     }
     for sys in crate::common::c_headers() {
+        if sys.ends_with("ucrt") && let Some(kit) = sys.parent() {
+            for name in ["shared", "um", "winrt"] {
+                let include = kit.join(name);
+                if include.is_dir() {
+                    out.extend(cmd!["-isystem", include]);
+                }
+            }
+        }
         out.push("-isystem".into());
         out.push(sys.into_os_string());
     }

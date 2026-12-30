@@ -655,7 +655,7 @@ impl Card {
             if Instant::now() > until {
                 return Ok(false);
             }
-            told.extend(self.write(&|p, l| ask(model, p, l, TEMPERATURE, system), &batch)?);
+            told.extend(self.write(&|p, l| ask(model, p, l, TEMPERATURE, &system), &batch)?);
             for n in batch {
                 self.tries.entry(model.into()).or_default().insert(n, 1);
             }
@@ -899,13 +899,13 @@ fn alone(run: &Run, cid: &str, model: &str, ask: &Ask, tries: i64, minutes: f64)
     let until = Instant::now() + Duration::from_secs_f64(minutes * 60.0);
     for again in 0..3 {
         let mut card = Card::new(dest, cid, project)?;
-        let system = if card.port.rom { rom_calls::SYSTEM } else { SYSTEM };
+        let system = if card.port.rom { rom_calls::system(rom_calls::of_nds(&load(dest)?.0)) } else { SYSTEM.into() };
         let mut go = || -> Fit<End> {
             let whole = again == 0 && card.draft(say)?;
             if !whole && model == NONE {
                 return Ok(End::Rest);
             }
-            if !whole && !card.work(ask, system, model, tries, until, say)? {
+            if !whole && !card.work(ask, &system, model, tries, until, say)? {
                 return Ok(End::Failed);
             }
             write_plain(&card.file, &card.port.text().0)?;
@@ -934,7 +934,7 @@ fn alone(run: &Run, cid: &str, model: &str, ask: &Ask, tries: i64, minutes: f64)
                 }
                 for n in &hit {
                     card.one_more(model, n);
-                    card.repair(&|p, l| ask(model, p, l, TEMPERATURE, system), n, &e, false)?;
+                    card.repair(&|p, l| ask(model, p, l, TEMPERATURE, &system), n, &e, false)?;
                 }
                 card.save()?;
                 if hit.is_empty() {

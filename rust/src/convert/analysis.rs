@@ -618,7 +618,9 @@ fn has_mistagged_arm_step(src: &str) -> bool {
         let Some(thumb) = parts.next().and_then(|s| match s { "true" => Some(true), "false" => Some(false), _ => None }) else { continue };
         let Some(op) = parts.next().and_then(|s| s.strip_prefix("0x")).and_then(|s| u32::from_str_radix(s, 16).ok()) else { continue };
         if let Some((prev_pc, true, prev_op)) = prev {
-            if pc.wrapping_sub(prev_pc) == 4 && prev_op & 0xf800 != 0xf000 {
+            // A branch says nothing: `bx pc` goes on with ARM code 4 bytes further, and others jump over what stands behind them.
+            let branch = prev_op & 0xf000 == 0xd000 || prev_op & 0xf800 == 0xe000 || prev_op & 0xff00 == 0xbd00 || prev_op & 0xff00 == 0x4700 || prev_op & 0xff87 == 0x4687;
+            if pc.wrapping_sub(prev_pc) == 4 && prev_op & 0xf800 != 0xf000 && !branch {
                 return true;
             }
         }
@@ -856,5 +858,7 @@ mod tests {
         assert!(!has_mistagged_arm_step(arm_ok));
         let mixed_bad = "pub fn f() {\n    m.arm7_step(0x08004474, true, 0xc018, 0);\n    m.arm7_step(0x08004478, true, 0xb011, 0);\n}\n";
         assert!(has_mistagged_arm_step(mixed_bad));
+        let bridge = "pub fn f() {\n    m.arm7_step(0x08000a40, true, 0x4778, 0);\n    m.arm7_step(0x08000a44, false, 0xe12fff1e, 0);\n}\n";
+        assert!(!has_mistagged_arm_step(bridge));
     }
 }

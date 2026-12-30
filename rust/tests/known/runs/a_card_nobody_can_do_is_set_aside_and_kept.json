@@ -1,7 +1,7 @@
 {
   "split @orig @cards": [
     0,
-    "logic     0/1 done (matches the original), about 115 tokens of source\nWork folder: PLACE\\cards\nProgress map for the user (updates itself): PLACE\\cards\\PROGRESS.html\n",
+    "logic     0/1 done (matches the original), about 115 tokens of source\ntotal     0/1 done, 1 left, 0 blocked, 0 partially compared\nWork folder: PLACE\\cards\nProgress map for the user (updates itself): PLACE\\cards\\PROGRESS.html\n",
     ""
   ],
   "history @ on": [
@@ -11,7 +11,7 @@
   ],
   "run @cards @toy --models Quick --group Rom": [
     0,
-    "TIME  Run: Quick. Only the group Rom.\nTIME  src-rom-c-001 with Quick\nTIME    3 of 4 functions match. Low: Return value: original 0 (0x0), port 7 (0x7)\nTIME    3 of 4 functions match. Low: Return value: original 0 (0x0), port 7 (0x7)\nTIME    3 of 4 functions match. Low: Return value: original 0 (0x0), port 7 (0x7)\nTIME    3 of 4 functions match. Low: Return value: original 0 (0x0), port 7 (0x7)\nTIME    3 of 4 functions match. Low: Return value: original 0 (0x0), port 7 (0x7)\nTIME    3 of 4 functions match. Low: Return value: original 0 (0x0), port 7 (0x7)\nTIME    failed, N min\nTIME  No cards are left. This run: 0 done, 1 set aside, N hours.\nEvery card had its turn. When none is set aside any more, the last step of the pipeline is to test the whole program: see \"The last step\" in the README.\nlogic     0/1 done (matches the original), 1 blocked, about 115 tokens of source\n",
+    "TIME  Run: Quick. Only the group Rom.\nTIME  src-rom-c-001 with Quick\nTIME    3 of 4 functions match. Low: Return value: original 0 (0x0), port 7 (0x7)\nTIME    3 of 4 functions match. Low: Return value: original 0 (0x0), port 7 (0x7)\nTIME    3 of 4 functions match. Low: Return value: original 0 (0x0), port 7 (0x7)\nTIME    3 of 4 functions match. Low: Return value: original 0 (0x0), port 7 (0x7)\nTIME    3 of 4 functions match. Low: Return value: original 0 (0x0), port 7 (0x7)\nTIME    3 of 4 functions match. Low: Return value: original 0 (0x0), port 7 (0x7)\nTIME    failed, N min\nTIME  No cards are left. This run: 0 done, 1 set aside, N hours.\nEvery card had its turn. When none is set aside any more, the last step of the pipeline is to test the whole program: see \"The last step\" in the README.\nlogic     0/1 done (matches the original), 1 blocked, about 115 tokens of source\ntotal     0/1 done, 1 left, 1 blocked, 0 partially compared\n",
     ""
   ],
   "questions": [
@@ -24,7 +24,7 @@
   ],
   "run @cards @toy --models Quick,Slow": [
     0,
-    "TIME  Run: Quick, then Slow\nTIME  src-rom-c-001 with Slow\nTIME    3 of 4 functions match. Low: Return value: original 0 (0x0), port 7 (0x7)\nTIME    3 of 4 functions match. Low: Return value: original 0 (0x0), port 7 (0x7)\nTIME    3 of 4 functions match. Low: Return value: original 0 (0x0), port 7 (0x7)\nTIME    3 of 4 functions match. Low: Return value: original 0 (0x0), port 7 (0x7)\nTIME    3 of 4 functions match. Low: Return value: original 0 (0x0), port 7 (0x7)\nTIME    failed, N min\nTIME  No cards are left. This run: 0 done, 1 set aside, N hours.\nEvery card had its turn. When none is set aside any more, the last step of the pipeline is to test the whole program: see \"The last step\" in the README.\nlogic     0/1 done (matches the original), 1 blocked, about 115 tokens of source\n",
+    "TIME  Run: Quick, then Slow\nTIME  src-rom-c-001 with Slow\nTIME    3 of 4 functions match. Low: Return value: original 0 (0x0), port 7 (0x7)\nTIME    3 of 4 functions match. Low: Return value: original 0 (0x0), port 7 (0x7)\nTIME    3 of 4 functions match. Low: Return value: original 0 (0x0), port 7 (0x7)\nTIME    3 of 4 functions match. Low: Return value: original 0 (0x0), port 7 (0x7)\nTIME    3 of 4 functions match. Low: Return value: original 0 (0x0), port 7 (0x7)\nTIME    failed, N min\nTIME  No cards are left. This run: 0 done, 1 set aside, N hours.\nEvery card had its turn. When none is set aside any more, the last step of the pipeline is to test the whole program: see \"The last step\" in the README.\nlogic     0/1 done (matches the original), 1 blocked, about 115 tokens of source\ntotal     0/1 done, 1 left, 1 blocked, 0 partially compared\n",
     ""
   ],
   "questions (2)": [
@@ -45,12 +45,12 @@
     "cards/.rom2rust/lock": "e3b0c44298fc",
     "cards/.rom2rust/log.jsonl": "76bae882bf81",
     "cards/.rom2rust/now.js": "4ae13210814f",
-    "cards/.rom2rust/progress.js": "9ff6ac1e9247",
+    "cards/.rom2rust/progress.js": "c02facaba132",
     "cards/.rom2rust/run/src-rom-c-001.json": "c83562d3baa9",
     "cards/.rom2rust/run.lock": "e3b0c44298fc",
     "cards/.rom2rust/run.log": "782ba3f8ff66",
-    "cards/.rom2rust/status.json": "cba2563cd0da",
-    "cards/PROGRESS.html": "82dce08430e2",
+    "cards/.rom2rust/status.json": "e30c0e4eddc0",
+    "cards/PROGRESS.html": "6d552686df78",
     "cards/START-HERE.md": "905459611aa8",
     "opencode.json": "fe41b4b6e619",
     "orig/src/rom.c": "0ebd4badcbcd",
@@ -63,7 +63,7 @@
   },
   "run @cards @toy --models Quick,Slow (2)": [
     0,
-    "TIME  Run: Quick, then Slow\nTIME  src-rom-c-001 with Quick\nTIME    3 of 4 functions match. Low: Return value: original 0 (0x0), port 7 (0x7)\nTIME    Done: src-rom-c-001, all of it matches the original.\nTIME    done, N min\nTIME  No cards are left. This run: 1 done, 0 set aside, N hours.\nEvery card had its turn. When none is set aside any more, the last step of the pipeline is to test the whole program: see \"The last step\" in the README.\nlogic     1/1 done (matches the original), about 115 tokens of source\n",
+    "TIME  Run: Quick, then Slow\nTIME  src-rom-c-001 with Quick\nTIME    3 of 4 functions match. Low: Return value: original 0 (0x0), port 7 (0x7)\nTIME    Done: src-rom-c-001, all of it matches the original.\nTIME    done, N min\nTIME  No cards are left. This run: 1 done, 0 set aside, N hours.\nEvery card had its turn. When none is set aside any more, the last step of the pipeline is to test the whole program: see \"The last step\" in the README.\nlogic     1/1 done (matches the original), about 115 tokens of source\ntotal     1/1 done, 0 left, 0 blocked, 0 partially compared\n",
     ""
   ],
   "questions (3)": [
@@ -81,12 +81,12 @@
     "cards/.rom2rust/lock": "e3b0c44298fc",
     "cards/.rom2rust/log.jsonl": "c9ee7956371c",
     "cards/.rom2rust/now.js": "4ae13210814f",
-    "cards/.rom2rust/progress.js": "d74609195851",
+    "cards/.rom2rust/progress.js": "76cc93ca5aa0",
     "cards/.rom2rust/run/src-rom-c-001.json": "2bd1f380d564",
     "cards/.rom2rust/run.lock": "e3b0c44298fc",
     "cards/.rom2rust/run.log": "9381919c0245",
     "cards/.rom2rust/status.json": "75ef493ec64d",
-    "cards/PROGRESS.html": "82dce08430e2",
+    "cards/PROGRESS.html": "6d552686df78",
     "cards/START-HERE.md": "905459611aa8",
     "opencode.json": "fe41b4b6e619",
     "orig/src/rom.c": "0ebd4badcbcd",

@@ -71,6 +71,13 @@ fn copy(from: &Path, to: &Path) -> Res<()> {
     Ok(())
 }
 
+/// The Android frontend needs a console with the interpreter fallback.
+fn has_fallback(port: &Path) -> Res<()> {
+    let console = fs::read_to_string(port.join("src/console/interp.rs")).unwrap_or_default();
+    if console.contains("pub fn log_with") { return Ok(()); }
+    Err("The port has an older console. Run `rom2rust console` on it, or repeat convert.".into())
+}
+
 /// Upgrade only unchanged generated files. Older projects have no template
 /// manifest, so recognize the last fixed-width release by its normalized hashes.
 pub fn refresh_android(project: &Path, app: &Path) -> Res<String> {
@@ -88,16 +95,20 @@ pub fn refresh_android(project: &Path, app: &Path) -> Res<String> {
         let path = app.join("src").join(name);
         let current = read_text(&path)?.replace("\r\n", "\n").replace(&literal, "ROM_PATH");
         if current == template.replace("\r\n", "\n") { continue; }
-        let previous = match name {
-            "base/android.rs" => "ce205652042b4359ebc277e943bf2d4bb044797dd3fd39bc15fca3c0213d6155",
-            "base/sound.rs" => "c54748c0bdd7dfcddf8c677565b65ba5e043baa9bc341e3c467d814b3e813fa4",
-            "game.rs" => "2b5835aaad1e83cf913af94276d3b915fc39690e277bbcaad9c9c9184b29abb8",
-            _ => legacy,
+        let previous: &[&str] = match name {
+            "base/android.rs" => &["ce205652042b4359ebc277e943bf2d4bb044797dd3fd39bc15fca3c0213d6155"],
+            "base/sound.rs" => &["c54748c0bdd7dfcddf8c677565b65ba5e043baa9bc341e3c467d814b3e813fa4"],
+            "game.rs" => &[
+                "2b5835aaad1e83cf913af94276d3b915fc39690e277bbcaad9c9c9184b29abb8",
+                "ce639553a6b111e6b6ba39bce7d8b189f6441e0825834f34b974c194277c318c", // before the interpreter fallback
+            ],
+            _ => &[],
         };
         let hash = crate::bytes::hex(&Sha256::digest(current.as_bytes()));
-        if hash != legacy && !hash.eq_ignore_ascii_case(previous) {
+        if hash != legacy && !previous.iter().any(|p| hash.eq_ignore_ascii_case(p)) {
             return Err(format!("Unrecognized Android source {name}. Kept project unchanged."));
         }
+        if name == "game.rs" { has_fallback(&project.join("port"))?; }
         changed.push((path, template.replace("ROM_PATH", &literal)));
     }
     for (path, source) in &changed { fs::write(path, source).map_err(|e| e.to_string())?; }
@@ -115,6 +126,7 @@ pub fn android(root: &Path, project: &Path, app: &Path) -> Res<String> {
     for path in ["src/console/mod.rs", "src/rom_calls.rs", "src/gba.rs", "src/lib.rs"] {
         if !port.join(path).is_file() { return Err(format!("Missing port/{path}. Finish the console step of convert first.")); }
     }
+    has_fallback(&port)?;
     let cargo = read_text(&port.join("Cargo.toml"))?;
     let package = toml_text(&cargo, "package", "name").ok_or("Missing port package name")?;
     let quote = |p: &Path| -> Res<String> {
@@ -127,5 +139,5 @@ pub fn android(root: &Path, project: &Path, app: &Path) -> Res<String> {
     let manifest = app.join("Cargo.toml");
     fs::write(&manifest, read_text(&manifest)? + &dependency).map_err(|e| e.to_string())?;
     fs::write(app.join("src/game.rs"), source).map_err(|e| e.to_string())?;
-    Ok(format!("Created {}. Build with its build.ps1 after each port update. The APK contains the local ROM. Missing functions still stop play.", app.display()))
+    Ok(format!("Created {}. Build with its build.ps1 after each port update. The APK contains the local ROM. Missing functions run in the interpreter and are logged as FALLBACK.", app.display()))
 }

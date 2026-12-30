@@ -2,7 +2,7 @@
 //!
 //! Disabled by default so strict parity checks (`convert`, `headless`, `android_rom`) still report
 //! missing functions immediately. Enable with `ROM2RUST_INTERP_FALLBACK=1` or
-//! `headless --interp-fallback` (or `interp::set_enabled(true)`).
+//! `headless --interp-fallback` (or `interp::set_enabled(true)`). The generated Android app always enables it.
 //!
 //! Uses `armv4t` + `cpu` + `exec` (derived from `JRickey/gba-recomp`, MIT OR Apache-2.0).
 #![allow(clippy::all)]
@@ -22,6 +22,7 @@ const MAX_STEPS: u64 = 50_000_000;
 
 static ENABLED: OnceLock<AtomicBool> = OnceLock::new();
 static STATE: OnceLock<Mutex<InterpState>> = OnceLock::new();
+static LOG: OnceLock<fn(&str)> = OnceLock::new();
 
 #[derive(Default)]
 struct InterpState {
@@ -49,6 +50,18 @@ pub fn is_enabled() -> bool {
 /// Enable or disable the interpreter fallback at runtime.
 pub fn set_enabled(on: bool) {
     enabled_cell().store(on, Ordering::Relaxed);
+}
+
+/// Send fallback messages here instead of stderr, which Android discards.
+pub fn log_with(log: fn(&str)) {
+    let _ = LOG.set(log);
+}
+
+fn note(text: &str) {
+    match LOG.get() {
+        Some(log) => log(text),
+        None => eprintln!("{text}"),
+    }
 }
 
 /// Snapshot of `(guest_entry_with_thumb_bit, hit_count)` for every fallback target executed.
@@ -116,7 +129,7 @@ impl Bus for GbaBus<'_> {
     }
 
     fn note_unhandled_swi(&mut self, num: u32) -> bool {
-        eprintln!("FALLBACK: unhandled SWI 0x{num:02x} â€” ignored (no BIOS image)");
+        note(&format!("FALLBACK: unhandled SWI 0x{num:02x}, ignored (no BIOS image)"));
         true
     }
 }
@@ -127,7 +140,7 @@ fn record_miss(entry: u32) {
     *count += 1;
     if *count == 1 {
         let mode = if entry & 1 != 0 { "Thumb" } else { "ARM" };
-        eprintln!("FALLBACK: unported target 0x{:08x} ({mode}) â€” interpreting", entry & !1);
+        note(&format!("FALLBACK: unported target 0x{:08x} ({mode}), interpreting", entry & !1));
     }
 }
 

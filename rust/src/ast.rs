@@ -32,6 +32,8 @@ pub struct Node<'a> {
     pub aliasee: &'a str,
     pub label: &'a str,
     pub decl_id: &'a str,
+    /// The declaration of the same thing before this one.
+    pub previous: &'a str,
     pub init: bool,
     pub variadic: bool,
     pub inline: bool,
@@ -63,6 +65,16 @@ pub struct Node<'a> {
 }
 
 pub type N<'a> = &'a Node<'a>;
+
+/// Stands for every parameter of a system function that has no default value.
+static PARAMETER: Node<'static> = Node {
+    kind: "ParmVarDecl", id: "", name: None, qual: "", desugared: None, value: None, opcode: "", cast: "", storage: "", category: "",
+    tag: "", aliasee: "", label: "", decl_id: "", previous: "", init: false, variadic: false, inline: false, bit_field: false, complete: false,
+    arrow: false, postfix: false, has_init: false, has_var: false, mangled: "", access: "", is_implicit: false, is_virtual: false,
+    is_override: false, is_pure: false, is_const: false, is_static: false, is_deleted: false, is_defaulted: false, constexpr: false,
+    is_scoped_enum: false, loc: NOWHERE, begin: NOWHERE, end: NOWHERE, kids: &[], names: &[],
+};
+const NOWHERE: Place<'static> = Place { file: "", line: 0, col: None, offset: 0, length: 0 };
 
 impl<'a> Node<'a> {
     pub fn part(&self, name: &str) -> &'a [N<'a>] {
@@ -152,7 +164,13 @@ impl<'a> Iterator for Walk<'a> {
 }
 
 pub fn read<'a>(text: &'a [u8], arena: &'a Bump) -> Res<N<'a>> {
-    let mut r = Reader { text, at: 0, arena, place: ("", 0), told: (None, 0) };
+    read_filtered(text, arena, None)
+}
+
+pub(crate) fn read_filtered<'a>(text: &'a [u8], arena: &'a Bump, root: Option<&std::path::Path>) -> Res<N<'a>> {
+    let mut r = Reader { text, at: 0, arena, place: ("", 0), told: (None, 0),
+        project: root.map(|p| format!("{}/", norm_slash(&p.to_string_lossy()).trim_end_matches('/'))),
+        discard: false, signature: false };
     match r.value()? {
         Value::Node(n) => Ok(n),
         _ => Err("Clang's listing is not a tree.".into()),
@@ -160,6 +178,10 @@ pub fn read<'a>(text: &'a [u8], arena: &'a Bump) -> Res<N<'a>> {
 }
 
 struct Reader<'a> {
+    project: Option<String>,
+    discard: bool,
+    /// Inside the parameters of a system function, of which only the default values are kept.
+    signature: bool,
     text: &'a [u8],
     at: usize,
     arena: &'a Bump,
@@ -257,6 +279,16 @@ impl<'a> Reader<'a> {
                 "loc" if first == b'{' => { n.loc = self.place()?; continue; }
                 "range" if first == b'{' => { (n.begin, n.end) = self.range()?; continue; }
                 "type" if first == b'{' => { (n.qual, n.desugared) = self.type_()?; continue; }
+                // Keep external signatures and referenced declarations. No draft consumes
+                // the implementation of a system function. Still read its locations since
+                // Clang omits repeated filenames in the following nodes.
+                "inner" if !self.discard && matches!(n.kind, "FunctionDecl" | "CXXMethodDecl" | "CXXConstructorDecl" | "CXXDestructorDecl")
+                    && self.project.as_ref().is_some_and(|root| !is_user_file(n.loc.file, root)) => {
+                    let first = kids.len();
+                    self.signature(&mut kids)?;
+                    names.push((key, first, kids.len()));
+                    continue;
+                }
                 _ => {}
             }
             match self.value()? {
@@ -272,7 +304,9 @@ impl<'a> Reader<'a> {
                     "tagUsed" => n.tag = x,
                     "aliasee" => n.aliasee = x,
                     "targetLabelDeclId" => n.label = x,
-                    "declId" => n.decl_id = x,
+                    "previousDecl" => n.previous = x,
+                    "explicitlyDefaulted" => n.is_defaulted = x == "default",
+                    "declId" | "referencedMemberDecl" => n.decl_id = x,
                     "mangledName" => n.mangled = x,
                     "access" => n.access = x,
                     "scopedEnumTag" => n.is_scoped_enum = !x.is_empty(),
@@ -296,18 +330,51 @@ impl<'a> Reader<'a> {
                     "isPure" | "pure" => n.is_pure = x,
                     "isConst" => n.is_const = x,
                     "isStatic" => n.is_static = x,
-                    "isDeleted" => n.is_deleted = x,
+                    "hasInClassInitializer" => n.init = x,
+                    "isDeleted" | "explicitlyDeleted" => n.is_deleted = x,
                     "isDefaulted" => n.is_defaulted = x,
                     "constexpr" => n.constexpr = x,
                     "scopedEnumTag" => n.is_scoped_enum = x,
                     _ => {}
                 },
+                _ if self.discard => {}
                 Value::Node(x) => { names.push((key, kids.len(), kids.len() + 1)); kids.push(x); }
                 Value::List(x) => { names.push((key, kids.len(), kids.len() + x.len())); kids.extend(x); }
             }
         }
+        if self.discard { return Ok(Value::Yes(false)); }
+        if self.signature && n.kind == "ParmVarDecl" && !n.init {
+            return Ok(Value::Node(&PARAMETER));
+        }
         (n.kids, n.names) = (kids.into_bump_slice(), names.into_bump_slice());
         Ok(Value::Node(self.arena.alloc(n)))
+    }
+
+    /// What is in a system function: its parameters, so that they can be counted, and their default values.
+    fn signature(&mut self, kids: &mut List<'a, N<'a>>) -> Res<()> {
+        if self.next() != b'[' {
+            return self.wrong();
+        }
+        self.at += 1;
+        loop {
+            match self.next() {
+                b']' => { self.at += 1; return Ok(()); }
+                b',' => self.at += 1,
+                0 => return self.wrong(),
+                _ => {
+                    let head = &self.text[self.at..self.text.len().min(self.at + 160)];
+                    let kind = memchr::memmem::find(head, b"\"kind\"").map(|i| &head[i + 6..]);
+                    let parameter = kind.is_some_and(|k| {
+                        let k: Vec<u8> = k.iter().copied().filter(|c| !c.is_ascii_whitespace()).collect();
+                        k.starts_with(b":\"ParmVarDecl\"")
+                    });
+                    (self.signature, self.discard) = (parameter, !parameter);
+                    let value = self.value()?;
+                    (self.signature, self.discard) = (false, false);
+                    if let Value::Node(n) = value { kids.push(n) }
+                }
+            }
+        }
     }
 
     /// The parts of an object, one after the other. `f` reads the value of each.
@@ -359,6 +426,9 @@ impl<'a> Reader<'a> {
             match key {
                 "expansionLoc" => { used = Some(r.place()?); return Ok(()); }
                 "spellingLoc" => { r.place()?; return Ok(()); }
+                // This is metadata, not an AST node. Allocating a Node for every
+                // includedFrom would retain millions of unused objects in the arena.
+                "includedFrom" if r.next() == b'{' => return r.each(|r, _| r.value().map(|_| ())),
                 _ => {}
             }
             let Value::Text(x) = r.value()? else { return Ok(()) };

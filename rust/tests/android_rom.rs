@@ -14,12 +14,14 @@ fn android_rom_frontend() {
     let mut rom = [0u8; 256];
     // ARM `bx lr` at 0x0800_0008 so --interp-fallback executes a real return without panicking.
     rom[8..12].copy_from_slice(&0xE12F_FF1Eu32.to_le_bytes());
+    // Thumb `bx lr` at 0x0800_000C. Read as ARM code it runs on into nothing.
+    rom[12..14].copy_from_slice(&0x4770u16.to_le_bytes());
     fs::write(project.join("rom/probe.gba"), rom).unwrap();
     assert!(game::android(root, &project, &app).is_err());
     assert!(!app.exists());
     fs::write(
         port.join("Cargo.toml"),
-        "[package]\nname=\"probe-port\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+        "[package]\nname=\"probe-port\"\nversion=\"0.1.0\"\nedition=\"2024\"\n",
     )
     .unwrap();
     fs::write(
@@ -30,6 +32,7 @@ fn android_rom_frontend() {
     fs::write(port.join("src/rom_calls.rs"), r#"
 use crate::gba::{Gba, Ported};
 pub fn ported(a: u32) -> Option<Ported> { match a { 0x08000000 => Some(probe), 0x08000004 => Some(|_, _| 0), _ => None } }
+pub fn thumb(a: u32) -> Option<bool> { match a { 0x08000008 => Some(false), 0x0800000c => Some(true), _ => None } }
 fn probe(m: &mut Gba, _: &[u32]) -> u64 {
     m.set_raw(0x04000000, 0x100);
     m.set_raw(0x04000008, 0x4000);
@@ -40,7 +43,7 @@ fn probe(m: &mut Gba, _: &[u32]) -> u64 {
     m.copy(&mut from, &mut to, 73, 0);
     loop {
         #[cfg(not(target_os = "android"))]
-        if m.raw(0x04000130) & 2 == 0 { m.call(0x08000008, &[]); }
+        if m.raw(0x04000130) & 2 == 0 { m.call(0x08000008, &[]); m.call(0x0800000c, &[]); }
         let pressed = m.raw(0x04000130) & 1 == 0;
         m.set_raw(0x05000000, if pressed { 31 } else { 992 });
         m.call(0x08000004, &[]); // Advance time without halting for an interrupt.
@@ -149,7 +152,8 @@ fn probe(m: &mut Gba, _: &[u32]) -> u64 {
     assert!(kept_going.status.success(), "{fb_err}");
     assert!(
         fb_err.contains("FALLBACK: unported target 0x08000008 (ARM)")
-            && fb_err.contains("Interpreter fallback ran 1 unique unported target(s):"),
+            && fb_err.contains("FALLBACK: unported target 0x0800000c (Thumb)")
+            && fb_err.contains("Interpreter fallback ran 2 unique unported target(s):"),
         "{fb_err}"
     );
     // Run the generated port's own interpreter, CPU, exec, and backup unit tests.
@@ -175,6 +179,20 @@ fn probe(m: &mut Gba, _: &[u32]) -> u64 {
     assert!(game::android(root, &project, &app).is_err());
     assert!(game::refresh_android(&project, &app).unwrap().contains("Updated 0"));
     let frontend = app.join("src/game.rs");
+    // An app from before the fallback is updated, unless the port's console is too old for it.
+    let current = fs::read_to_string(&frontend).unwrap();
+    let begin = current.find("    // Strict comparisons run without this.").unwrap();
+    let end = current.find("    let mut gba = Gba::new(").unwrap();
+    let older = format!("{}{}", &current[..begin], current[end..].replace("    gba.thumb = rom_calls::thumb;\n", ""));
+    fs::write(&frontend, &older).unwrap();
+    let interp = port.join("src/console/interp.rs");
+    let console = fs::read_to_string(&interp).unwrap();
+    fs::write(&interp, console.replace("log_with", "old")).unwrap();
+    assert!(game::refresh_android(&project, &app).unwrap_err().contains("older console"));
+    assert_eq!(fs::read_to_string(&frontend).unwrap(), older);
+    fs::write(&interp, console).unwrap();
+    assert!(game::refresh_android(&project, &app).unwrap().contains("Updated 1"));
+    assert_eq!(fs::read_to_string(&frontend).unwrap(), current);
     let customized = fs::read_to_string(&frontend).unwrap() + "\n// user edit\n";
     fs::write(&frontend, &customized).unwrap();
     assert!(game::refresh_android(&project, &app).is_err());
@@ -207,9 +225,15 @@ fn button_changes_picture() {
     m.pause();
     m.frame();
     assert_eq!(m.screen.pixels[120], 0xff00ff00);
+    // B calls a function that has no Rust. The app interprets it and plays on.
+    assert!(converted::console::interp::misses().is_empty());
     assert!(m.pads.key(1, 97, true));
     m.frame();
-    assert!(m.sound.is_empty());
+    m.frame();
+    assert!(!m.sound.is_empty());
+    assert_eq!(m.screen.pixels[120], 0xff00ff00);
+    let misses = converted::console::interp::misses();
+    assert_eq!(misses.iter().map(|m| m.0).collect::<Vec<_>>(), [0x08000008, 0x0800000d]);
 }
 "#,
     )

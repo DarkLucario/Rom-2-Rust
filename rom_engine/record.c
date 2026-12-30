@@ -19,7 +19,12 @@
  *        and the flags N Z C V as the lowest 4 bits (after a function of the BIOS: r3).
  *        Bits 4 to 16 stand for r0 to r12. They tell what else it gives, against the usual rules: the values follow
  *     3  the end: r0, r1, ranges: what the function had written. 4 instead of 3: the last call never came back
- * Ranges are: how many, then for each one its address, its length and its bytes, filled up to a multiple of 4. */
+ * Ranges are: how many, then for each one its address, its length and its bytes, filled up to a multiple of 4.
+ *
+ * With -DNDS it is the recorder for the main processor of the Nintendo DS (ARMv5TE). ROM is then a file with the memory after the start: address, length and
+ * bytes of each part, filled up to 4. mGBA's processor is older, so `newer` does what ARMv5TE added. The program is in RAM, where all of it can change, but not the
+ * constants that its instructions carry with them (`ldr r0,[pc,#8]`). The fast memory for data is part of the main memory, as Nintendo's own programs place it there.
+ * The first 16 MB are no memory, so that a pointer that is 0 is noticed. */
 #include <math.h>
 #include <mgba/internal/arm/arm.h>
 #include <mgba/internal/arm/isa-inlines.h>
@@ -36,14 +41,31 @@ static double worked(void) { u64 t[4] = { 0 }; GetProcessTimes(GetCurrentProcess
 static double worked(void) { return (double) clock() / CLOCKS_PER_SEC; }
 #endif
 
-#define EWRAM 0x40000
 #define IWRAM 0x8000
-#define IO_AT (EWRAM + IWRAM)
-#define PAL_AT (IO_AT + 0x400)
-#define VRAM_AT (PAL_AT + 0x400)
-#define OAM_AT (VRAM_AT + 0x18000)
-#define SAVE_AT (OAM_AT + 0x400)
-#define FLAT (SAVE_AT + 0x10000)
+#ifdef NDS
+#define EWRAM 0x400000
+#define ITCM 0x8000            /* fast memory for code */
+#define IO_SIZE 0x2020         /* and the 32 bytes at 0x04100000 */
+#define PAL_SIZE 0x800
+#define VRAM_SIZE 0x1A4000
+#define OAM_SIZE 0x800
+#define SAVE_SIZE 0
+#else
+#define EWRAM 0x40000
+#define ITCM 0
+#define IO_SIZE 0x400
+#define PAL_SIZE 0x400
+#define VRAM_SIZE 0x18000
+#define OAM_SIZE 0x400
+#define SAVE_SIZE 0x10000
+#endif
+#define ITCM_AT (EWRAM + IWRAM)
+#define IO_AT (ITCM_AT + ITCM)
+#define PAL_AT (IO_AT + IO_SIZE)
+#define VRAM_AT (PAL_AT + PAL_SIZE)
+#define OAM_AT (VRAM_AT + VRAM_SIZE)
+#define SAVE_AT (OAM_AT + OAM_SIZE)
+#define FLAT (SAVE_AT + SAVE_SIZE)
 #define SP0 0x03007F00u        /* the stack at the start of every test (above 0x03007E00, which boot routines clear) */
 #define STACK 0x600u           /* below it: filled with garbage, as nothing may depend on it */
 #define DEEPEST 0x4000u        /* the same for functions with big lists on the stack: see `room` */
@@ -75,6 +97,36 @@ static u32 mix(u32 a, u32 b) { a = (a ^ b) * 0x9E3779B1u; a ^= a >> 15; a *= 0x8
 
 static void fail(const char* what, const char* which) { fprintf(stderr, "record: %s %s\n", what, which); exit(1); }
 
+#ifdef NDS
+/* The video memory as the main processor sees it: backgrounds and sprites of both screens, then all of it for loading. gba.rs has the same. */
+static const struct { u32 at, size, flat; } VIDEO[5] = { { 0x06000000, 0x80000, 0 }, { 0x06200000, 0x20000, 0x80000 }, { 0x06400000, 0x40000, 0xA0000 }, { 0x06600000, 0x20000, 0xE0000 }, { 0x06800000, 0xA4000, 0x100000 } };
+
+static int flat(u32 a) {
+	switch (a >> 24) {
+	case 1: return ITCM_AT + (a & (ITCM - 1));
+	case 2: return a & (EWRAM - 1);
+	case 3: return EWRAM + (a & (IWRAM - 1));
+	case 4: return (a & 0xFFFFFF) < 0x2000 ? IO_AT + (a & 0x1FFF) : (a & 0xFFFFE0) == 0x100000 ? IO_AT + 0x2000 + (a & 0x1F) : -1;
+	case 5: return PAL_AT + (a & 0x7FF);
+	case 6: for (int i = 0; i < 5; ++i) if (a - VIDEO[i].at < VIDEO[i].size) return VRAM_AT + VIDEO[i].flat + (a - VIDEO[i].at);
+		return -1;
+	case 7: return OAM_AT + (a & 0x7FF);
+	}
+	return -1;
+}
+
+static u32 unflat(int f) {
+	if (f < EWRAM) return 0x02000000 + f;
+	if (f < ITCM_AT) return 0x03000000 + f - EWRAM;
+	if (f < IO_AT) return 0x01FF8000 + f - ITCM_AT;
+	if (f < PAL_AT) return f - IO_AT < 0x2000 ? 0x04000000 + f - IO_AT : 0x04100000 + f - IO_AT - 0x2000;
+	if (f < VRAM_AT) return 0x05000000 + f - PAL_AT;
+	if (f >= OAM_AT) return 0x07000000 + f - OAM_AT;
+	int i = 4;
+	while ((u32) (f - VRAM_AT) < VIDEO[i].flat) --i;
+	return VIDEO[i].at + (f - VRAM_AT - VIDEO[i].flat);
+}
+#else
 static int flat(u32 a) {
 	switch (a >> 24) {
 	case 2: return a & (EWRAM - 1);
@@ -92,8 +144,17 @@ static u32 unflat(int f) {
 	return f < EWRAM ? 0x02000000 + f : f < IO_AT ? 0x03000000 + f - EWRAM : f < PAL_AT ? 0x04000000 + f - IO_AT : f < VRAM_AT ? 0x05000000 + f - PAL_AT
 		: f < OAM_AT ? 0x06000000 + f - VRAM_AT : f < SAVE_AT ? 0x07000000 + f - OAM_AT : 0x0E000000 + f - SAVE_AT;
 }
+#endif
 
 static int inRom(u32 a) { return base == 0x08000000 && a >= 0x08000000 && a < 0x0E000000 && (a & (MAX_ROM - 1)) < romSize; }
+#ifdef NDS
+static u32 parts[16][2];       /* the parts of the program: address and size */
+static int partCount;
+/* Whether this is an instruction or constant of the program itself. */
+static int isCode(u32 a) { for (int i = 0; i < partCount; ++i) if (a - parts[i][0] < parts[i][1]) return 1; return 0; }
+#else
+#define isCode inRom
+#endif
 static int isHardware(int f) { return (f >= IO_AT && f < PAL_AT) || f >= SAVE_AT; }
 
 static struct Fn* find(u32 address) {
@@ -142,7 +203,15 @@ static int popping;        /* registers are taken back from the stack */
 static u32 seenAt;         /* what the tested function read last, outside its stack: when it then waits for an interrupt, it waits for a change of this */
 static int seenSize, waited;
 static int cutAfter;       /* for functions that never end: stop after so many calls */
+static int mostCalls;      /* that one run of this function made */
 static const struct Case* playing;
+#ifdef NDS
+static int literal;        /* this instruction loads one of its own constants */
+static u32 ownEnd;         /* what stands behind the tested function, up to here, belongs to it too: the table of a switch */
+static u32 loadedPc;       /* what was loaded into PC, with the bit for Thumb */
+#else
+enum { literal = 0 };
+#endif
 
 static u32 readAt[FLAT], wroteAt[FLAT], ownAt[FLAT], calleeAt[FLAT], spyAt[FLAT];
 static u32 stamp;          /* new for every part between two events */
@@ -259,6 +328,21 @@ static u32 poll(u32 address, int reset) {
 	return 0;
 }
 
+#ifdef NDS
+static int isOwn(u32 a) { return a >= now->address && a < ownEnd && isCode(a); }
+/* Whether one of the program's constants is still what the cartridge has. */
+static int isWhole(u32 a, u32 v) {
+	for (u32 i = 0, from = 0; i < (u32) partCount; from += 8 + ((parts[i][1] + 3) & ~3u), ++i) {
+		u32 first;
+		if (a - parts[i][0] + 4 > parts[i][1] || a < parts[i][0]) continue;
+		memcpy(&first, rom + from + 8 + (a - parts[i][0]), 4);
+		return first == v;
+	}
+	return 1;
+}
+#else
+#define isOwn(a) 0
+#endif
 static u32 load(u32 address, int size) {
 	address &= ~(size - 1);
 	u32 v = 0;
@@ -267,7 +351,7 @@ static u32 load(u32 address, int size) {
 	if (f < 0) { if (!loose || (address >= 0x4000 && address < 0x10000000)) bad(address); return 0; }
 	if (f >= SAVE_AT) { looked(f); v = mem[f] * 0x01010101u; }  /* this chip has 8 wires */
 	else {
-		if (!depth && wroteAt[f] != run && sources < 256 && !(address >= SP0 - room && address < SP0 + ABOVE)) {
+		if (!depth && !literal && !isOwn(address) && wroteAt[f] != run && sources < 256 && !(address >= SP0 - room && address < SP0 + ABOVE)) {
 			u32 whole = 0; memcpy(&whole, mem + f, size);
 			/* Polling loops can exhaust the mutation list before the first
 			 * pointer read. Coalesce recent inputs, never the reads themselves. */
@@ -282,6 +366,10 @@ static u32 load(u32 address, int size) {
 		for (int i = 0; i < size; ++i) looked(f + i);
 		memcpy(&v, mem + f, size);
 	}
+#ifdef NDS
+	if (literal && !depth && size == 4 && !isWhole(address, v)) state = LOST;  /* a random pointer wrote over the program itself */
+	if ((address & ~15u) == 0x040000E0) return size == 4 ? v : v & ((1u << size * 8) - 1);  /* room for numbers that the copying hardware fills memory with: nothing changes it */
+#endif
 	if (isHardware(f)) { u32 n = poll(address, 0); if (n > 32) v = mix(address, n); }
 	return size == 4 ? v : v & ((1u << size * 8) - 1);
 }
@@ -293,12 +381,21 @@ static void dma(int channel) {
 	int r = IO_AT + 0xB0 + channel * 12;
 	u32 from, to; u16 count, control;
 	memcpy(&from, mem + r, 4); memcpy(&to, mem + r + 4, 4); memcpy(&count, mem + r + 8, 2); memcpy(&control, mem + r + 10, 2);
+#ifdef NDS
+	if (!(control & 0x8000) || control & 0x3800) return;
+#else
 	if (!(control & 0x8000) || control & 0x3000) return;
+#endif
 	/* Starting DMA implicitly reads the channel. Replay needs the bytes
 	 * that were already configured on entry, even without a CPU load. */
 	for (int i = 0; i < 12; ++i) looked(r + i);
 	int size = control & 0x400 ? 4 : 2, stepTo = control >> 5 & 3, stepFrom = control >> 7 & 3;
+#ifdef NDS
+	u32 n = count | (control & 0x1F) << 16;
+	if (!n) n = 0x200000;
+#else
 	u32 n = channel == 3 ? count ? count : 0x10000 : count & 0x3FFF ? count & 0x3FFF : 0x4000;
+#endif
 	from &= ~(size - 1); to &= ~(size - 1);
 	for (; n && state == FINE; --n) {
 		int hardware = flat(to);
@@ -334,6 +431,9 @@ static void store(u32 address, u32 v, int size) {
 		return;
 	}
 	if (size == 1 && f >= PAL_AT) {  /* video memory has no single bytes */
+#ifdef NDS
+		return;
+#endif
 		if (f >= OAM_AT || (f >= VRAM_AT + 0x10000 && f < OAM_AT)) return;
 		f &= ~1; v = (v & 0xFF) * 0x101; size = 2;
 	}
@@ -344,7 +444,12 @@ static void store(u32 address, u32 v, int size) {
  * as long as there are others. gba.rs has the same in load16, load32, store16 and store32. */
 static u32 turn(u32 v, u32 bits) { return bits ? v >> bits | v << (32 - bits) : v; }
 static u32 load32(struct ARMCore* c, u32 a, int* t) { (void) c; (void) t; if (a & 3 && !oddly) bad(a); return turn(load(a, 4), (a & 3) * 8); }
+#ifdef NDS
+/* The lowest bit of the address does not count here, and nothing is turned. No program means to do that. */
+static u32 load16(struct ARMCore* c, u32 a, int* t) { (void) c; (void) t; if (a & 1) bad(a); return load(a, 2); }
+#else
 static u32 load16(struct ARMCore* c, u32 a, int* t) { (void) c; (void) t; if (a & 1 && !oddly) bad(a); return turn(load(a, 2), (a & 1) * 8); }
+#endif
 static u32 load8(struct ARMCore* c, u32 a, int* t) { (void) c; (void) t; return load(a, 1); }
 static void store32(struct ARMCore* c, u32 a, int32_t v, int* t) { (void) c; (void) t; if (a & 3 && !oddly) bad(a); else store(a, v, 4); }
 static void store16(struct ARMCore* c, u32 a, int16_t v, int* t) { (void) c; (void) t; if (a & 1 && !oddly) bad(a); else store(a, (u16) v, 2); }
@@ -360,6 +465,9 @@ static u32 many(struct ARMCore* c, u32 address, int mask, enum LSMDirection dire
 	for (int i = 0; i < 16; ++i) if (mask >> i & 1) {
 		if (write) store(address, c->gprs[i] + (i == ARM_PC ? c->executionMode == MODE_ARM ? 4 : 2 : 0), 4);
 		else c->gprs[i] = load(address, 4);
+#ifdef NDS
+		if (!write && i == ARM_PC) loadedPc = c->gprs[i];
+#endif
 		address += 4;
 	}
 	if (direction & LSM_B) address -= offset;
@@ -375,7 +483,10 @@ static void region(struct ARMCore* c, u32 a) {
 	int f = flat(a);
 	if (inRom(a)) { c->memory.activeRegion = (u32*) rom; c->memory.activeMask = MAX_ROM - 1; }
 	else if (f >= 0 && f < EWRAM) { c->memory.activeRegion = (u32*) mem; c->memory.activeMask = EWRAM - 1; }
-	else if (f >= EWRAM && f < IO_AT) { c->memory.activeRegion = (u32*) (mem + EWRAM); c->memory.activeMask = IWRAM - 1; }
+	else if (f >= EWRAM && f < ITCM_AT) { c->memory.activeRegion = (u32*) (mem + EWRAM); c->memory.activeMask = IWRAM - 1; }
+#ifdef NDS
+	else if (f >= ITCM_AT && f < IO_AT) { c->memory.activeRegion = (u32*) (mem + ITCM_AT); c->memory.activeMask = ITCM - 1; }
+#endif
 	else { c->memory.activeRegion = nothing; c->memory.activeMask = 0; }
 }
 
@@ -390,12 +501,120 @@ static u32 at(void) { return cpu.gprs[ARM_PC] - (cpu.executionMode == MODE_THUMB
 
 static u32 opcodeAt(u32 pc, int thumb);
 
+/* ARM code is at every fourth address. A `bx` to another one, without the bit for Thumb, follows a random pointer. */
+static int leadsNowhere(u32 pc) {
+	u32 thumb = cpu.executionMode == MODE_THUMB, op = opcodeAt(pc, thumb);
+	int r = thumb ? (op & 0xFF87) == 0x4700 ? op >> 3 & 15 : 15 : (op & 0x0FFFFFF0) == 0x012FFF10 ? op & 15 : 15;
+	return r != 15 && (cpu.gprs[r] & 3) == 2 && (thumb || ARMTestCondition(&cpu, op >> 28));
+}
+
+#ifdef NDS
+static u32 saturate(int64_t v) {
+	if (v == (int32_t) v) return (u32) v;
+	cpu.cpsr.packed |= 1 << 27;
+	return v < 0 ? 0x80000000u : 0x7FFFFFFFu;
+}
+static u32 noted(int64_t v) { if (v != (int32_t) v) cpu.cpsr.packed |= 1 << 27; return (u32) v; }
+
+/* The lowest bit says whether it is Thumb code. ARM code is at every fourth address: with another one nobody can say what comes, so it is a random pointer. */
+static void goTo(u32 to) { if ((to & 3) == 2) state = LOST; else go(to, to & 1); }
+
+static int inBody(u32 pc);
+/* A call through a pointer. One into the middle of the tested function is a random one. */
+static void goThrough(u32 to) { if (!depth && inBody(to & ~1u) && !find(to & ~1u)) state = LOST; else goTo(to); }
+
+/* What ARMv5TE has and mGBA's processor has not. 1: it is done. console_base/rom/armv5te.rs has the same, and rust/tests/nds_calls.rs compares them. */
+static int newer(u32 pc) {
+	u32* r = (u32*) cpu.gprs;
+	if (cpu.executionMode == MODE_THUMB) {
+		u32 op = opcodeAt(pc, 1) & 0xFFFF, to;
+		if ((op & 0xFF87) == 0x4780) { int m = op >> 3 & 15; to = m == 15 ? pc + 4 : r[m]; }
+		else if ((op & 0xF801) == 0xE800) to = (r[14] + ((op & 0x7FF) << 1)) & ~3u;
+		else return 0;
+		r[14] = (pc + 2) | 1;
+		if ((op & 0xF800) == 0x4000) goThrough(to); else goTo(to);
+		return 1;
+	}
+	u32 op = opcodeAt(pc, 0);
+	if (op >> 28 == 15) {
+		if ((op & 0x0E000000) == 0x0A000000) {
+			r[14] = pc + 4;
+			go(pc + 8 + (u32) ((int32_t) (op << 8) >> 6) + (op >> 24 & 1) * 2, 1);
+		} else if ((op & 0xFD70F000) == 0xF550F000) go(pc + 4, 0);
+		else state = LOST;
+		return 1;
+	}
+	if (!ARMTestCondition(&cpu, op >> 28)) return 0;
+	int n = op >> 16 & 15, d = op >> 12 & 15, s = op >> 8 & 15, m = op & 15;
+	u32 vn = n == 15 ? pc + 8 : r[n], vd = d == 15 ? pc + 8 : r[d], vs = s == 15 ? pc + 8 : r[s], vm = m == 15 ? pc + 8 : r[m];
+	if ((op & 0x0FFFFFF0) == 0x012FFF30) { r[14] = pc + 4; goThrough(vm); return 1; }
+	if ((op & 0x0FFF0FF0) == 0x016F0F10) r[d] = vm ? __builtin_clz(vm) : 32;
+	else if ((op & 0x0F900FF0) == 0x01000050) {  /* QADD, QSUB, QDADD, QDSUB */
+		int64_t b = (int32_t) vn;
+		if (op >> 22 & 1) b = (int32_t) saturate(b * 2);
+		r[d] = saturate(op >> 21 & 1 ? (int32_t) vm - b : (int32_t) vm + b);
+	} else if ((op & 0x0F900090) == 0x01000080) {  /* halves of numbers multiplied */
+		int32_t b = op >> 6 & 1 ? (int32_t) vs >> 16 : (int16_t) vs, a = op >> 5 & 1 ? (int32_t) vm >> 16 : (int16_t) vm;
+		int64_t wide = ((int64_t) (int32_t) vm * b) >> 16;
+		switch (op >> 21 & 3) {
+		case 0: r[n] = noted((int64_t) a * b + (int32_t) vd); break;
+		case 1: r[n] = op >> 5 & 1 ? (u32) wide : noted(wide + (int32_t) vd); break;
+		case 2: { u64 sum = ((u64) r[n] << 32 | r[d]) + (u64) ((int64_t) a * b); r[d] = (u32) sum; r[n] = (u32) (sum >> 32); break; }
+		default: r[n] = (u32) (a * b);
+		}
+	} else if ((op & 0x0E1000D0) == 0x000000D0 && !(d & 1)) {  /* LDRD, STRD */
+		u32 by = op >> 22 & 1 ? (op >> 4 & 0xF0) | m : vm, moved = op >> 23 & 1 ? vn + by : vn - by, a = op >> 24 & 1 ? moved : vn;
+		int back = !(op >> 24 & 1) || op >> 21 & 1;
+		if (a & 7 || d == 14) { bad(a); return 1; }
+		if (op >> 5 & 1) {
+			store(a, r[d], 4); store(a + 4, r[d + 1], 4);
+			if (back) r[n] = moved;
+		} else {
+			popping = a == r[ARM_SP];
+			u32 one = load(a, 4), two = load(a + 4, 4);
+			popping = 0;
+			if (back) r[n] = moved;
+			r[d] = one; r[d + 1] = two;
+		}
+	} else if ((op & 0x0F000F10) == 0x0E000F10) {  /* the caches have nothing to do here. Anything else about the processor itself is not known */
+		if (op >> 20 & 1 || n != 7) state = LOST;
+	} else if ((op & 0x0E200000) == 0x08200000 && op >> n & 1) state = LOST;  /* the list has its own base, which moves: ARM calls it unpredictable */
+	else return 0;
+	go(pc + 4, 0);
+	return 1;
+}
+
+/* Whether this instruction loads PC. That can change between ARM and Thumb. */
+static int loadsPc(u32 pc) {
+	if (cpu.executionMode == MODE_THUMB) return (opcodeAt(pc, 1) & 0xFF00) == 0xBD00;
+	u32 op = opcodeAt(pc, 0);
+	return ((op & 0x0C50F000) == 0x0410F000 || (op & 0x0E508000) == 0x08108000) && ARMTestCondition(&cpu, op >> 28);
+}
+
+static int isLiteral(u32 pc) { return cpu.executionMode == MODE_THUMB ? (opcodeAt(pc, 1) & 0xF800) == 0x4800 : (opcodeAt(pc, 0) & 0x0F7F0000) == 0x051F0000; }
+#endif
+
 static void step(void) {
 	cpu.cycles = 0;
 	cpu.nextEvent = 1 << 30;
+	u32 here = at();
+	int strange = leadsNowhere(here);
+#ifdef NDS
+	int jumps = loadsPc(here);
+	if (newer(here)) goto done;
+	literal = isLiteral(here);
+#endif
 	popping = !depth && cpu.executionMode == MODE_ARM && (opcodeAt(at(), 0) & 0x0FFF0000) == 0x049D0000;  /* ldr lr,[sp],#4 */
 	ARMRun(&cpu);
 	popping = 0;
+#ifdef NDS
+	literal = 0;
+	if (jumps && state == FINE) goTo(loadedPc);
+#endif
+	if (state == FINE && strange) state = LOST;
+#ifdef NDS
+done:
+#endif
 	if (cpu.privilegeMode != MODE_SYSTEM && cpu.privilegeMode != MODE_USER) return;  /* start-up code gives the interrupts a stack of their own */
 	if ((u32) cpu.gprs[ARM_SP] < calleeLow) calleeLow = cpu.gprs[ARM_SP];
 	if (!depth && (u32) cpu.gprs[ARM_SP] < lowest) lowest = cpu.gprs[ARM_SP];
@@ -409,9 +628,42 @@ static void beginCall(void) {
 	++stamp;
 }
 
+/* The numbers of the BIOS functions are those of the GBA in here. The DS has others for the same functions. */
+enum { UNKNOWN = -1, WAIT_BY_LOOP = 100, CRC16 = 101 };
+#ifdef NDS
+static int inside(int n) {
+	switch (n) {
+	case 3: return WAIT_BY_LOOP;
+	case 4: case 5: return n;
+	case 6: return 2;       /* Halt */
+	case 9: return 6;       /* Div */
+	case 11: case 12: case 16: case 17: case 20: case 22: case 24: return n;
+	case 13: return 8;      /* Sqrt */
+	case 14: return CRC16;
+	}
+	return UNKNOWN;         /* also those that ask the program for each piece of what they unpack */
+}
+#else
+static int inside(int n) { return n; }
+#endif
+
 static void hle(int number) {
 	u32* r = (u32*) cpu.gprs;
 	switch (number) {
+#ifdef NDS
+	case UNKNOWN: state = LOST; break;
+	case CRC16: {
+		if ((r[1] | r[2]) & 1) { bad(r[1]); return; }
+		u32 crc = r[0] & 0xFFFF;
+		for (u32 i = 0; i < r[2] && state == FINE; ++i) {
+			if (i > 0x20000) { tooMuch("a checksum"); return; }
+			crc ^= load(r[1] + i, 1);
+			for (int bit = 0; bit < 8; ++bit) crc = crc & 1 ? crc >> 1 ^ 0xA001 : crc >> 1;
+		}
+		r[0] = crc;
+		break;
+	}
+#endif
 	case 6: case 7: {
 		int32_t a = r[number == 6 ? 0 : 1], b = r[number == 6 ? 1 : 0];
 		if (!b) { bad(0); return; }
@@ -428,6 +680,9 @@ static void hle(int number) {
 	case 11: case 12: {
 		u32 from = r[0], to = r[1], control = r[2], n = control & 0x1FFFFF;
 		int size = number == 12 || control & 0x4000000 ? 4 : 2, fill = control >> 24 & 1;
+#ifdef NDS
+		if (number == 12 && n & 7) { state = LOST; return; }  /* the console's own way with such a number is not known here */
+#endif
 		if (number == 12) n = (n + 7) & ~7u;
 		if (!(from >> 24) ) { bad(from); return; }
 		from &= ~(size - 1); to &= ~(size - 1);
@@ -546,7 +801,7 @@ static void hle(int number) {
 /* How many registers a BIOS function takes. */
 static int biosTakes(int n) {
 	static const u8 takes[] = { 0, 1, 0, 0, 2, 0, 2, 2, 1, 1, 2, 3, 3, 0, 3, 4, 3, 2, 2, 2, 2, 2, 2, 2, 2, 1, 0, 0, 0, 0, 0, 3 };
-	return n >= 0 && n < (int) sizeof(takes) ? takes[n] : 0;
+	return n == CRC16 ? 3 : n == WAIT_BY_LOOP ? 1 : n >= 0 && n < (int) sizeof(takes) ? takes[n] : 0;
 }
 
 static u32 calls[4096]; /* where the arguments of each call are in the record */
@@ -581,10 +836,12 @@ static void endCall(int count, const u32* args, u32 top, int more) {
 }
 
 static void swi(struct ARMCore* c, int number) {
+	int console = number;
+	number = inside(number);
 	if (depth) { hle(number); return; }
 	u32 args[4];
 	memcpy(args, c->gprs, 16);
-	put32(2); put32(number);
+	put32(2); put32(console);
 	putOwn();
 	beginCall();
 	hle(number);
@@ -594,7 +851,7 @@ static void swi(struct ARMCore* c, int number) {
 	}
 	endCall(biosTakes(number), args, 0, 0);
 	/* Only the calculations give something back. */
-	put32((number >= 6 && number <= 10) || number == 31 ? c->gprs[0] : 0);
+	put32((number >= 6 && number <= 10) || number == 31 || number == CRC16 ? c->gprs[0] : 0);
 	put32(number == 6 || number == 7 ? c->gprs[1] : 0);
 	put32(number == 6 || number == 7 ? c->gprs[3] : 0);
 	afterCall = outSize;
@@ -612,7 +869,7 @@ static void call(u32 back) {
 	int count = f ? f->slots : 4, more4 = 0, k = given++, good = 0, before = state, undoneBefore = undone;
 	u32 old[13], more = 0;
 	memcpy(old, cpu.gprs, sizeof(old));
-	if (!inRom(target) && target >> 24 != 2 && target >> 24 != 3) { badTarget = 1; bad(target); return; }  /* no code can be there */
+	if (!isCode(target) && target >> 24 != 2 && target >> 24 != 3) { badTarget = 1; bad(target); return; }  /* no code can be there */
 	if (f && f->thumb != (cpu.executionMode == MODE_THUMB)) { state = LOST; return; }  /* a random pointer to a function in the wrong mode: it would run nonsense */
 	put32(2); put32(target);
 	putOwn();
@@ -724,7 +981,7 @@ static void watchCompare(u32 pc) {
 /* A jump to other code that only jumps on: _call_via_r3, or a bridge from Thumb to ARM. */
 static int isBridge(u32 pc, int hops) {
 	if (!find(pc) && find(pc + 4) && (opcodeAt(pc, 1) & 0xFFFF) == 0x4778) return 1;  /* bx pc in front of an ARM function. Some games come here in ARM mode too: 0x02004778 does nothing then that matters */
-	if (!inRom(pc) && !find(pc)) return 0;  /* data that only looks like it */
+	if (!isCode(pc) && !find(pc)) return 0;  /* data that only looks like it */
 	u32 op = opcodeAt(pc, cpu.executionMode == MODE_THUMB);
 	if (cpu.executionMode == MODE_THUMB) {
 		if ((op & 0xF800) == 0x4800 && (opcodeAt(pc + 2, 1) & 0xFFFF) == (0x4700 | (op >> 8 & 7) << 3)) return 1;  /* ldr r4,[constant]; bx r4: some games call everything that is far away through these */
@@ -826,29 +1083,34 @@ static void play(const struct Case* c, u32 bits) {
 	if (intrPush) { cpu.bankedRegisters[BANK_NONE][0] = SP0 - intrPush; cpu.bankedRegisters[BANK_NONE][1] = RET; }
 	go(now->address, now->thumb);
 	u32 steps = 0, before = 0, beforeThumb = 0, ended = 0, bridge = 0, bridgeThumb = 0, hops = 0;
+	u32 open = 0;  /* where a `bl` inside this function has to come back to, and has not yet */
+	u32 stub = 0;  /* where that `bl` went. A lone `bx rN` there calls through a pointer: `pointed` */
+	int pointed = 0;
 	struct ARMRegisterFile atBridge;
 	while (state == FINE) {
 		u32 pc = at(), lr = cpu.gprs[ARM_LR];
 		u32 link = isIpCall(before, beforeThumb) && ((u32) cpu.gprs[12] & ~1u) == before ? before | 1u : lr;
+		if (pc == open) open = 0;
 		if (pc == RET) {
 			if ((u32) cpu.gprs[ARM_SP] != SP0) state = LOST;
 			break;
 		}
-		if ((bridge || hops) && inBody(pc) && !find(pc)) { state = LOST; break; }  /* a random pointer into the middle of this function */
+		if ((bridge || hops || pointed) && inBody(pc) && !find(pc)) { state = LOST; break; }  /* a random pointer into the middle of this function */
 		if (before && pc == now->address && (cpu.executionMode == MODE_THUMB) != now->thumb) { state = LOST; break; }  /* a random pointer to itself, in the wrong mode: no program does that */
-		if (!inBody(pc) || (before && (link & ~1u) == before && find(pc))) {  /* a helper can stand inside the function that calls it */
+		if (!inBody(pc) || (before && ((link & ~1u) == before || pointed) && find(pc))) {  /* a helper can stand inside the function that calls it */
 			if (isBridge(pc, hops)) {
 				if (!bridge && find(pc)) { bridge = pc; bridgeThumb = cpu.executionMode == MODE_THUMB; atBridge = cpu.regs; }
 				if (++hops > 64) { state = LOST; break; }  /* a jump to the address in a register, which is its own */
 				step();
 				continue;
 			}
-			if (hops && !bridge && inRom(pc) && !find(pc)) { state = LOST; break; }  /* a random pointer into the middle of code that jumps on */
+			if (hops && !bridge && isCode(pc) && !find(pc)) { state = LOST; break; }  /* a random pointer into the middle of code that jumps on */
 			int viaBridge = hops > 0;
 			hops = 0;
 			if (bridge && !find(pc)) { cpu.regs = atBridge; go(bridge, bridgeThumb); }  /* its other end has no name: the bridge is the function */
 			bridge = 0;
-			if (!viaBridge && (link & ~1u) != before && isTailJump(before, beforeThumb)) {
+			/* `bl` to a `bx rN` of its own is a call through a pointer, not a tail jump: LR is not stale before the code there has run. */
+			if (!viaBridge && (link & ~1u) != before && (link & ~1u) != open && isTailJump(before, beforeThumb)) {
 				call(RET | now->thumb);  /* a computed or unconditional tail jump leaves a stale LR: treat it as a tail call */
 				ended = 1;
 				break;
@@ -866,6 +1128,7 @@ static void play(const struct Case* c, u32 bits) {
 				break;
 			}
 			call(link);
+			pointed = 0;
 			before = 0;
 			beforeThumb = 0;
 			if (cutAfter && callCount >= cutAfter && state == FINE) { ended = 1; break; }
@@ -885,9 +1148,13 @@ static void play(const struct Case* c, u32 bits) {
 		beforeThumb = cpu.executionMode == MODE_THUMB;
 		before = pc + (beforeThumb ? 2 : 4);
 		step();
+		pointed = pc == stub && isTailJump(before, beforeThumb) && !(beforeThumb && (opcodeAt(pc, 1) & 0xF800) == 0xE000) && !(!beforeThumb && (opcodeAt(pc, 0) & 0x0F000000) == 0x0A000000);
+		stub = 0;
+		if ((cpu.gprs[ARM_LR] & ~1u) == before && (u32) cpu.gprs[ARM_LR] != lr && at() != before) { open = before; stub = at(); }
 	}
 	if (state == FINE) { put32(ended ? 4 : 3); put32(!ended && now->result ? cpu.gprs[0] : 0); put32(!ended && now->result > 4 ? cpu.gprs[1] : 0); putOwn(); }
 	if (state != FINE) stuckAt = at();
+	if (callCount > mostCalls) mostCalls = callCount;
 	for (int i = undone - 1; i >= 0; --i) mem[undo[i].f] = undo[i].old;
 	if (state == FINE) {  /* memory is as it was at the start: write down what was read */
 		u32 end = outSize;
@@ -1008,7 +1275,7 @@ static void playWell(struct Case* c) {
 			struct Fn* candidate = NULL;
 			for (int i = 0; i < fnCount && i < 32; ++i) {
 				struct Fn* f = &fns[(start + i) % fnCount];
-				if (inRom(f->address) && !inBody(f->address)) { candidate = f; break; }
+				if (isCode(f->address) && !inBody(f->address)) { candidate = f; break; }
 			}
 			if (!candidate) return;
 			set(c, &source[best], candidate->address | candidate->thumb);
@@ -1284,12 +1551,14 @@ static void learn(const char* folder, int runs) {
 	int done, firstEnds[5], firstUnstable = 0;
 	u32 total = 0, firstCulprits = 0, firstStuck = 0, firstFault = 0;
 	for (int i = 0; i < fnCount; ++i) fns[i].slow = 0;  /* what was slow for the function before this one can be quick here: the result must not depend on the order */
+	mostCalls = 0;
 	for (int level = 0; level < 3; ++level) {  /* first with strict rules */
 		oddly = level > 0; loose = level > 1;
 		room = STACK; cutAfter = 0; full = "";
 		while ((done = tryOut(runs)) < 0) { forget(); room = room == STACK ? 0x1400 : room == 0x1400 ? 0x2800 : DEEPEST; full = ""; }
 		/* It never comes back, or does too much for one record, as the main function of a program does: compare what it does up to a number of calls. */
 		for (int most = 200; most > 4 && !recordCount && !unstable && ends[ENDLESS] + ends[BIG]; most /= 6) {
+			if (!mostCalls) break;  /* it calls nothing: every turn would be the same again */
 			int before[5];
 			memcpy(before, ends, sizeof(ends));
 			cutAfter = most;
@@ -1402,11 +1671,31 @@ int main(int argc, char** argv) {
 	if (argc < 6) fail("ROM BASE FUNCTIONS OUT RUNS [SNAPSHOT [FROM,TO,BYTES ...]]", "");
 	int snapshot = argc > 6 && strcmp(argv[6], "-");
 	base = strtoul(argv[2], NULL, 16);
+#ifdef NDS
+	u32 whole = (u32) readAll(argv[1], rom, MAX_ROM);
+	for (u32 from = 0; from + 8 <= whole; ++partCount) {
+		u32 size;
+		if (partCount == 16) fail("too many parts in", argv[1]);
+		memcpy(parts[partCount], rom + from, 8);
+		size = parts[partCount][1];
+		int f = flat(parts[partCount][0]);
+		if (size > whole - from - 8 || f < 0 || f + size > IO_AT || (f < EWRAM && f + size > EWRAM - 0x10000)) fail("a part does not fit in", argv[1]);
+		for (int i = 0; i < 3; ++i) memcpy(flavour[i] + f, rom + from + 8, size);
+		if (f < EWRAM && f + size > romSize) romSize = f + size;  /* the memory behind it is free */
+		from += 8 + ((size + 3) & ~3u);
+	}
+	base = 0x02000000;
+	snapshot = 0;
+#else
 	romSize = (u32) readAll(argv[1], rom, base == 0x02000000 ? EWRAM : MAX_ROM);
+#endif
 	readFunctions(argv[3]);
 	if (snapshot) samples(argv[6]);
 	for (int i = 0; i < FLAT; ++i) {
 		u32 r = rnd();
+#ifdef NDS
+		if (isCode(unflat(i))) continue;
+#endif
 		flavour[1][i] = r & 0x30000 ? 0 : r >> 8 & 7;
 		flavour[2][i] = (u8) r;
 	}
@@ -1416,9 +1705,11 @@ int main(int argc, char** argv) {
 		snprintf(path, sizeof(path), "%s.%s.bin", argv[6], AREAS[i].name);
 		readAll(path, flavour[0] + AREAS[i].at, AREAS[i].size);
 	}
+#ifndef NDS
 	if (base == 0x02000000) {  /* a program from the link cable is in RAM */
 		for (int i = snapshot; i < 3; ++i) memcpy(flavour[i], rom, romSize);
 	}
+#endif
 	for (int k = 7; k < argc; ++k) {
 		char* p = argv[k];
 		u32 from = strtoul(p, &p, 16), to = strtoul(p + 1, &p, 16), size = strtoul(p + 1, &p, 16);
@@ -1430,6 +1721,16 @@ int main(int argc, char** argv) {
 	cpu.memory = (struct ARMMemory) { .load32 = load32, .load16 = load16, .load8 = load8, .store32 = store32, .store16 = store16, .store8 = store8,
 		.loadMultiple = loadMany, .storeMultiple = storeMany, .stall = stall, .setActiveRegion = region };
 	cpu.irqh = (struct ARMInterruptHandler) { .reset = nop, .processEvents = nop, .swi16 = swi, .swi32 = swi32, .hitIllegal = illegal, .bkpt16 = stop, .bkpt32 = stop, .readCPSR = nop, .hitStub = illegal };
-	for (int i = 0; i < fnCount; ++i) if (fns[i].wanted) { now = &fns[i]; if(snapshot) loadEntry(argv[6]); learn(argv[4], atoi(argv[5])); }
+	for (int i = 0; i < fnCount; ++i) if (fns[i].wanted) {
+		now = &fns[i];
+#ifdef NDS
+		ownEnd = now->address;
+		for (int r = 0; r < now->ranges; ++r) if (now->range[2 * r + 1] >= ownEnd) ownEnd = now->range[2 * r + 1] + 1;
+		ownEnd += 0x400;
+		if (i + 1 < fnCount && fns[i + 1].address < ownEnd) ownEnd = fns[i + 1].address;
+#endif
+		if(snapshot) loadEntry(argv[6]);
+		learn(argv[4], atoi(argv[5]));
+	}
 	return 0;
 }

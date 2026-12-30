@@ -93,6 +93,7 @@ pub fn emulator(root: &Path, ending: &str) -> Option<PathBuf> {
         ".iso" | ".cso" | ".pbp" => "psp",
         ".3ds" | ".cci" | ".cxi" | ".3dsx" => "3ds",
         ".chd" | ".zso" => "ps2",
+        ".xiso" => "xbox",
         _ => return None,
     };
     Some(root.join("headless").join(console).join(format!("{console}-headless.exe")))
@@ -467,6 +468,7 @@ mod tests {
         assert!(root.join("platforms.json").is_file());
         assert_eq!(emulator(&root, ".gba"), Some(root.join("headless").join("gba").join("gba-headless.exe")));
         assert_eq!(emulator(&root, ".CHD"), emulator(&root, ".zso"));
+        assert_eq!(emulator(&root, ".xiso"), Some(root.join("headless").join("xbox").join("xbox-headless.exe")));
         assert_eq!(emulator(&root, ".sfc"), None);
     }
 

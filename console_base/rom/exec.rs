@@ -201,7 +201,7 @@ fn write_reg(cpu: &mut Cpu, r: u8, value: u32) {
     }
 }
 
-fn exec<B: Bus>(cpu: &mut Cpu, bus: &mut B, instr: &Instr) {
+pub fn exec<B: Bus>(cpu: &mut Cpu, bus: &mut B, instr: &Instr) {
     match instr.op {
         Op::Alu { op, s, rd, rn, op2 } => exec_alu(cpu, instr, op, s, rd, rn, op2),
         Op::Mul {

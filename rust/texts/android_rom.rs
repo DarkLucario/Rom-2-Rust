@@ -66,7 +66,13 @@ fn play(input: Receiver<Request>, output: SyncSender<Frame>, save: Vec<u8>) {
     unsafe {
         console::picture::LIKE_MGBA = true;
     }
+    // Strict comparisons run without this. Here a missing function is interpreted
+    // from the ROM and its address logged, so the game can go on.
+    #[cfg(target_os = "android")]
+    console::interp::log_with(crate::base::android::log);
+    console::interp::set_enabled(true);
     let mut gba = Gba::new(ROM.to_vec(), 0x0800_0000, rom_calls::ported);
+    gba.thumb = rom_calls::thumb;
     viewport(request.width, &gba);
     console::run_with_keys(
         &mut gba,

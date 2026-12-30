@@ -14,12 +14,14 @@ pub struct ParityReport {
     pub pngs_compared: usize,
     pub png_mismatches: Vec<String>,
     pub sound_match: Option<bool>,
+    pub ram_compared: usize,
     pub ram_diffs: Vec<String>,
 }
 
 impl ParityReport {
     pub fn passed(&self) -> bool {
-        self.png_mismatches.is_empty() && self.ram_diffs.is_empty() && self.sound_match.unwrap_or(true)
+        self.frames_compared > 0 && self.frame_hash_mismatches == 0 &&
+            self.png_mismatches.is_empty() && self.ram_diffs.is_empty() && self.sound_match.unwrap_or(true)
     }
 
     pub fn format(&self) -> String {
@@ -27,7 +29,7 @@ impl ParityReport {
             format!("Frames in frames.tsv compared: {} (hash mismatches: {})", self.frames_compared, self.frame_hash_mismatches),
             format!("PNG checkpoints compared: {} (mismatches: {})", self.pngs_compared, self.png_mismatches.len()),
             format!("Sound exact match: {}", self.sound_match.map_or("n/a", |b| if b { "yes" } else { "NO" })),
-            format!("RAM dump diffs: {}", self.ram_diffs.len()),
+            format!("RAM dumps compared: {} (differences: {})", self.ram_compared, self.ram_diffs.len()),
         ];
         if let Some(first) = &self.first_hash_mismatch {
             lines.push(format!("First frames.tsv mismatch: {first}"));
@@ -75,8 +77,23 @@ pub fn compare_runs(base_dir: &Path, port_dir: &Path, png_byte_tol: usize) -> Re
     if base_tsv.is_file() && port_tsv.is_file() {
         let a = fs::read_to_string(&base_tsv).map_err(|e| format!("{}: {e}", base_tsv.display()))?;
         let b = fs::read_to_string(&port_tsv).map_err(|e| format!("{}: {e}", port_tsv.display()))?;
-        let la: Vec<&str> = a.lines().collect();
-        let lb: Vec<&str> = b.lines().collect();
+        fn rows(text: &str) -> Res<Vec<&str>> {
+            let body = text.strip_prefix("frame\tkeys\ttouch\tstick\tpicture\r\n")
+                .or_else(|| text.strip_prefix("frame\tkeys\ttouch\tstick\tpicture\n"))
+                .unwrap_or(text);
+            let mut rows = Vec::new();
+            for row in body.lines() {
+                let fields: Vec<_> = row.split('\t').collect();
+                if fields.len()!=5 || fields[0].parse::<usize>()!=Ok(rows.len()+1)
+                    || fields[1].parse::<u32>().is_err() || u64::from_str_radix(fields[4],16).is_err() {
+                    return Err(format!("Malformed or out of order trace at frame {}", rows.len()+1));
+                }
+                rows.push(row);
+            }
+            Ok(rows)
+        }
+        let la = rows(&a)?;
+        let lb = rows(&b)?;
         let n = la.len().min(lb.len());
         report.frames_compared = n;
         for i in 0..n {
@@ -116,7 +133,9 @@ pub fn compare_runs(base_dir: &Path, port_dir: &Path, png_byte_tol: usize) -> Re
 
     // 3. sound.wav comparison
     let (sa, sb) = (base_dir.join("sound.wav"), port_dir.join("sound.wav"));
-    if sa.is_file() && sb.is_file() {
+    if sa.is_file() != sb.is_file() {
+        report.sound_match = Some(false);
+    } else if sa.is_file() && sb.is_file() {
         let ba = fs::read(&sa).map_err(|e| format!("{}: {e}", sa.display()))?;
         let bb = fs::read(&sb).map_err(|e| format!("{}: {e}", sb.display()))?;
         report.sound_match = Some(ba == bb);
@@ -132,6 +151,7 @@ pub fn compare_runs(base_dir: &Path, port_dir: &Path, png_byte_tol: usize) -> Re
         }
         let ba = fs::read(&pa).map_err(|e| format!("{}: {e}", pa.display()))?;
         let bb = fs::read(&pb).map_err(|e| format!("{}: {e}", pb.display()))?;
+        report.ram_compared += 1;
         if let Some(off) = first_byte_diff(&ba, &bb) {
             report.ram_diffs.push(format!("{name}: first diff at byte {off:#x} (base={}B port={}B)", ba.len(), bb.len()));
         }
@@ -184,6 +204,12 @@ mod tests {
 
         let ok = compare_runs(&a, &b, 0).unwrap();
         assert!(ok.passed(), "{}", ok.format());
+        assert!(!ParityReport::default().passed());
+        fs::write(b.join("frames.tsv"), "1\t0\t0,0\t0,0\tabcd\n").unwrap();
+        assert!(!compare_runs(&a, &b, 0).unwrap().passed());
+        fs::copy(a.join("frames.tsv"), b.join("frames.tsv")).unwrap();
+        fs::rename(b.join("sound.wav"), b.join("missing")).unwrap();
+        assert!(!compare_runs(&a, &b, 0).unwrap().passed());
 
         fs::write(b.join("000060.main.bin"), b"\x00\x01\xff\x03").unwrap();
         let bad = compare_runs(&a, &b, 0).unwrap();

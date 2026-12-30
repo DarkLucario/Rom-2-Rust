@@ -37,12 +37,20 @@ fn clean_type_name(raw: &str) -> String {
         return format!("std::sync::atomic::Atomic<{}>", map_basic(inner));
     }
     if let Some(inner) = base.strip_prefix("std::array<").and_then(|s| s.strip_suffix('>'))
-        && let Some((elem, len)) = inner.split_once(',')
+        && let Some((elem, len)) = inner.rsplit_once(',')
     {
         return format!("[{}; {}]", map_basic(elem.trim()), len.trim());
     }
     if let Some(inner) = base.strip_prefix("std::span<").and_then(|s| s.strip_suffix('>')) {
         return format!("&[{}]", map_basic(inner));
+    }
+    // `int[4][3]` is four times `int[3]`.
+    if base.ends_with(']')
+        && let Some((elem, rest)) = base.split_once('[')
+        && let Some((len, rest)) = rest.split_once(']')
+        && rest.starts_with('[')
+    {
+        return format!("[{}; {}]", map_basic(&format!("{}{rest}", elem.trim())), len.trim());
     }
     // Array syntax `int[4]`.
     if let Some(open) = base.find('[')
@@ -56,6 +64,9 @@ fn clean_type_name(raw: &str) -> String {
         }
         return format!("Vec<{elem}>");
     }
+    if let Some(name) = unnamed_type(&base) {
+        return name;
+    }
     if base.contains('<') && base.ends_with('>') {
         return mangle_template_type(&base);
     }
@@ -64,6 +75,18 @@ fn clean_type_name(raw: &str) -> String {
         .map(ident)
         .collect::<Vec<_>>()
         .join("::")
+}
+
+/// Clang gives a record without a name as `(unnamed struct at C:\\x\\y.h:4:15)`.
+pub fn unnamed_type(raw: &str) -> Option<String> {
+    let from = raw.find("(anonymous ").or_else(|| raw.find("(unnamed "))?;
+    let (kind, place) = raw[from..].split_once(" at ")?;
+    if kind.ends_with("enum") {
+        return Some("i32".into());
+    }
+    let place = &place[..place.rfind(')')?];
+    let file = place.rsplit(['/', '\\']).next().unwrap_or(place);
+    Some(crate::types::plain_name(&format!("Anon_{file}")))
 }
 
 pub fn mangle_template_type(raw: &str) -> String {
@@ -162,6 +185,15 @@ pub fn default_value_for(rust_ty: &str) -> String {
         t if t.starts_with("*mut ") => "std::ptr::null_mut()".into(),
         t if t.starts_with("Option<") => "None".into(),
         t if t.starts_with("Vec<") => "Vec::new()".into(),
+        // `Default` knows tables of at most 32 places.
+        t if t.starts_with('[') => match t[1..].strip_suffix(']').and_then(|t| t.rsplit_once(';')) {
+            Some((elem, places)) => {
+                let (elem, places) = (elem.trim(), places.trim());
+                let value = default_value_for(elem);
+                if super::known::is_plain(elem) { format!("[{value}; {places}]") } else { format!("std::array::from_fn(|_| {value})") }
+            }
+            None => "Default::default()".into(),
+        },
         _ => "Default::default()".into(),
     }
 }

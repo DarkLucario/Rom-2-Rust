@@ -403,3 +403,20 @@ fn arm_add_r12_bx_r12_initializes_r12_from_lr() {
         P|BRANCHIND|-|r:50:4", 0x03000118, false).unwrap();
     assert!(code.contains("r12: u32 = in_lr & !1u32;"), "{code}");
 }
+
+#[test]
+fn a_jump_into_a_row_of_steps_can_arrive_at_each() {
+    let code = write("F|03000100|divide
+        I|03000100|-|add pc,pc,r2, lsl #0x2
+        P|INT_LEFT|u:100:4|r:28:4|c:2:4
+        P|INT_ADD|u:200:4|c:3000108:4|u:100:4
+        P|BRANCHIND|-|u:200:4
+        J|03000108|03000110
+        I|03000108|0300010c|add r0,r0,#1
+        P|INT_ADD|r:20:4|r:20:4|c:1:4
+        I|0300010c|03000110|add r0,r0,#2
+        P|INT_ADD|r:20:4|r:20:4|c:2:4
+        I|03000110|-|bx lr
+        BACK", 0x03000100, false).unwrap();
+    assert!(["0x03000108 =>", "0x0300010c =>", "0x03000110 =>"].iter().all(|x| code.contains(x)), "{code}");
+}

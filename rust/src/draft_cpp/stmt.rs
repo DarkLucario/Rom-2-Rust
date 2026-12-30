@@ -32,6 +32,8 @@ pub fn draft_stmt<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<(), String> {
             for decl in node.inner() {
                 if decl.kind == "VarDecl" && !decl.name().is_empty() {
                     draft_local_var(decl, ctx)?;
+                } else if matches!(decl.kind, "EnumDecl" | "CXXRecordDecl" | "RecordDecl" | "TypedefDecl" | "TypeAliasDecl") {
+                    super::draft_local_type(decl, ctx);
                 }
             }
             Ok(())
@@ -52,7 +54,17 @@ pub fn draft_stmt<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<(), String> {
             Ok(())
         }
         "IfStmt" => {
-            let kids = node.inner();
+            let mut kids = node.inner();
+            let scoped = node.has_init || node.has_var;
+            if scoped {
+                ctx.push("{");
+                ctx.indent += 1;
+                for _ in 0..(usize::from(node.has_init) + usize::from(node.has_var)) {
+                    let (first,rest) = kids.split_first().ok_or("missing if initializer")?;
+                    draft_stmt(first,ctx)?;
+                    kids = rest;
+                }
+            }
             if kids.len() < 2 {
                 return Err("malformed IfStmt".into());
             }
@@ -69,6 +81,10 @@ pub fn draft_stmt<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<(), String> {
                 ctx.indent -= 1;
             }
             ctx.push("}");
+            if scoped {
+                ctx.indent -= 1;
+                ctx.push("}");
+            }
             Ok(())
         }
         "WhileStmt" => {
@@ -158,7 +174,26 @@ fn draft_local_var<'a>(decl: N<'a>, ctx: &mut Ctx<'a>) -> Result<(), String> {
     if !is_const {
         ctx.mut_locals.insert(name.clone());
     }
-    if let Some(init) = decl.inner().first() {
+    // Clang appends alignment attributes as children even without an initializer.
+    let mut alignment = 0u32;
+    for attr in decl.inner().iter().filter(|k| k.kind == "AlignedAttr") {
+        let n = attr.inner().first().and_then(|k| k.number())
+            .and_then(|v| u32::try_from(v).ok())
+            .filter(|n| *n == 0 || (n.is_power_of_two() && *n <= 1 << 29))
+            .ok_or("unsupported local alignment")?;
+        alignment = alignment.max(n);
+    }
+    let init = decl.inner().iter().find(|k| k.kind != "AlignedAttr");
+    if alignment != 0 {
+        let val = match init {
+            Some(k) => expr::draft_expr(k, ctx)?,
+            None => types::default_value_for(&ty),
+        };
+        let wrapper = format!("__Aligned_{name}");
+        ctx.push(format!("#[repr(align({alignment}))] struct {wrapper}<T>(T);"));
+        ctx.push(format!("let {mut_kw}{name}: {wrapper}<{ty}> = {wrapper}({val});"));
+        ctx.template_names.insert(decl.id, format!("{name}.0"));
+    } else if let Some(init) = init {
         let val = expr::draft_expr(init, ctx)?;
         if ty == "_" || init.kind == "LambdaExpr" || ty.starts_with("(lambda at ") {
             ctx.push(format!("let {mut_kw}{name} = {val};"));
@@ -212,22 +247,29 @@ fn draft_switch<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<(), String> {
     let mut has_default = false;
     let mut statements = body.inner().iter().peekable();
     while let Some(k) = statements.next() {
+        let mut k = *k;
+        let mut patterns = Vec::new();
+        while k.kind == "CaseStmt" && k.inner().len() == 2 {
+            patterns.push(expr::draft_expr(k.inner()[0], ctx)?);
+            k = k.inner()[1];
+        }
         match k.kind {
-            "CaseStmt" if k.inner().len() >= 2 => {
-                let pat = expr::draft_expr(k.inner()[0], ctx)?;
-                ctx.push(format!("{pat} => {{"));
-                ctx.indent += 1;
-            }
             "DefaultStmt" if !k.inner().is_empty() => {
                 has_default = true;
                 ctx.push("_ => {");
+                ctx.indent += 1;
+                k = k.inner()[0];
+            }
+            "CaseStmt" => return Err("unsupported switch case range".into()),
+            _ if !patterns.is_empty() => {
+                ctx.push(format!("{} => {{", patterns.join(" | ")));
                 ctx.indent += 1;
             }
             _ => return Err("unsupported switch label".into()),
         }
         // Clang nests just the first statement under a label. Its siblings
         // still belong to this arm up to the next label.
-        let mut stmt = *k.inner().last().unwrap();
+        let mut stmt = k;
         loop {
             if stmt.kind != "BreakStmt" {
                 draft_stmt(stmt, ctx)?;

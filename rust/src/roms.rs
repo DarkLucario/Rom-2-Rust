@@ -511,7 +511,8 @@ pub fn nds(data: &[u8]) -> Res<Rom> {
     if data[0x12] & 2 != 0 && data[0x1C] & 2 != 0 {
         return Err("There is nothing to split: this DSi program is encrypted. The pipeline does not decrypt it.".into());
     }
-    if offset == 0x4000 && entropy(cut(data, 0x4000, 0x4800)) > 7.6 {
+    // Nintendo fills the start with random numbers between the BIOS calls. An encrypted one looks the same, but does not begin with this mark.
+    if offset == 0x4000 && !cut(data, 0x4000, 0x4800).starts_with(b"\xff\xde\xff\xe7\xff\xde\xff\xe7") && entropy(cut(data, 0x4000, 0x4800)) > 7.6 {
         return Err("There is nothing to split: the start of this DS program is encrypted. The pipeline does not decrypt it.".into());
     }
     let mut main = data[from..to].to_vec();
@@ -588,6 +589,37 @@ pub fn nds(data: &[u8]) -> Res<Rom> {
     let starts = arm_functions(&rom.views(), &|n| always.iter().cloned().chain(overlays.get(n).cloned()).collect());
     rom.starts(starts);
     Ok(rom)
+}
+
+/// Overlays of a DS take turns at the same addresses. So that each of their functions is known by a number of its own, that number has the overlay in it:
+/// 64 + overlay in the upper 10 bits, and below it the place in the 4 MB of main memory. No code of the console is at such an address. gba.rs has the same rule.
+const FIRST_NUMBER: u64 = 0x1000_0000;
+/// The fast memory for code is at the end of that range: overlays in the main memory do not reach that far.
+const FAST: u64 = 0x3F_8000;
+
+/// The number of an address in an overlay. None: the recorder has no room for such a part.
+pub fn overlay_number(overlay: u32, at: u64) -> Option<u64> {
+    (overlay < 950 && (0x01FF_8000..0x023F_0000).contains(&at)).then_some((64 + overlay as u64) << 22 | at & 0x3F_FFFF)
+}
+
+/// The overlay in such a number. None: it is an ordinary address.
+pub fn overlay_of(number: u64) -> Option<u32> {
+    (number >= FIRST_NUMBER).then(|| (number >> 22) as u32 - 64)
+}
+
+/// Where that is when the program runs.
+pub fn overlay_place(number: u64) -> u64 {
+    match number & 0x3F_FFFF {
+        _ if number < FIRST_NUMBER => number,
+        low if low >= FAST => 0x01C0_0000 | low,
+        low => 0x0200_0000 | low,
+    }
+}
+
+/// The overlay and the address in `ov005::021d0d80`, as Ghidra writes it.
+pub fn overlay_address(text: &str) -> Option<(u32, u64)> {
+    let (name, at) = text.split_once("::")?;
+    Some((name.strip_prefix("ov")?.parse().ok()?, u64::from_str_radix(at, 16).ok()?))
 }
 
 // ---------------------------------------------------------------- 6502 (NES)

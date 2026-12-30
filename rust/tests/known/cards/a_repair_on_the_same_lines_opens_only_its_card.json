@@ -1,14 +1,14 @@
 {
   "split @src @cards": [
     0,
-    "logic     0/2 done (matches the original), about 43 tokens of source\nplatform  0/1 done (matches the original), about 27 tokens of source\ndata      0/1 done (matches the original), about 258 tokens of source\nWork folder: PLACE\\cards\nProgress map for the user (updates itself): PLACE\\cards\\PROGRESS.html\n",
+    "logic     0/2 done (matches the original), about 43 tokens of source\nplatform  0/1 done (matches the original), about 27 tokens of source\ndata      0/1 done (matches the original), about 258 tokens of source\ntotal     0/4 done, 4 left, 0 blocked, 0 partially compared\nWork folder: PLACE\\cards\nProgress map for the user (updates itself): PLACE\\cards\\PROGRESS.html\n",
     ""
   ],
   "files cards": {
     ".rom2rust/cards.json": "d6f5a415d01a",
-    ".rom2rust/progress.js": "a991bf661e00",
+    ".rom2rust/progress.js": "c68793004168",
     ".rom2rust/status.json": "44136fa355b3",
-    "PROGRESS.html": "82dce08430e2",
+    "PROGRESS.html": "6d552686df78",
     "START-HERE.md": "905459611aa8"
   },
   "work @cards changed": [
@@ -18,9 +18,9 @@
   ],
   "files cards (2)": {
     ".rom2rust/cards.json": "d6f5a415d01a",
-    ".rom2rust/progress.js": "a991bf661e00",
+    ".rom2rust/progress.js": "c68793004168",
     ".rom2rust/status.json": "2125db553541",
-    "PROGRESS.html": "82dce08430e2",
+    "PROGRESS.html": "6d552686df78",
     "START-HERE.md": "905459611aa8"
   },
   "work @cards changed (2)": [
@@ -30,9 +30,9 @@
   ],
   "files cards (3)": {
     ".rom2rust/cards.json": "3b0c1f042dbb",
-    ".rom2rust/progress.js": "dfa5df3d2d0b",
+    ".rom2rust/progress.js": "c198d17645a3",
     ".rom2rust/status.json": "654bf8f9d13e",
-    "PROGRESS.html": "82dce08430e2",
+    "PROGRESS.html": "6d552686df78",
     "START-HERE.md": "905459611aa8"
   },
   "work @cards changed (3)": [
@@ -42,9 +42,9 @@
   ],
   "files cards (4)": {
     ".rom2rust/cards.json": "3b0c1f042dbb",
-    ".rom2rust/progress.js": "dfa5df3d2d0b",
+    ".rom2rust/progress.js": "c198d17645a3",
     ".rom2rust/status.json": "654bf8f9d13e",
-    "PROGRESS.html": "82dce08430e2",
+    "PROGRESS.html": "6d552686df78",
     "START-HERE.md": "905459611aa8"
   }
 }

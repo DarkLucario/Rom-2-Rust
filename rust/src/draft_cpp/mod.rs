@@ -10,6 +10,7 @@ use crate::ast::N;
 pub mod class;
 pub mod dispatch;
 pub mod expr;
+mod known;
 pub mod stmt;
 pub mod templates;
 pub mod types;
@@ -25,6 +26,9 @@ pub struct DraftReport {
 
 /// Mutable lowering context shared across `draft_cpp` submodules.
 pub struct Ctx<'a> {
+    /// What was learned about the whole unit.
+    known: std::rc::Rc<known::Known<'a>>,
+    expanding: HashSet<(&'a str, usize)>,
     pub out: Vec<String>,
     pub indent: usize,
     pub drafted: Vec<String>,
@@ -52,6 +56,8 @@ pub struct Ctx<'a> {
 impl<'a> Ctx<'a> {
     pub fn new() -> Self {
         Self {
+            known: Default::default(),
+            expanding: Default::default(),
             out: Vec::new(),
             indent: 0,
             drafted: Vec::new(),
@@ -66,6 +72,15 @@ impl<'a> Ctx<'a> {
             template_names: HashMap::new(),
             emitted: HashSet::new(),
         }
+    }
+
+    fn child(&self) -> Self {
+        Self { known:self.known.clone(), expanding:self.expanding.clone(), ..Self::new() }
+    }
+
+    /// A fresh draft that keeps what `index` learned about the whole unit.
+    pub(crate) fn fork(&self) -> Self {
+        Self { template_names: self.template_names.clone(), ..self.child() }
     }
 
     pub fn push(&mut self, line: impl AsRef<str>) {
@@ -113,12 +128,21 @@ pub fn draft_unit<'a>(root: N<'a>, target_file: Option<&std::path::Path>) -> Dra
     let want = target_file
         .map(|p| p.to_string_lossy().replace('\\', "/").to_lowercase())
         .unwrap_or_default();
+    draft_indexed(root,&want,index(root))
+}
+
+pub(crate) fn index<'a>(root:N<'a>) -> Ctx<'a> {
     let mut ctx = Ctx::new();
+    ctx.known = std::rc::Rc::new(known::Known::read(root, &ctx));
+    templates::index_instantiations(root, &mut ctx);
+    ctx
+}
+
+pub(crate) fn draft_indexed<'a>(root:N<'a>,want:&str,mut ctx:Ctx<'a>) -> DraftReport {
     ctx.push("// Auto-drafted from C++ AST by rom2rust draft_cpp.");
     ctx.push("#![allow(dead_code, unused_variables, unused_mut, non_snake_case, non_camel_case_types, non_upper_case_globals)]");
     ctx.push("");
-    templates::index_instantiations(root, &mut ctx);
-    draft_scope(root, &want, &mut ctx);
+    draft_scope(root, want, &mut ctx);
     ctx.finish()
 }
 
@@ -163,6 +187,8 @@ pub(crate) fn draft_scope<'a>(scope: N<'a>, want: &str, ctx: &mut Ctx<'a>) {
             "CXXRecordDecl" | "RecordDecl" => {
                 if node.complete && !node.name().is_empty() {
                     class::draft_class(node, ctx);
+                } else if node.complete {
+                    class::draft_class_as(node, &known::unnamed_record(node), ctx);
                 }
             }
             "ClassTemplateDecl" => {
@@ -203,11 +229,26 @@ pub(crate) fn draft_scope<'a>(scope: N<'a>, want: &str, ctx: &mut Ctx<'a>) {
     }
 }
 
+/// A type declared inside a function: Rust keeps it there too, so its name is free elsewhere.
+pub(crate) fn draft_local_type<'a>(node: N<'a>, ctx: &mut Ctx<'a>) {
+    let outside = std::mem::take(&mut ctx.emitted);
+    match node.kind {
+        "EnumDecl" => draft_enum(node, ctx),
+        "TypedefDecl" | "TypeAliasDecl" => draft_type_alias(node, ctx),
+        _ if !node.complete => {}
+        _ if node.name().is_empty() => class::draft_class_as(node, &known::unnamed_record(node), ctx),
+        _ => class::draft_class(node, ctx),
+    }
+    ctx.emitted = outside;
+}
+
 fn draft_enum<'a>(node: N<'a>, ctx: &mut Ctx<'a>) {
     let raw_name = node.name();
     if raw_name.is_empty() {
+        let mut next_val: i128 = 0;
         for c in node.inner().iter().filter(|k| k.kind == "EnumConstantDecl") {
-            let val = expr::enum_const_val(c).unwrap_or(0);
+            let val = expr::enum_const_val(c).unwrap_or(next_val);
+            next_val = val + 1;
             ctx.push(format!("pub const {}: i32 = {val};", crate::types::ident(c.name())));
         }
         return;
@@ -266,7 +307,8 @@ fn draft_global_var<'a>(node: N<'a>, ctx: &mut Ctx<'a>) {
     let rust_ty = types::map_cpp_type(node.plain_type(), ctx);
     let init = node
         .inner()
-        .first()
+        .iter()
+        .find(|k| !k.kind.ends_with("Comment") && !k.kind.ends_with("Attr"))
         .map(|e| expr::draft_expr(e, ctx))
         .unwrap_or_else(|| Ok(types::default_value_for(&rust_ty)));
     match init {
@@ -328,7 +370,7 @@ pub(crate) fn draft_out_of_line_method<'a>(node: N<'a>, ctx: &mut Ctx<'a>) {
         params.push(format!("{pname}: {pty}"));
     }
 
-    let mut bctx = Ctx::new();
+    let mut bctx = ctx.child();
     bctx.indent = ctx.indent + 1;
     bctx.ref_locals = ctx.ref_locals.clone();
     bctx.in_throwing_fn = throwing;
@@ -344,7 +386,7 @@ pub(crate) fn draft_out_of_line_method<'a>(node: N<'a>, ctx: &mut Ctx<'a>) {
     match stmt::draft_compound(body, &mut bctx) {
         Ok(()) => {
             ctx.push(sig);
-            for line in bctx.out {
+            for line in known::guarded(body, ctx.indent + 1, bctx.out, ctx) {
                 ctx.out.push(line.replace("self.", "self_ptr."));
             }
             if throwing && is_void {
@@ -361,7 +403,7 @@ pub(crate) fn draft_out_of_line_method<'a>(node: N<'a>, ctx: &mut Ctx<'a>) {
 
 pub(crate) fn draft_free_fn<'a>(node: N<'a>, override_name: Option<&str>, ctx: &mut Ctx<'a>) {
     let raw_name = override_name.unwrap_or_else(|| node.name());
-    let name = crate::types::ident(raw_name);
+    let name = known::function_name(raw_name);
     let body = match node.inner().iter().find(|k| k.kind == "CompoundStmt") {
         Some(b) => *b,
         None => return,
@@ -413,7 +455,7 @@ pub(crate) fn draft_free_fn<'a>(node: N<'a>, override_name: Option<&str>, ctx: &
         format!("pub fn {name}({}) -> {ret_ty} {{", params.join(", "))
     };
 
-    let mut body_ctx = Ctx::new();
+    let mut body_ctx = ctx.child();
     body_ctx.indent = ctx.indent + 1;
     body_ctx.ref_locals = ctx.ref_locals.clone();
     body_ctx.mut_locals = ctx.mut_locals.clone();
@@ -425,7 +467,8 @@ pub(crate) fn draft_free_fn<'a>(node: N<'a>, override_name: Option<&str>, ctx: &
     match stmt::draft_compound(body, &mut body_ctx) {
         Ok(()) => {
             ctx.push(sig);
-            ctx.out.extend(body_ctx.out);
+            let lines = known::guarded(body, ctx.indent + 1, body_ctx.out, ctx);
+            ctx.out.extend(lines);
             if throwing && is_void {
                 ctx.push("    Ok(())");
             }
@@ -451,6 +494,11 @@ mod tests {
         let src = tmp.path().join("branch.cpp");
         std::fs::write(&src, r#"
 void trace(const char*);
+int with_default(int x, int n=17);
+int use_default(int x) { if (int n = x; n > 0) return with_default(n); return 0; }
+struct Key { bool operator==(const Key&) const; };
+bool different(Key a, Key b) { return a != b; }
+int aligned() { alignas(16) int scratch[4]; scratch[0] = 5; return scratch[0]; }
 namespace std {
 template<class T> struct allocator {};
 template<class T> struct deque {
@@ -469,7 +517,7 @@ std::deque<int> queue(unsigned n) { std::deque<int> result(n); return result; }
 int read(const int* const data) { return data[0]; }
 int choose(int x) {
     switch (x) {
-        case 1: return 2;
+        case 1: case 3: return 2;
         default: trace(__func__); return 7;
     }
 }
@@ -487,7 +535,10 @@ int apply(int x) {
         let report = draft_unit(tree, Some(&src));
         assert!(report.deferred.is_empty(), "{:?}", report.deferred);
         let rs = report.rust_code;
+        assert!(rs.contains("!((a) == (b))") && rs.contains("repr(align(16))") && rs.contains("scratch.0"), "{rs}");
         assert!(rs.contains("trace(\"choose\");") && rs.contains("return 7;"), "{rs}");
+        assert!(rs.contains("1 | 3 =>"), "{rs}");
+        assert!(rs.contains("with_default(n, 17)"), "{rs}");
         assert!(rs.contains("return 0;") && rs.contains("n + n"), "{rs}");
         assert!(rs.contains("values.to_vec()") && rs.contains("vec![Default::default(); (n) as usize]"), "{rs}");
         assert!(rs.contains("std::collections::VecDeque<i32>") && rs.contains("as usize].into()"), "{rs}");
