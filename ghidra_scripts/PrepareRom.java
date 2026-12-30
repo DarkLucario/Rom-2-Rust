@@ -73,6 +73,7 @@ public class PrepareRom extends GhidraScript {
                         block.setVolatile(p[4].contains("v"));
                     }
                 }
+                case "constants" -> setAnalysisOption(currentProgram, "ARM Constant Reference Analyzer", "false"); // FinishRom.java does its work: see Constants there
                 case "label" -> createLabel(at("-", p[1]), p[2], true, SourceType.IMPORTED);
                 case "code" -> {
                     Address start = at(p[1], p[2]);

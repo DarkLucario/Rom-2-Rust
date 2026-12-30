@@ -17,6 +17,69 @@ import ghidra.program.model.mem.MemoryBlock;
 import ghidra.program.model.symbol.*;
 
 public class FinishRom extends GhidraScript {
+    private static final String CONSTANTS = "ARM Constant Reference Analyzer";
+
+    /** Ghidra's search for constants, for programs where its own does not end: in Pokemon Y it still repeated calls of the same length after an hour. It follows every function from its start,
+     *  and then all code that is left. It takes nothing off that list when such code is in a function that never gets there from its start. Here every step takes something off.
+     *  Whether that was the reason in Pokemon Y is not known: started from here, after the rest of the analysis, the search met no such place and took two minutes. */
+    private static class Constants extends ghidra.app.plugin.core.analysis.ArmAnalyzer {
+        final java.util.List<Address> stuck = new java.util.ArrayList<>();
+
+        Constants(Program program) {
+            canAnalyze(program);
+            optionsChanged(program.getOptions(Program.ANALYSIS_PROPERTIES).getOptions(CONSTANTS), program);
+        }
+
+        @Override
+        public void analyzeSet(Program program, ghidra.program.model.address.AddressSet left, ghidra.util.task.TaskMonitor monitor) throws ghidra.util.exception.CancelledException {
+            while (!left.isEmpty()) {
+                monitor.checkCancelled();
+                Address first = left.getMinAddress();
+                Instruction i = program.getListing().getInstructionAt(first);
+                if (i == null) i = program.getListing().getInstructionAfter(first);
+                if (i == null) return;
+                Address start = i.getMinAddress();
+                if (left.contains(start)) {
+                    var done = analyzeLocation(program, start, left, monitor);
+                    if (done != null && !done.isEmpty() && !done.contains(start)) {
+                        stuck.add(start);
+                        var values = new ghidra.program.util.SymbolicPropogator(program, false);
+                        values.setParamRefCheck(checkParamRefsOption);
+                        values.setParamPointerRefCheck(checkPointerParamRefsOption);
+                        values.setReturnRefCheck(checkParamRefsOption);
+                        values.setStoredRefCheck(checkStoredRefsOption);
+                        left.delete(done);
+                        done = flowConstants(program, start, new ghidra.program.model.address.AddressSet(left), values, monitor);
+                    }
+                    if (done != null) left.delete(done);
+                }
+                if (!left.isEmpty() && left.getMinAddress().compareTo(start) <= 0) left.deleteFromMin(start); // always further than before
+            }
+        }
+    }
+
+    private boolean searchesConstants() {
+        return "false".equals(getCurrentAnalysisOptionsAndValues(currentProgram).get(CONSTANTS));
+    }
+
+    private final ghidra.program.model.address.AddressSet searched = new ghidra.program.model.address.AddressSet();
+
+    /** Lets Ghidra look at what has changed, and searches new code for constants when Ghidra was told to leave that to this script. */
+    private void settle() throws Exception {
+        analyzeChanges(currentProgram);
+        if (!searchesConstants()) return;
+        long t = System.currentTimeMillis();
+        var fresh = new ghidra.program.model.address.AddressSet();
+        for (Instruction i : currentProgram.getListing().getInstructions(true)) if (!searched.contains(i.getMinAddress())) fresh.add(i.getMinAddress(), i.getMaxAddress());
+        if (fresh.isEmpty()) return;
+        searched.add(fresh);
+        Constants search = new Constants(currentProgram);
+        search.added(currentProgram, fresh, monitor, new ghidra.app.util.importer.MessageLog());
+        analyzeChanges(currentProgram);
+        println("SEARCHED " + fresh.getNumAddresses() + " bytes of code for constants, " + search.stuck.size() + " places that their function does not reach " + search.stuck.subList(0, Math.min(8, search.stuck.size())));
+        logTime("constants", t);
+    }
+
     /** Code that is in no function yet, or untouched bytes, directly after a function or after one of its constants.
      *  `loaded`: an instruction loads this address as a constant. Then it counts wherever it is: the code before it may be unused, and nobody knows of that. */
     private boolean mayStart(Address at, boolean loaded) {
@@ -307,29 +370,30 @@ public class FinishRom extends GhidraScript {
         if (!currentProgram.getLanguageID().getIdAsString().startsWith("ARM")) return;
         long t0 = System.currentTimeMillis();
         disableNoiseAnalyzers();
+        if (searchesConstants()) settle();
         markConstants();
         logTime("markConstants", t0);
         long t = System.currentTimeMillis();
         int made = observedEntries();
-        if (made > 0) analyzeChanges(currentProgram);
+        if (made > 0) settle();
         logTime("observedEntries", t);
         println("OBSERVED "+made+" additional linked destinations");
         t = System.currentTimeMillis();
         for (int round = 0, more; round < 3 && (more = pointedFunctions()) > 0; round++) { // only after the analysis is it known what the new code uses, and so where the next function can start
             made += more;
-            analyzeChanges(currentProgram);
+            settle();
         }
         logTime("pointedFunctions", t);
         t = System.currentTimeMillis();
         int veneers = thumbToArmVeneers();
-        if (veneers > 0) analyzeChanges(currentProgram);
+        if (veneers > 0) settle();
         int armFixed = fixArmCollisions();
-        if (armFixed > 0) analyzeChanges(currentProgram);
+        if (armFixed > 0) settle();
         logTime("thumbToArmVeneers", t);
         println("VENEERS " + veneers + " Thumb-to-ARM targets recovered, ARM_COLLISIONS " + armFixed + " fixed");
         t = System.currentTimeMillis();
         int ipCalls = fixIpCalls();
-        if (ipCalls > 0) analyzeChanges(currentProgram);
+        if (ipCalls > 0) settle();
         logTime("fixIpCalls", t);
         println("POINTED " + made + " more functions, IPCALLS " + ipCalls + " fixed, CONSTANTS " + markConstants() + ", ENDLESS " + withoutEnd() + " removed");
         println("PADDING " + withoutPadding() + " starts moved");
@@ -340,8 +404,8 @@ public class FinishRom extends GhidraScript {
             int more = followTables();
             tables += more;
             if (more == 0) break;
-            analyzeChanges(currentProgram); // the new code calls functions that nobody saw before
-            if (pointedFunctions() > 0) analyzeChanges(currentProgram);
+            settle(); // the new code calls functions that nobody saw before
+            if (pointedFunctions() > 0) settle();
             withoutEnd();
             withoutPadding();
         }

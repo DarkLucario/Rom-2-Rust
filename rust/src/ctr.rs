@@ -294,6 +294,7 @@ pub fn prepare(path: &Path) -> Res<Rom> {
     // Ghidra gets the main program's code as the program itself, and everything else as parts.
     let main = pieces.remove(0);
     let mut rom = Rom::new(main.body, text.at, "ARM:LE:32:v6", false);
+    rom.plan.push("constants".into()); // Ghidra's own search for them did not end in an hour in a real game
     if packed {
         rom.notes.push("The main program was packed. Addresses are those after unpacking.".into());
     }
