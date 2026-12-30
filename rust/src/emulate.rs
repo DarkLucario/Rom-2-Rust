@@ -1,5 +1,5 @@
 //! Plays the original GBA, DS, 3DS, PSP or PlayStation 2 game without a window: the same buttons give the same pictures, sound and save every time.
-//! Original Xbox games too, but there two runs are not equal (headless/xbox/README.md).
+//! Original Xbox games too (headless/xbox/README.md).
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
