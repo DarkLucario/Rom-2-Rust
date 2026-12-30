@@ -172,6 +172,9 @@ impl Player {
     }
 }
 
+/// The ports have the sound as the console mixes it. mGBA smooths it, unless it is told not to.
+fn unsmoothed(player: &Path) -> Vec<OsString> { if file_name(player).starts_with("gba-headless") { cmd!["--raw-sound"] } else { vec![] } }
+
 /// What the test run needs in many places.
 struct Test<'a> { device: Device, package: String, activity: String, folder: &'a Path, frames: u32, report: Report }
 
@@ -448,7 +451,7 @@ fn run(root: &Path, args: &[OsString]) -> Res<(u32, String, PathBuf)> {
     // On the PC: the port, and the original.
     let port = o.project.join("port");
     let ported = rom.as_ref().filter(|_| port.join("src/bin/headless.rs").is_file()).map(|rom| Player { exe: "cargo".into(), before: cmd!["run", "--release", "--bin", "headless", "--"], folder: port.clone(), rom: rom.clone() });
-    let real = rom.as_ref().and_then(|rom| Some(Player { exe: emulate::emulator_for(root, rom).filter(|e| e.is_file())?, before: vec![], folder: folder.clone(), rom: rom.clone() }));
+    let real = rom.as_ref().and_then(|rom| emulate::emulator_for(root, rom).filter(|e| e.is_file()).map(|exe| Player { before: unsmoothed(&exe), exe, folder: folder.clone(), rom: rom.clone() }));
     let (pc_folder, original_folder) = (folder.join("pc"), folder.join("original"));
     println!("On the PC: the port and the original, {} frames", o.frames);
     let play = |given: &Option<PathBuf>, player: &Option<Player>, to: &Path| match (given, player) {

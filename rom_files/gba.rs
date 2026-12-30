@@ -350,12 +350,13 @@ impl Gba {
                 if (1..=self.clock.get()).contains(&self.arm7.starts[c]) { self.arm7.starts[c] = 0; self.dma_now(c); self.next = 0; }
             }
         }
-        if self.clock.get() >= self.next {
+        while self.clock.get() >= self.next {
             let served = self.arm7.served.get();
             if !self.arm7.bios.get() { self.arm7.coming.set(pc | thumb as u32); }
             self.turn(false);
-            // The way back from an interrupt fills the pipeline again.
-            if self.arm7.served.get() != served { self.clock.set(self.clock.get() + (nonseq + seq) as u64); }
+            if self.arm7.served.get() == served { break; }
+            // The way back from an interrupt fills the pipeline again. What came until then happens before this instruction.
+            self.clock.set(self.clock.get() + (nonseq + seq) as u64);
         }
         self.arm7.began = self.clock.get().saturating_sub(self.arm7.origin);
         self.arm7.op = op;
@@ -1200,16 +1201,13 @@ impl Gba {
                 break;
             }
             let (one, two) = (inspect(a, 4), inspect(a + 4, 4));
+            // ldr r4,[constant]; bx r4 in Thumb code. A `bx` that came here took the lowest bit off, and no ARM function starts with these bytes.
+            let at = function & !1;
+            let load = inspect(at, 2);
+            let stub = load & 0xF800 == 0x4800 && inspect(at + 2, 2) == 0x4700 | (load >> 8 & 7) << 3;
             function = match one {
                 _ if function & 3 == 1 && one & 0xFFFF == 0x4778 => a + 4,                       // bx pc
-                _ if function & 1 != 0 => {                                                       // ldr r4,[constant]; bx r4
-                    let at = function & !1;
-                    let (load, jump) = (inspect(at, 2), inspect(at + 2, 2));
-                    if load & 0xF800 != 0x4800 || jump != 0x4700 | (load >> 8 & 7) << 3 {
-                        break;
-                    }
-                    inspect((at + 4 & !3) + (load & 0xFF) * 4, 4)
-                }
+                _ if stub => inspect((at + 4 & !3) + (load & 0xFF) * 4, 4),
                 _ if function & 3 != 0 => break,
                 0x0200_4778 => a + 4, // ARM entry to the same Thumb bx pc bridge
                 _ if one >> 24 == 0xEA => a.wrapping_add(8).wrapping_add((one << 8) as i32 as u32 >> 6 | if one >> 23 & 1 != 0 { 0xFC00_0000 } else { 0 }), // b

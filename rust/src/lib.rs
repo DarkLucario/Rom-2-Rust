@@ -45,6 +45,7 @@ pub mod memory;
 pub mod models;
 pub mod packed;
 pub mod platforms;
+pub mod pokemon;
 pub mod port;
 pub mod real;
 pub mod qa;

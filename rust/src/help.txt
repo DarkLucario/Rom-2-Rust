@@ -32,6 +32,7 @@ Any program
   qa RUST_PROJECT                            the last step: pictures against the original, random play, every event. Writes QA.md
   widescreen RUST_PROJECT [SOURCE_OR_WORK_FOLDER] [PLATFORM]
                                              steps and places to change so the port fills the whole screen
+  pokemon ANDROID_PROJECT                    companion on the second screen, battle hints, alerts and helpers for a Pokemon game
   controller RUST_PROJECT                    add gamepad support only
   history PROJECT [on]                       every finished card as a snapshot you can go back to (Git, only on this PC)
   emulate ROM --frames N [--input BUTTONS.txt] [--at 60,600] [--every N] [--ram] [--save SAVE] [--clock SECONDS] [--out FOLDER]

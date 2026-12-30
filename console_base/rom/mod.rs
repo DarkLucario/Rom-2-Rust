@@ -166,21 +166,23 @@ impl Console {
         let t = self.timers[i];
         match step(m, i) { Some(s) if t.on => t.from + (0x1_0000 - t.value as u64) * s, _ => u64::MAX }
     }
-    fn full(&mut self, m: &mut Gba, i: usize, at: u64) {
+    fn full(&mut self, m: &mut Gba, i: usize, at: u64, later: u64) {
         let r = IO + 0x100 + i as u32 * 4;
-        (self.timers[i].from, self.timers[i].value) = (at, m.raw(r));
-        if m.raw(r + 2) & 0x40 != 0 { self.raise(m, 3 + i, at); }
-        if i < 2 { self.sample(m, i as u32, at); }
+        // It counts in whole steps, so only a quick one notices that.
+        let whole = step(m, i).unwrap_or(1);
+        (self.timers[i].from, self.timers[i].value) = (at + later / whole * whole, m.raw(r));
+        if m.raw(r + 2) & 0x40 != 0 { self.raise(m, 3 + i, at + later); }
+        if i < 2 { self.sample(m, i as u32, at, later); }
         if i < 3 && self.timers[i + 1].on && step(m, i + 1).is_none() {
             self.timers[i + 1].value += 1;
-            if self.timers[i + 1].value > 0xFFFF { self.full(m, i + 1, at); }
+            if self.timers[i + 1].value > 0xFFFF { self.full(m, i + 1, at, later); }
         }
     }
 
     /// Timer 0 or 1 asks for the next sample.
-    fn sample(&mut self, m: &mut Gba, timer: u32, at: u64) {
+    fn sample(&mut self, m: &mut Gba, timer: u32, at: u64, later: u64) {
         // An instruction ends first. A copy lets this one in at once.
-        let now = if m.copying() { at } else { m.clock.get() };
+        let now = later + if m.copying() { at } else { m.clock.get() };
         for (fifo, copy) in self.seen.mixer.sample(timer, now).into_iter().enumerate() {
             let Some(copy) = copy else { continue };
             if self.copies[copy].on && m.raw(IO + 0xBA + copy as u32 * 12) >> 12 & 3 == 3 { self.feeds.push(Feed { fifo, copy, words: 4, at: now }); }
@@ -188,7 +190,7 @@ impl Console {
     }
 
     /// One word for a sample channel, or the end of such a copy.
-    fn feed(&mut self, m: &mut Gba) {
+    fn feed(&mut self, m: &mut Gba, later: u64) {
         let i = self.next_feed().unwrap().1;
         let Feed { fifo, copy: c, words, mut at } = self.feeds[i];
         let r = IO + 0xBA + c as u32 * 12;
@@ -200,7 +202,7 @@ impl Console {
             if how & 0x4000 != 0 { self.raise(m, 8 + c, at); }
             return;
         }
-        if words == 4 && !m.copying() { at = m.clock.get(); }
+        if words == 4 { at = later + if m.copying() { at } else { m.clock.get() }; }
         let from = self.copies[c].from;
         let v = m.quiet32(from);
         self.seen.mixer.push(m, fifo, v);
@@ -235,8 +237,8 @@ impl Console {
     }
 
     /// The line is drawn, or the next one starts.
-    fn screen(&mut self, m: &mut Gba) {
-        let (how, at) = (m.raw(IO + 4), self.edge);
+    fn screen(&mut self, m: &mut Gba, later: u64) {
+        let (how, at) = (m.raw(IO + 4), self.edge + later);
         self.drawn = !self.drawn;
         if self.drawn {
             m.set_raw(IO + 4, how | 2);
@@ -416,10 +418,10 @@ impl Beside for Console {
                     (self.looks_at, self.looks, self.told) = (u64::MAX, true, at);
                     if !m.bios_shut() && self.lets_in(m, self.waits(m)) { later = 2; }
                 }
-                1 => { self.screen(m); self.edge += later; }
+                1 => { self.screen(m, later); self.edge += later; }
                 2 => self.seen.mixer.turn(m, later),
-                7 => self.feed(m),
-                t => self.full(m, t - 3, at),
+                7 => self.feed(m, later),
+                t => self.full(m, t - 3, at, later),
             }
         }
     }
@@ -726,5 +728,55 @@ mod tests {
         // Six cycles to read a word, one to write it. Two more at the end.
         assert_eq!(m.clock.get(), full + 4 * 7 + 2);
         assert_eq!(c.copies[1].from, 0x0200_0010);
+    }
+
+    /// A quick timer and a copy for the sound that have their turn together with the beginning of an interrupt go on from after the two cycles to the BIOS.
+    #[test]
+    fn an_interrupt_moves_a_timer_and_a_sound_copy() {
+        let next = |allowed: u32, how: u32| {
+            let (_one, mut m, mut c) = console();
+            for (r, v) in [(0x208, allowed), (4, 8), (0x200, 1)] { m.set_raw(IO + r, v); }
+            m.clock.set(160 * LINE);
+            c.turn(&mut m, false);
+            let told = 160 * LINE + DELAY;
+            m.set_raw(IO + 0x102, how);
+            m.set_raw(IO + 0x100, 0xFF00);
+            c.timers[0] = Timer { on: true, from: told - 256 * step(&m, 0).unwrap(), value: 0xFF00 };
+            c.feeds.push(Feed { fifo: 0, copy: 1, words: 4, at: told });
+            c.copies[1] = Copy { on: true, from: 0x0300_0000, to: 0x0400_00A0 };
+            m.clock.set(told);
+            c.turn(&mut m, false);
+            (c.timers[0].from - told, m.clock.get() - told)
+        };
+        let still = next(0, 0x80);
+        assert_eq!(still.0, 0);
+        assert_eq!(next(1, 0x80), (2, still.1 + 2));
+        assert_eq!(next(1, 0x81).0, 0, "one that counts every 64 cycles stays in step");
+    }
+
+    /// The way back from an interrupt fills the pipeline. What is due by then comes before the next instruction, not after it.
+    #[test]
+    fn what_comes_on_the_way_back_from_an_interrupt_is_not_late() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let run = |edge: Option<u64>| {
+            let mut m = Gba::new(vec![0; 0x400], 0x0800_0000, |a| (a & !1 == 0x0800_0100).then_some((|m: &mut Gba, _: &[u32]| { m.set16(IO + 0x202, 1); 0 }) as crate::gba::Ported));
+            let mut c = Console::new(&[], 0, Box::new(|_, _| Some(0)));
+            c.begin(&mut m);
+            for (r, v) in [(0x208, 1), (4, 8), (0x200, 1)] { m.set_raw(IO + r, v); }
+            m.set32(0x0300_7FFCu32, 0x0800_0101u32);
+            m.clock.set(159 * LINE);
+            c.turn(&mut m, false);
+            if let Some(at) = edge { c.timers[3] = Timer { on: true, from: at - 1, value: 0xFFFF }; m.set_raw(IO + 0x10E, 0x80); }
+            m.beside = Some(Box::new(c));
+            m.arm7_step(0x0800_0200, true, 0x46C0, 0);
+            m.clock.set(160 * LINE + 100);
+            m.arm7_step(0x0800_0202, true, 0x46C0, 0); // the interrupt comes before this one
+            (m.began(), m.next)
+        };
+        let (began, _) = run(None);
+        // Due in the last cycle before the instruction: it has been seen when that begins.
+        let (same, next) = run(Some(began));
+        assert_eq!(same, began);
+        assert!(next > began, "{next} {began}");
     }
 }

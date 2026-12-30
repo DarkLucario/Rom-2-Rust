@@ -3,7 +3,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use rom2rust::common::{self, Res};
-use rom2rust::{android_test, batch, bench, compare, console, controller, convert, doctor, draft_cpp, emu_parity, emulate, events, finish, flame, game, history, intake, platforms, qa, record, relatives, runner, split, start_page, swarm, translate, widescreen};
+use rom2rust::{android_test, batch, bench, compare, console, controller, convert, doctor, draft_cpp, emu_parity, emulate, events, finish, flame, game, history, intake, platforms, pokemon, qa, record, relatives, runner, split, start_page, swarm, translate, widescreen};
 
 type Work<'a> = Box<dyn FnOnce() -> Res<u32> + 'a>;
 
@@ -125,6 +125,7 @@ fn command<'a>(root: &'a Path, args: &'a [OsString], paths: &'a [PathBuf]) -> Op
             let more: Vec<String> = args[2..].iter().map(|x| x.to_string_lossy().into_owned()).collect();
             Box::new(move || widescreen::prepare(root, project, &more).map(say))
         }
+        ("pokemon", [project]) => Box::new(|| pokemon::install(root, project).map(say)),
         ("platforms", _) => Box::new(|| platforms::list().map(|()| 0)),
         ("doctor", _) => Box::new(|| doctor::show(root)),
         (name @ ("home" | "report"), _) => {

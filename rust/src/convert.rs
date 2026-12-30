@@ -232,6 +232,12 @@ fn apk(root: &Path, p: &Places) -> Res<(String, PathBuf)> {
     if let Err(reason) = crate::game::refresh_android(&p.folder, &app) {
         eprintln!("Android template refresh skipped: {reason}");
     }
+    if crate::pokemon::knows(&p.rom) {
+        match crate::pokemon::install(root, &app) {
+            Ok(done) => println!("{done}"),
+            Err(reason) => eprintln!("Companion skipped: {reason}"),
+        }
+    }
     step(
         root,
         Path::new("powershell.exe"),

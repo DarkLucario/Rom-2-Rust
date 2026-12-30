@@ -29,7 +29,7 @@ pub const BIOS: [(u32, &str); 23] = [(0, "SoftReset"), (1, "RegisterRamReset"), 
 pub const SYSTEM: &str = include_str!("../texts/rom_system.txt");
 /// Raise this after every repair that can help ROM cards that were set aside (record.c, gba.rs, lift.rs, the Ghidra scripts): they get another turn by themselves.
 /// Finished cards stay as they are.
-pub const RECORDER: u32 = 56;
+pub const RECORDER: u32 = 58;
 pub const TIMING: u32 = 1;
 
 /// What is known of one function of the ROM.
@@ -354,7 +354,8 @@ fn read_functions(files: &[PathBuf; 3], overlays: &lift::Overlays) -> Res<Functi
             some
         };
         let arguments = if arguments == "-" { vec![] } else { arguments.split(',').map(parts).collect() };
-        out.insert(address, Function { name: name.into(), address, thumb: mode == "T", ranges: OVERLAY.replace_all(ranges, "").into(), arguments, result: size, c: brackets(&text), overlays: roms::overlay_of(address).into_iter().collect(), ..Default::default() });
+        out.insert(address, Function { name: name.replace("::", "__"), address, // `switchdataD_ov021::021d0e58` is no name in Rust
+            thumb: mode == "T", ranges: OVERLAY.replace_all(ranges, "").into(), arguments, result: size, c: brackets(&if name.contains("::") { text.replace(name, &name.replace("::", "__")) } else { text }), overlays: roms::overlay_of(address).into_iter().collect(), ..Default::default() });
     }
     for row in any_text(&files[2])?.lines() {
         let [at, name, place, size, kind] = row.split('\t').collect::<Vec<_>>()[..] else { return Err(short(row)) };
@@ -922,7 +923,7 @@ fn write(c: &Value, project: &Path, kept: &Path, whole: &Whole, done: &IndexMap<
     let coverage = (!good.is_empty()).then(|| 100 * reached.iter().map(|r| r.reached).sum::<u64>() / reached.iter().map(|r| r.all).sum::<u64>().max(1));
     let compared: Vec<&str> = good.iter().map(|f| f.name.as_str()).collect();
     Ok(json!({"compared": compared, "not_compared": apart, "must": {}, "exports": compared.iter().map(|n| (*n, *n)).collect::<IndexMap<_, _>>(), "kit": compare::KIT, "ask": compare::ASK, "rom": true,
-        "timing": TIMING, "addresses": good.iter().map(|f| f.address).collect::<Vec<_>>(), "coverage": coverage, "low": low}))
+        "recorder": RECORDER, "timing": TIMING, "addresses": good.iter().map(|f| f.address).collect::<Vec<_>>(), "coverage": coverage, "low": low}))
 }
 
 type Kept = (PathBuf, SystemTime, Program);
@@ -1064,6 +1065,15 @@ pub fn write_calls(data: &Value, project: &Path) -> Res<()> {
     let ported: BTreeMap<u64, String> = mine.flat_map(|(cid, v)| crate::cards::list(v, "addresses").iter().filter_map(|a| Some((a.as_u64()?, module_of(cid))))).collect();
     let alt = (|| {
         let source = Path::new(text(data, "source"));
+        if is_nds(source) { // what `whole` has read and written is used again: a DS game has hundreds of MB of it
+            let program = common::resolve(folder.parent()?).ok()?.join(DATA).join("program".to_owned() + IMAGE);
+            let mut there = parts(&std::fs::read(&program).ok()?);
+            for n in lift::overlays(&folder).into_keys() {
+                there.extend(parts(&std::fs::read(overlay_file(&program, n)).ok()?).into_iter().filter_map(|(at, body)| Some((roms::overlay_number(n, at as u64)? as u32, body))));
+            }
+            let mut exact = Exact::of(&folder).ok()?;
+            return Some(lift::alternate_entries(exact.get()?, &for_lift(&known), &ported, &lift::reader_of(there)));
+        }
         let rom = common::resolve(source).ok()?;
         let bytes = std::fs::read(&rom).ok()?;
         let base = roms::gba(&bytes, "").ok()?.base;

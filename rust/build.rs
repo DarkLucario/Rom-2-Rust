@@ -1,7 +1,7 @@
 //! Lists the files that the program carries with it: what the pipeline compiles, or copies into projects. src/packed.rs unpacks them.
 use std::path::{Path, PathBuf};
 
-const PACKED: [&str; 9] = ["platforms.json", "compare_engine", "rom_engine", "ghidra_scripts", "console_base", "game_base", "controller_files", "widescreen_files", "rom_files"];
+const PACKED: [&str; 10] = ["platforms.json", "compare_engine", "rom_engine", "ghidra_scripts", "console_base", "game_base", "controller_files", "widescreen_files", "rom_files", "pokemon_files"];
 
 fn below(p: &Path, out: &mut Vec<PathBuf>) {
     if p.is_file() {

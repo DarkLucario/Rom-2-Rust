@@ -95,6 +95,7 @@ game     make the Android app that the ported game code runs in   -> a new proje
 android  create an Android app from an existing GBA conversion   -> a new project
 android-test  the last check of an app: play it in an Android emulator, against the PC and the original   -> android-test/run-*/report.html
 widescreen  list what to change so the port fills the whole screen   -> WIDESCREEN.md in your Rust project
+pokemon  companion on the second screen, battle hints, alerts and helpers for a Pokemon game
 qa       the last step: test the whole program against the original, see below
 ```
 
@@ -198,6 +199,10 @@ that line, and a game without the mark has no states. States also load after a r
 keeps outside its variables goes into `more()` in `src/gba_links.rs`
 (or gets its room from `c_globals::room(size, align, 0)`; room 1 is for tables that never change, and a state does not have it), and what holds only a part of an address is put right in `again()`.
 
+`console_base/nds/` is the beginning of the same for the Nintendo DS: both processors, memory, interrupts, timers, copying, touch screen, clock, save chip and the 2D pictures of both screens.
+`convert` does not use it yet. Still missing: 3D, sound, and running the ported functions in place of the main processor's code. `cargo test --test nds_console` compares it with melonDS
+on a small test cartridge and on random pictures. `ROM2RUST_SEED=7` tries other pictures, `ROM2RUST_KEEP=FOLDER` keeps those that differ.
+`ROM2RUST_GAME=game.nds` plays a game of your own beside melonDS and says which pictures melonDS does not show, and what the console still lacks for it. Add `-- --nocapture a_game` to read it.
 
 A port from a ROM gets `console_base/rom/` instead: `src/console/` with screen, sound, interrupts, timers, all kinds of copies and the EEPROM, and a program that plays without a window. It takes
 the same options and writes the same files as `rom2rust emulate`, so the two runs can be compared picture by picture:
@@ -352,6 +357,27 @@ without a window, and plays the same button script in the app, in the port on th
 
 [INSTRUCTIONS.md](INSTRUCTIONS.md#test-the-app-in-an-emulator) has the options and the limits.
 
+## Pokemon games
+
+```powershell
+rom2rust pokemon ANDROID_PROJECT
+```
+
+It adds what the original game does not have. `convert` and `android` make a plain app, and `convert` then runs this by itself for a Pokemon game it knows.
+
+- **On the second display** of a device with two (or over the picture, from the quick menu): party, battle, bag, wild Pokemon here, types and switches. Touch or buttons.
+- **On the map**: small HP bars and the steps a Repel has left. **In a battle**: how well each move does, who is best to send in, and the chance of each ball.
+- **Alerts** for shiny Pokemon and new kinds. **Helpers**: heal, quick hatch, turbo A, no low HP beep, Mirage Island, no poison on the map.
+
+| Project | What is read | State |
+|---|---|---|
+| App of an Emerald ROM (USA) | the original's memory | played on the PC |
+| App of a FireRed, LeafGreen, Ruby or Sapphire ROM | the same | the places in memory are not checked yet. A wrong one shows nothing, because every Pokemon has a checksum |
+| Port of pokeemerald-expansion | its own functions | played on the PC. Also has the PC anywhere and a second try at a lost trainer battle |
+
+A port of the source also gets the features in `pokemon_files/source/` (always run, followers, DexNav, level cap, Nuzlocke, free flight, goals and more). They need changes
+in the game's own functions. `POKEMON.md` in the project lists them, and the command ticks off what it finds. Files in `src/pokemon/` are replaced by newer ones, unless you changed them.
+
 ## Where to change what
 
 | To change | Edit |
@@ -384,6 +410,7 @@ without a window, and plays the same button script in the app, in the port on th
 | A platform's picture size, and which widescreen steps it gets | `screen`, `shape`, `wide` in `platforms.json` |
 | The widescreen steps, and how the places are found | `rust/src/widescreen.rs` |
 | Widescreen functions that are copied into projects | `widescreen_files/wide.rs` |
+| What Pokemon games get: pages, hints, alerts, helpers | `pokemon_files/`. How it gets into a project: `rust/src/pokemon.rs` |
 | Gamepad support that is copied into projects | `controller_files/` |
 | Values from the real game for the comparison | `rust/src/real.rs` |
 | The test of an app in an Android emulator | `rust/src/android_test.rs` and its folder: the device, the comparison, the test build, the report. What runs inside the app: `rust/texts/emulator_test.rs` |
