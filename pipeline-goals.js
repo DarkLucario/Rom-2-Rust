@@ -44,6 +44,7 @@ const goals = [
   ]],
   ['More consoles','Additional console architectures',[
     ['verified','Recover Nintendo DS code','The recovery suite covers copied ARM code and multiple overlays. This checks recovery only.','rust/tests/recovered.rs'],
+    ['partial','Recover Nintendo 3DS code','The recovery suite finds the ARM, Thumb and table-only functions of a small packed cartridge, and a module (.cro) that calls the main program by name. A complete recovery of a real game is the next check. Nothing is translated or compared.','rust/tests/recovered.rs'],
     ['verified','Recover NES code','The recovery suite covers plain and banked cartridges and interrupt references.','rust/tests/recovered.rs'],
     ['verified','Recover Genesis code','The recovery suite checks hardware registers and interrupt recovery.','rust/tests/recovered.rs'],
     ['open','Select the next platform','After GBA playability is established, choose a target and document its runtime requirements.'],

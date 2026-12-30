@@ -517,6 +517,12 @@ pub(crate) fn recover(binary: &Path, out: &Path, minutes: u64, previous: Option<
         let lines: Vec<&str> = done.lines().filter(|x| TROUBLE.is_match(x)).take(5).map(|x| head(x, 300)).collect();
         return Err(format!("Ghidra could not recover this file: {}", if lines.is_empty() { tail(&done, 900).to_owned() } else { lines.join("\n") }));
     }
+    if done.contains("Analysis timed out") {
+        notes.push(format!("INCOMPLETE: Ghidra's analysis took more than {minutes} minutes and was stopped there. Functions and constants can be missing."));
+        if !is_rom {
+            println!("{}", notes.join("\n"));
+        }
+    }
     if is_rom {
         re!(GOOD, r"(\d+) functions, ");
         re!(JUNK, r"(\d+) not code");

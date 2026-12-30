@@ -86,7 +86,7 @@ fn large_interior_gaps_become_data_without_splitting_small_ones() {
 #[test]
 fn copied_arm_interrupt_entry_requires_both_status_register_writes() {
     let mut part = Part {
-        name: "copy".into(), at: 0x0300_4000, shared: false,
+        name: "copy".into(), at: 0x0300_4000, shared: false, access: "rwx",
         body: words(&[0xe14f_2000, 0xe129_f001, 0xe129_f002]),
     };
     let starts = |p: &Part| starts_in_ram(&[], std::slice::from_ref(p), &BTreeSet::new());

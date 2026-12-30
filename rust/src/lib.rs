@@ -20,6 +20,7 @@ pub mod compare_cpp;
 pub mod common;
 pub mod console;
 pub mod controller;
+pub mod ctr;
 pub mod convert;
 pub mod cpp_boundaries;
 pub mod doctor;

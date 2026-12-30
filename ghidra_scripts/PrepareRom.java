@@ -62,7 +62,7 @@ public class PrepareRom extends GhidraScript {
                 case "part" -> {
                     byte[] bytes = Files.readAllBytes(Path.of(p[3]));
                     MemoryBlock block = memory.createInitializedBlock(p[1], at("-", p[2]), new ByteArrayInputStream(bytes), bytes.length, monitor, p[4].equals("shared"));
-                    block.setPermissions(true, !currentProgram.getLanguageID().getIdAsString().startsWith("6502"), true);
+                    block.setPermissions(true, p[5].contains("w") && !currentProgram.getLanguageID().getIdAsString().startsWith("6502"), p[5].contains("x"));
                     spaces.put(p[1], block.getStart().getAddressSpace());
                 }
                 case "block" -> { // the plan may ask for memory that is partly used: only the free pieces are made

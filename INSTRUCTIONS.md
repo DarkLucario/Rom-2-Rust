@@ -176,7 +176,7 @@ Good to know:
 
 - "Matches the original" is about each function and the inputs that were tried. Play the port as far as you can: it can stop at a function that nobody found, and then says at which address.
 - The automatic playback check runs on the PC without a window. To make an Android app from the same port, follow the steps below.
-- ROMs of the DS, NES and Genesis are recovered and cut into cards too, but the tests for their cards have to be written by hand.
+- ROMs of the DS, 3DS, NES and Genesis are recovered and cut into cards too, but the tests for their cards have to be written by hand.
 - Do not share the port of a game that is not yours. It contains the game's pictures, sound and text.
 
 ### Automatic gameplay checks

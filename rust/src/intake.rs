@@ -63,7 +63,7 @@ pub fn ascii(data: &[u8]) -> String {
     data.iter().map(|b| if (32..127).contains(b) { *b as char } else { ' ' }).collect::<String>().trim().to_owned()
 }
 
-fn read_at(path: &Path, offset: u64, length: u64) -> Res<Vec<u8>> {
+pub(crate) fn read_at(path: &Path, offset: u64, length: u64) -> Res<Vec<u8>> {
     let mut out = vec![];
     File::open(path).and_then(|mut f| {
         f.seek(SeekFrom::Start(offset))?;

@@ -310,11 +310,12 @@ A name is only given when the code is the same and stands in the same order; sho
 
 ## Cartridge ROMs
 
-`rom2rust split game.gba` also opens GBA, DS, NES and Genesis ROMs. `rust/src/roms.rs` works out where the code sits in memory and where
+`rom2rust split game.gba` also opens GBA, DS, 3DS, NES and Genesis ROMs. `rust/src/roms.rs` works out where the code sits in memory and where
 functions start; two Ghidra scripts carry that out. Things to know:
 
 - **GBA**: game cartridges and link-cable programs. Hardware registers are shown by name.
 - **DS**: the main processor's program, unpacked, with its overlays (`ov003__...`). The second processor's program is left out. An encrypted dump is refused.
+- **3DS** (`rust/src/ctr.rs`): the main program of a decrypted `.cci`, `.3ds`, `.cxi` or `.app`, unpacked. The modules that the game loads while it runs (`.cro`, `rust/src/ctr/cro.rs`) come with it, linked to each other, from `02000000` on: first the code of all modules, then their constants, variables and empty memory. These are only four pieces of memory because Ghidra 12.2 gets very slow with hundreds. Functions and variables that modules share keep the names that the game has for them. What cannot be read or linked is counted in a line with INCOMPLETE. `.cia` files and encrypted dumps are refused. Recovery only: cards are not compared with the original.
 - **NES**: mappers 0, 1, 2, 3, 4, 7, 11, 34, 66, 71 and 206. These games are assembly, so the pseudo-C is rough. Other mappers are refused by name.
 - **Genesis**: `.md`, `.gen` and `.smd`.
 - `NOT CODE` in the result marks data that looked like a function. Notes about the ROM are at the top of `recovered.c`.
@@ -507,7 +508,7 @@ The first line runs all tests, in ten to fifteen minutes. The second runs only o
 | Test | What it proves |
 |---|---|
 | `wrong_ports`, `comparing` | A right port passes, and 24 deliberate mistakes are caught |
-| `calls`, `recovered` | The same for a small GBA ROM that it builds itself, and what Ghidra finds in small GBA, DS, NES and Genesis ROMs |
+| `calls`, `recovered` | The same for a small GBA ROM that it builds itself, and what Ghidra finds in small GBA, DS, 3DS, NES and Genesis ROMs |
 | `drafts`, `runs` | Ports written without a model, and the automatic run with a made-up one |
 | `around`, `whole` | A small game goes the whole way and shows the pictures of the original; the last report |
 | `projects` | A new game project passes its tests and becomes an APK. It does not touch a connected device |

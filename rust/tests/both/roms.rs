@@ -1,4 +1,4 @@
-//! Small GBA, DS, NES and Genesis ROMs whose functions are known. They are made here, because no ROM may be in this repository.
+//! Small GBA, DS, 3DS, NES and Genesis ROMs whose functions are known. They are made here, because no ROM may be in this repository.
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
@@ -140,6 +140,103 @@ pub fn ds_rom(main: &[u8], base: u32, overlays: &[Overlay], entry: u32) -> Vec<u
     put(&mut rom, 0x20, &words(&[0x4000, entry, base, main.len() as u32]));
     put(&mut rom, 0x48, &words(&[list, 4 * files.len() as u32, place, 4 * table.len() as u32]));
     rom
+}
+
+pub const CTR: [&str; 2] = ["mpcore", "thumbv6k-none-eabi"];
+
+/// A 3DS cartridge with one game. `code`: the .code file. `parts`: address, pages and bytes of the code, the constants and the variables.
+pub fn ctr_rom(code: &[u8], packed: bool, parts: [[u32; 3]; 3], bss: u32, files: &[(&str, &[u8])]) -> Vec<u8> {
+    let (mut list, mut all) = (vec![], vec![]);
+    for (name, body) in files {
+        let name: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        list.extend(words(&[0, !0, all.len() as u32, 0, body.len() as u32, 0, !0, name.len() as u32]));
+        list.extend(padded(name, 4));
+        all.extend(padded(body.to_vec(), 16));
+    }
+    let mut about = vec![0; 0x800];
+    put(&mut about, 0, b"testgame");
+    about[0xD] = packed as u8;
+    parts.iter().enumerate().for_each(|(i, p)| put(&mut about, 0x10 + 0x10 * i, &words(p)));
+    put(&mut about, 0x3C, &words(&[bss]));
+    let mut programs = vec![0; 0x200];
+    put(&mut programs, 0, b".code");
+    put(&mut programs, 8, &words(&[0, code.len() as u32]));
+    let programs = padded([programs, code.to_vec()].concat(), 0x200);
+    let mut level = words(&[0x28, 0, 0, 0, 0, 0, 0, 0x28, list.len() as u32, 0x28 + list.len() as u32]);
+    level.extend(list);
+    level.extend(all);
+    let files = padded([fill(b"IVFC".to_vec(), 0x1000, 0), level].concat(), 0x200);
+    let mut head = vec![0; 0x200];
+    put(&mut head, 0x100, b"NCCH");
+    put(&mut head, 0x150, b"CTR-P-TEST");
+    put(&mut head, 0x180, &words(&[0x400]));
+    put(&mut head, 0x188, &[0, 0, 0, 0, 1, 3, 0, 4]);
+    put(&mut head, 0x1A0, &words(&[5, programs.len() as u32 / 0x200]));
+    put(&mut head, 0x1B0, &words(&[5 + programs.len() as u32 / 0x200, files.len() as u32 / 0x200]));
+    let mut card = vec![0; 0x4000];
+    put(&mut card, 0x100, b"NCSD");
+    put(&mut card, 0x120, &words(&[0x20]));
+    [card, head, about, programs, files].concat()
+}
+
+/// A place in a module: segment and distance.
+pub const fn tag(segment: u32, far: u32) -> u32 {
+    far << 4 | segment
+}
+
+/// A module of a 3DS game. The segments are its code, constants, variables and `bss` empty bytes. `at`: where they are, when it describes the main program; it then has no bytes.
+/// `named` and `places` are wanted from others: the name, or the module and the place there, and where the address goes. `inside`: where an address goes, its segment and distance.
+#[derive(Default)]
+pub struct Cro<'a> {
+    pub name: &'a str,
+    pub segments: [&'a [u32]; 3],
+    pub at: Option<[[u32; 2]; 3]>,
+    pub bss: u32,
+    pub exports: &'a [(&'a str, u32)],
+    pub named: &'a [(&'a str, &'a [u32])],
+    pub places: &'a [(&'a str, u32, &'a [u32])],
+    pub inside: &'a [(u32, u32, u32)],
+}
+
+pub fn cro(m: &Cro) -> Vec<u8> {
+    fn add(out: &mut Vec<u8>, what: &[u8]) -> u32 {
+        let at = out.len() as u32;
+        out.extend(what);
+        out.resize(out.len().next_multiple_of(4), 0);
+        at
+    }
+    fn string(out: &mut Vec<u8>, s: &str) -> u32 {
+        add(out, &[s.as_bytes(), &[0]].concat())
+    }
+    // all fixes for one thing: only the last is marked
+    fn batch(out: &mut Vec<u8>, to: &[u32]) -> u32 {
+        add(out, &words(&to.iter().enumerate().flat_map(|(i, t)| [*t, 2 | ((i + 1 == to.len()) as u32) << 8, 0]).collect::<Vec<_>>()))
+    }
+    let mut out = vec![0; 0x180];
+    put(&mut out, 0x80, b"CRO0");
+    let mut fields = vec![(16, string(&mut out, m.name))];
+    let mut rows = vec![];
+    for (i, body) in m.segments.iter().enumerate() {
+        rows.extend(match m.at { Some(at) => at[i], None => [add(&mut out, &words(body)), body.len() as u32 * 4] });
+        rows.push(i as u32);
+    }
+    rows.extend([0, m.bss, 3]);
+    fields.extend([(18, add(&mut out, &words(&rows))), (19, 4)]);
+    let mut table = |field: usize, rows: Vec<u32>, wide: usize, out: &mut Vec<u8>| fields.extend([(field, add(out, &words(&rows))), (field + 1, (rows.len() / wide) as u32)]);
+    let rows = m.exports.iter().flat_map(|(n, t)| [string(&mut out, n), *t]).collect();
+    table(20, rows, 2, &mut out);
+    let rows = m.named.iter().flat_map(|(n, to)| [string(&mut out, n), batch(&mut out, to)]).collect();
+    table(32, rows, 2, &mut out);
+    let rows = m.places.iter().flat_map(|(n, t, to)| {
+        let row = [*t, batch(&mut out, to)];
+        [string(&mut out, n), 0, 0, add(&mut out, &words(&row)), 1]
+    }).collect();
+    table(28, rows, 5, &mut out);
+    table(42, m.inside.iter().flat_map(|(to, segment, far)| [*to, 2 | segment << 8, *far]).collect(), 3, &mut out);
+    for (field, value) in fields {
+        put(&mut out, 0x80 + 4 * field, &words(&[value]));
+    }
+    out
 }
 
 pub fn nes_rom(prg: &[u8], mapper: u8) -> Vec<u8> {

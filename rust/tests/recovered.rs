@@ -1,4 +1,4 @@
-//! Small GBA, DS, NES and Genesis ROMs whose functions are known: what the pipeline recovers from them with Ghidra.
+//! Small GBA, DS, 3DS, NES and Genesis ROMs whose functions are known: what the pipeline recovers from them with Ghidra.
 mod both;
 use both::roms::*;
 use rom2rust::{lift, rom_calls, split};
@@ -85,6 +85,7 @@ struct All {
     _t: tempfile::TempDir,
     gba: Names,
     nds: Names,
+    ctr: Names,
     overlays: [Names; 2],
     found: HashMap<&'static str, Found>,
 }
@@ -121,7 +122,19 @@ N u32 countdown(u32 n) { while (n) { asm volatile("" : "+r"(n)); --n; } return n
     let (o1, names1) = link(&at("o1"), 0x02100000, &[("o.c", &OVERLAY.replace("NUMBER", "1001"))], DS);
     let (o2, names2) = link(&at("o2"), 0x02100000, &[("o.c", &OVERLAY.replace("NUMBER", "2003"))], DS);
     let card = ds_rom(&body, BASE, &[(0x02100000, o1.len(), o1.clone(), false), (0x02100000, o2.len(), pack(&o2, 64), true)], BASE);
-    let files = [("cart.gba", cart), ("card.nds", card), ("plain.nes", nes_rom(&nes_program(), 0)), ("banks.nes", nes_rom(&[nes_bank(), nes_bank(), nes_program()].concat(), 2)), ("cart.md", genesis_rom())];
+    // The 3DS keeps code, constants and variables apart. `only_named` is in a table of the variables and nowhere else.
+    let (code, ctr) = link(&at("ctr"), 0x00100000, &[("crt.s", &CRT.replace("0x3007f00", "0x0ffffff0")), ("game.c", &format!("{GAME}\n__attribute__((target(\"arm\"))) unsigned only_named(unsigned a) {{ return a * 5 + 0x2468; }}"))], CTR);
+    let used = code.len() as u32;
+    let code = padded(code, 0x1000);
+    let pages = code.len() as u32 / 0x1000;
+    let next = 0x00100000 + code.len() as u32;
+    let program = [code, fill(words(&[0x12345678]), 0x1000, 0), fill(words(&[ctr["only_named"], 7]), 0x1000, 0)].concat();
+    // add r0,r0,#0x3300; ldr r3,=add_score; bx r3, where the address comes from the main program's list of names
+    let turn = [0xE280_0C33, 0xE59F_3000, 0xE12F_FF13, 0];
+    let battle = cro(&Cro { name: "Battle", segments: [&turn, &[], &[]], exports: &[("run_turn", tag(0, 0))], named: &[("add_score", &[tag(0, 12)])], ..Default::default() });
+    let own = cro(&Cro { name: "|static|", at: Some([[0x00100000, used], [next, 4], [next + 0x1000, 8]]), exports: &[("add_score", tag(0, ctr["add_score"] - 0x00100000 + 1))], ..Default::default() });
+    let ctr_card = ctr_rom(&pack(&program, 0x100), true, [[0x00100000, pages, used], [next, 1, 4], [next + 0x1000, 1, 8]], 0x100, &[("Battle.cro", &battle), ("static.crs", &own), ("a.bin", b"text")]);
+    let files = [("card.cci", ctr_card), ("cart.gba", cart), ("card.nds", card), ("plain.nes", nes_rom(&nes_program(), 0)), ("banks.nes", nes_rom(&[nes_bank(), nes_bank(), nes_program()].concat(), 2)), ("cart.md", genesis_rom())];
     let done = rom2rust::compare::each(2, files.len(), |i| {
         let (name, data) = &files[i];
         std::fs::write(at(name), data).unwrap();
@@ -130,7 +143,7 @@ N u32 countdown(u32 n) { while (n) { asm volatile("" : "+r"(n)); --n; } return n
         let by = text.split("\n// address ").skip(1).map(|x| (x.split(',').next().unwrap().to_owned(), x.to_owned())).collect();
         (*name, Found { folder, text: text.clone(), by })
     });
-    Some(All { gba, nds, overlays: [names1, names2], found: done.into_iter().collect(), _t: t })
+    Some(All { gba, nds, ctr, overlays: [names1, names2], found: done.into_iter().collect(), _t: t })
 });
 
 impl All {
@@ -215,6 +228,18 @@ fn ds() {
         assert!(c("call").contains(value));
     }
     assert!(all.found["card.nds"].text.contains("was packed"));
+}
+
+#[test]
+fn ctr() {
+    let Some(all) = &*ALL else { return };
+    all.arm("card.cci", &all.ctr);
+    assert!(all.c("card.cci", &format!("{:08x}", all.ctr["only_named"])).contains("0x2468"), "only a table leads there");
+    let text = &all.found["card.cci"].text;
+    assert!(text.contains("was packed") && text.contains("1 modules (.cro) with 16 bytes of code") && !text.contains("INCOMPLETE"));
+    assert!(all.c("card.cci", &format!("{:08x}", all.ctr["add_score"])).contains("add_score"), "its real name");
+    let turn = all.c("card.cci", "02000000");
+    assert!(turn.contains("run_turn") && turn.contains("0x3300") && turn.contains("add_score"), "the module calls the main program: {turn}");
 }
 
 #[test]

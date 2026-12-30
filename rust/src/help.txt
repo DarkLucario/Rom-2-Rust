@@ -12,7 +12,7 @@ Any program
   identify ROM [ROMS_OR_FOLDERS ...]         GBA, DS or Game Boy: is it an unchanged game, which known ROM is it made from, and which names its functions get from that one
   platforms                                  list what can be recognised
   split SOURCE_OR_BINARY [WORK_FOLDER] [--with-native]
-                                             cut it into small cards (GBA, DS, NES, Genesis ROMs, APK/AAB; --with-native runs Ghidra on app .so libs)
+                                             cut it into small cards (GBA, DS, 3DS, NES, Genesis ROMs, APK/AAB; --with-native runs Ghidra on app .so libs)
   work FOLDER [show ID | verify ID [RUST_PROJECT] | done ID | block ID REASON | data RUST_PROJECT | report | aside | again | changed | map]
                                              progress, the next card, finish or block one, what was really done, why cards are set aside, open those again, which originals changed, a map of all cards
   original FOLDER CARD_ID RUST_PROJECT [COMPILER_OPTIONS]

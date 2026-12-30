@@ -17,6 +17,8 @@ pub struct Part {
     pub body: Vec<u8>,
     /// It takes turns with other parts at the same addresses.
     pub shared: bool,
+    /// What the program may do there: r, rw, rx or rwx. Constants in memory without w are shown as values, and only x can hold functions.
+    pub access: &'static str,
 }
 
 pub struct Rom {
@@ -37,16 +39,16 @@ pub struct Rom {
 /// Part, address, and T for Thumb or A for ARM code.
 pub type Start = (String, u32, char);
 /// Name, address, bytes.
-type View<'a> = (&'a str, u32, &'a [u8]);
+pub type View<'a> = (&'a str, u32, &'a [u8]);
 /// The same with a number for the part, as there can be millions of calls.
 type Starts = BTreeSet<(usize, u32, char)>;
 
 impl Rom {
-    fn new(image: Vec<u8>, base: u32, processor: &'static str, writable: bool) -> Rom {
+    pub(crate) fn new(image: Vec<u8>, base: u32, processor: &'static str, writable: bool) -> Rom {
         Rom { image, base, processor, plan: vec![], notes: vec![], parts: vec![], writable }
     }
 
-    fn ram(&mut self, name: &str, start: u32, size: u32, kind: &str) {
+    pub(crate) fn ram(&mut self, name: &str, start: u32, size: u32, kind: &str) {
         self.plan.push(format!("block\t{name}\t{start:x}\t{size:x}\t{kind}"));
     }
 
@@ -57,11 +59,11 @@ impl Rom {
         }
     }
 
-    fn code(&mut self, address: u32, mode: char, name: &str, part: &str) {
+    pub(crate) fn code(&mut self, address: u32, mode: char, name: &str, part: &str) {
         self.plan.push(format!("code\t{part}\t{address:x}\t{mode}\t{name}"));
     }
 
-    fn starts(&mut self, starts: BTreeSet<Start>) {
+    pub(crate) fn starts(&mut self, starts: BTreeSet<Start>) {
         starts.iter().for_each(|(part, address, mode)| self.code(*address, *mode, "-", part));
     }
 
@@ -93,6 +95,11 @@ fn arm_ends(w: u32) -> bool {
 /// Graphics and sound contain numbers that look like calls and pointers: see `close`.
 /// `spaces`: the parts that each part may call.
 pub fn arm_functions(parts: &[View], spaces: &dyn Fn(&str) -> Vec<String>) -> BTreeSet<Start> {
+    arm_functions_among(parts, spaces, 0x01000000..0x0A000000)
+}
+
+/// The same, for a console with its programs somewhere else. `addresses`: which numbers may be pointers to code.
+pub fn arm_functions_among(parts: &[View], spaces: &dyn Fn(&str) -> Vec<String>, addresses: std::ops::Range<u32>) -> BTreeSet<Start> {
     let mut views: IndexMap<&str, (i64, Vec<u16>, Vec<u32>)> = IndexMap::new();
     for (name, base, data) in parts {
         views.insert(name, (*base as i64, crate::bytes::code(data), words(data)));
@@ -132,7 +139,7 @@ pub fn arm_functions(parts: &[View], spaces: &dyn Fn(&str) -> Vec<String>) -> BT
             if w >> 24 == 0xEB || thumb { // bl, and blx to Thumb
                 let off = ((*w as i64 & 0xFFFFFF) ^ 0x800000) - 0x800000;
                 add(base + i as i64 * 4 + 8 + off * 4 + if thumb && w >> 24 & 1 == 1 { 2 } else { 0 }, thumb, false);
-            } else if (0x01000000..0x0A000000).contains(w) {
+            } else if addresses.contains(w) {
                 add(*w as i64 & !1, w & 1 == 1, true);
             }
         }
@@ -403,7 +410,7 @@ pub fn gba(data: &[u8], memory: &str) -> Res<Rom> {
         for (source, target, size) in copied(&data, memory)? {
             let number = if rom.parts.is_empty() { String::new() } else { rom.parts.len().to_string() };
             let at = (source - base) as usize;
-            rom.parts.push(Part { name: format!("{}_code{number}", if target >> 24 == 2 { "ewram" } else { "iwram" }), at: target, body: data[at..at + size as usize].to_vec(), shared: false });
+            rom.parts.push(Part { name: format!("{}_code{number}", if target >> 24 == 2 { "ewram" } else { "iwram" }), at: target, body: data[at..at + size as usize].to_vec(), shared: false, access: "rwx" });
             rom.notes.push(format!("The program copies {size} bytes of code from 0x{source:08x} to 0x{target:08x}. Its functions are shown where they run."));
         }
         rom.ram("EWRAM", 0x02000000, 0x40000, "rwx");
@@ -537,7 +544,7 @@ pub fn nds(data: &[u8]) -> Res<Rom> {
                     break;
                 }
                 if length > 0 {
-                    rom.parts.push(Part { name: format!("copied{i}"), at: to, body: main[at..at + length].to_vec(), shared: false });
+                    rom.parts.push(Part { name: format!("copied{i}"), at: to, body: main[at..at + length].to_vec(), shared: false, access: "rwx" });
                 }
                 if clear > 0 {
                     rom.plan.push(format!("block\tcopied{i}_bss\t{:x}\t{clear:x}\trwx", to as u64 + length as u64));
@@ -563,7 +570,7 @@ pub fn nds(data: &[u8]) -> Res<Rom> {
         }
         if !body.is_empty() && length > 0 {
             body.truncate(length as usize);
-            rom.parts.push(Part { name: format!("ov{number:03}"), at: to, body, shared: true });
+            rom.parts.push(Part { name: format!("ov{number:03}"), at: to, body, shared: true, access: "rwx" });
         }
     }
     if left_out > 0 {
@@ -613,7 +620,7 @@ pub fn nes(data: &[u8]) -> Res<Rom> {
         return Err(format!("This game switches its code with mapper {mapper}, which this pipeline does not know. Known: 0, 3, 1, 2, 4, 7, 11, 34, 66, 71, 206."));
     };
     let mut rom = Rom::new(fixed.to_vec(), 0x10000 - fixed.len() as u32, "6502:LE:16:default", false);
-    rom.parts = banks.iter().enumerate().map(|(i, b)| Part { name: format!("bank{i:02}"), at: 0x8000, body: b.to_vec(), shared: true }).collect();
+    rom.parts = banks.iter().enumerate().map(|(i, b)| Part { name: format!("bank{i:02}"), at: 0x8000, body: b.to_vec(), shared: true, access: "rwx" }).collect();
     rom.notes.push("NES games were written in assembly. Expect rough pseudo-C: compare every function with the running game.".into());
     if !banks.is_empty() {
         let more = if bank == 0x2000 { ", but some may run at A000 or C000. Their jumps then look wrong." } else { ". A call from one bank to another is not resolved." };
@@ -715,6 +722,9 @@ pub fn genesis(data: &[u8], interleaved: bool) -> Res<Rom> {
 
 /// What Ghidra needs to open this ROM, or None when Ghidra can open the file itself. `memory`: the running game, see `copied_later`.
 pub fn prepare(path: &Path, platform: &str, memory: &str) -> Res<Option<Rom>> {
+    if platform == "3ds" && ending(path) != ".3dsx" { // too large to read as a whole
+        return crate::ctr::prepare(path).map(Some);
+    }
     if !matches!(platform, "gba" | "nds" | "nes" | "genesis") {
         return Ok(None);
     }
@@ -738,7 +748,7 @@ pub fn ghidra_arguments(rom: &Rom, name: &str, folder: &Path) -> Res<(PathBuf, V
     for p in &rom.parts {
         let file = folder.join(&p.name);
         save(&file, &p.body)?;
-        text += &format!("part\t{}\t{:x}\t{}\t{}\n", p.name, p.at, file.display(), if p.shared { "shared" } else { "own" });
+        text += &format!("part\t{}\t{:x}\t{}\t{}\t{}\n", p.name, p.at, file.display(), if p.shared { "shared" } else { "own" }, p.access);
     }
     text.extend(rom.plan.iter().flat_map(|line| [line, "\n"]));
     write_text(&plan, &text)?;
