@@ -104,6 +104,8 @@ struct Arm7 {
     copying: Cell<bool>,
     /// When it gave the bus back.
     free: Cell<u64>,
+    /// The last word that was read from the BIOS to execute it, or 0 before the program called it.
+    shown: Cell<u32>,
     /// Active `(rom_src, rom_end, ram_dst)` mapping while executing a RAM-copied ROM function.
     exec_map: Cell<(u32, u32, u32)>,
     /// The last word that was read.
@@ -163,6 +165,9 @@ pub struct Gba {
     pub hardware: Option<Box<dyn FnMut(u32, u32, u32) + Send>>,
     test: Option<Box<Replay>>,
 }
+
+/// The word at 4 in mGBA's own BIOS. In Nintendo's it is 0xEA000004.
+const BIOS_AT_4: u32 = 0xEA00_0066;
 
 fn place(a: u32) -> Option<usize> {
     let at = a as usize;
@@ -279,9 +284,9 @@ impl Gba {
         (wait.max(stall) - (n - s) - (stall - 1), pc.wrapping_add(2 * (loads + before - 1) as u32))
     }
 
-    /// The instruction that the interrupt came before. Bit 0: Thumb.
     /// The copying hardware gives the bus back now.
     pub fn bus_free(&self) { self.arm7.free.set(self.clock.get()); }
+    /// The instruction that the interrupt came before. Bit 0: Thumb.
     pub fn interrupted(&self) -> u32 { self.arm7.coming.get() }
     /// Only while something else happens during a copy.
     pub fn copying(&self) -> bool { self.arm7.copying.get() }
@@ -489,6 +494,10 @@ impl Gba {
         let Some(p) = place(a) else {
             if self.test.as_ref().is_some_and(|t| !t.loose) {
                 self.wrong(format!("The port reads at 0x{a:08x}. There is no memory."));
+            }
+            if !NDS && a < 0x4000 && self.beside.is_some() { // the BIOS shows a program only what the processor read there last
+                let v = match self.arm7.shown.get() { 0 => BIOS_AT_4, v => v } >> ((a & 3) * 8);
+                return if size == 4 { v } else { v & ((1 << (size * 8)) - 1) };
             }
             return 0;
         };
@@ -824,6 +833,7 @@ impl Gba {
             self.arm7_step(0x194, false, 0xE8BD_500F, 0);
             for i in 0..6 { self.arm7_data(SAVED + i * 4, 4, true); }
             self.arm7_step(0x198, false, 0xE25E_F004, 0);
+            self.arm7.shown.set(0xE55E_C002);
         } else {
             // Told while a copy had the bus, the processor was on its way already. The way takes two cycles.
             let (free, told) = (self.arm7.free.get(), self.told());
@@ -836,6 +846,7 @@ impl Gba {
             for i in 0..6 { self.arm7_data(SAVED + i * 4, 4, false); }
             for (at, op) in [(0x188, 0xE3A0_0301), (0x18C, 0xE28F_E000), (0x190, 0xE510_F004)] { self.arm7_step(at, false, op, 0); }
             self.arm7_data(0x0300_7FFC, 4, true);
+            self.arm7.shown.set(0xE25E_F004);
         }
         self.arm7.exec_map.set(map);
         self.arm7.bios.set(false);
@@ -1434,7 +1445,9 @@ impl Gba {
             25 => {} // SoundBias: no-op in mGBA
             31 => {
                 // MidiKey2Freq: matches mGBA's _MidiKey2Freq in bios.c
-                let key = self.load(a(0).wrapping_add(4), 4) as f32;
+                let at = a(0).wrapping_add(4);
+                let key = self.load(at, 4);
+                let key = if at == 4 && self.beside.is_some() { BIOS_AT_4 } else { key } as f32; // the BIOS can read itself
                 let exp = (180.0f32 - a(1) as f32 - a(2) as f32 / 256.0f32) / 12.0f32;
                 out[0] = (key / exp.exp2()) as u32;
             }
@@ -1445,6 +1458,7 @@ impl Gba {
             self.bios_takes(takes, caller, thumb);
             self.arm7.exec_map.set(map);
         }
+        self.arm7.shown.set(0xE3A0_2004);
         out
     }
 

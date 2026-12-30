@@ -606,6 +606,32 @@ mod tests {
         assert_eq!(next(1, 1), (0, 0, 0), "it is on its way already");
     }
 
+    /// A program that reads in the BIOS gets the last word that the processor had fetched there. Metroid Fusion plays a note without samples:
+    /// its pitch comes from the BIOS, which can read itself. With 0 there the note ended at once.
+    #[test]
+    fn the_bios_shows_the_last_word_that_was_read_there() {
+        use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+        static SEEN: AtomicU32 = AtomicU32::new(0);
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut m = Gba::new(vec![0; 0x400], 0x0800_0000, |a| (a & !1 == 0x0800_0100).then_some((|m: &mut Gba, _: &[u32]| { SEEN.store(m.load32(0u32), Relaxed); 0 }) as crate::gba::Ported));
+        let mut c = Console::new(&[], 0, Box::new(|_, _| Some(0)));
+        c.begin(&mut m);
+        for (r, v) in [(0x208, 1), (4, 8), (0x200, 1)] { m.set_raw(IO + r, v); }
+        m.set32(0x0300_7FFCu32, 0x0800_0101u32);
+        m.clock.set(159 * LINE);
+        c.turn(&mut m, false);
+        m.beside = Some(Box::new(c));
+        m.arm7_step(0x0300_0000, true, 0x46C0, 0);
+        assert_eq!(m.load32(0x100u32), 0xEA00_0066); // from the start of the console
+        assert_eq!(m.bios(31u32, &[0, 180, 0, 0])[0], 0xEA00_0066u32 as f32 as u32);
+        assert_eq!([m.load32(0u32), m.load16(0x3FFEu32), m.u8(1u32) as u32], [0xE3A0_2004, 0xE3A0, 0x20]);
+        assert_eq!(m.load32(0x4000u32), 0);
+        m.clock.set(160 * LINE + 100);
+        m.arm7_step(0x0300_0000, true, 0x46C0, 0);
+        m.arm7_step(0x0300_0002, true, 0x46C0, 0);
+        assert_eq!([SEEN.load(Relaxed), m.load32(0u32)], [0xE25E_F004, 0xE55E_C002]); // in the function for interrupts, and after it
+    }
+
     /// The two cycles to the BIOS hold up one word of a copy, and the words after it catch up.
     #[test]
     fn an_interrupt_in_a_copy_holds_up_one_word() {
