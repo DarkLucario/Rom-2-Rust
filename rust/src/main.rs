@@ -3,7 +3,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use rom2rust::common::{self, Res};
-use rom2rust::{batch, bench, compare, console, controller, convert, doctor, draft_cpp, emu_parity, emulate, events, finish, flame, game, history, intake, platforms, qa, record, relatives, runner, split, start_page, swarm, translate, widescreen};
+use rom2rust::{android_test, batch, bench, compare, console, controller, convert, doctor, draft_cpp, emu_parity, emulate, events, finish, flame, game, history, intake, platforms, qa, record, relatives, runner, split, start_page, swarm, translate, widescreen};
 
 type Work<'a> = Box<dyn FnOnce() -> Res<u32> + 'a>;
 
@@ -12,6 +12,7 @@ fn command<'a>(root: &'a Path, args: &'a [OsString], paths: &'a [PathBuf]) -> Op
     Some(match (args.first().map_or("home", |a| a.to_str().unwrap_or_default()), paths) {
         ("android-refresh", [project, app]) => Box::new(|| game::refresh_android(project, app).map(say)),
         ("android", [project, app]) => Box::new(|| game::android(root, project, app).map(say)),
+        ("android-test", [_, ..]) => Box::new(|| android_test::start(root, &args[1..])),
         ("bench", [base, rust]) => Box::new(|| bench::compare(base, rust)),
         ("console", [project]) => Box::new(|| console::install(root, project).map(say)),
         ("controller", [project]) => Box::new(|| controller::install(root, project).map(say)),

@@ -24,7 +24,8 @@ const goals = [
     ['verified','Test the controller and saves on PC','The synthetic test checks button input, release on pause, EEPROM bytes and missing code handling.','rust/tests/android_rom.rs'],
     ['verified','Rebuild a real game','Rebuilt the same conversion and updated its existing Thor package. The installed APK hash matched the build. The save menu advanced past the former stop.','progress.md'],
     ['partial','Check AYN Thor controls','Observed Start, slot navigation and speed changes on a handheld. Stick and pause coverage remain open.','progress.md'],
-    ['partial','Measure sustained playback','The first 75 seconds on Thor ran at about 59 steps per second with zero reported output gaps. Longer sessions and save recovery remain open.','progress.md']
+    ['partial','Measure sustained playback','The first 75 seconds on Thor ran at about 59 steps per second with zero reported output gaps. Longer sessions and save recovery remain open.','progress.md'],
+    ['verified','Check the finished app in an emulator','An x86_64 test build of a real game played 9,972 frames, also after a restart, from a save far into the game and after the home button. Every frame equalled the port on PC and the original, and every sound sample the port. All eleven touch controls arrived. A synthetic game with the shape of another console passed too. A wrong picture, a wrong sound sample and a crash were reported as failures.','rust/tests/android_emulator.rs']
   ]],
   ['Readable Rust','Human-readable Rust reconstruction',[
     ['verified','Generate Rust without a model','The synthetic GBA recovery test checks that every recovered function can be translated without a model.','rust/tests/recovered.rs'],

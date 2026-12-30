@@ -1,5 +1,6 @@
 //! rom2rust: turns any program into Rust, one checked piece at a time.
 #![allow(clippy::type_complexity, clippy::some_filter, clippy::double_ended_iterator_last)]
+pub mod android_test;
 pub mod apk;
 pub mod apk_verify;
 pub mod archive;

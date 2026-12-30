@@ -59,7 +59,7 @@ In the [flame map](PIPELINE.html#build), select **Latest GBA recovery** to see p
 ## Set up
 
 Windows only. You need Rust, Visual Studio's C++ tools with the Windows SDK, an Android NDK (for clang), and Java with [Ghidra](https://github.com/NationalSecurityAgency/ghidra) in `tools/ghidra`.
-The Rust target for Android: `rustup target add aarch64-linux-android`. For the app also the Android SDK and `cargo install cargo-ndk`.
+The Rust target for Android: `rustup target add aarch64-linux-android`, and for the test in an emulator `rustup target add x86_64-linux-android`. For the app also the Android SDK and `cargo install cargo-ndk`.
 
 ```powershell
 git clone https://github.com/DarkLucario/Rom-2-Rust
@@ -93,6 +93,7 @@ run      do all of that by itself with the local models, card after card
 work ... data   carry over every table (graphics, text, maps, statistics) without a model, and prove each byte
 game     make the Android app that the ported game code runs in   -> a new project
 android  create an Android app from an existing GBA conversion   -> a new project
+android-test  the last check of an app: play it in an Android emulator, against the PC and the original   -> android-test/run-*/report.html
 widescreen  list what to change so the port fills the whole screen   -> WIDESCREEN.md in your Rust project
 qa       the last step: test the whole program against the original, see below
 ```
@@ -196,6 +197,7 @@ The app has save states in five slots, and holding L2 goes back in time (`consol
 that line, and a game without the mark has no states. States also load after a restart, but only in the same build of the app; the game's own save file stays across builds. What a game
 keeps outside its variables goes into `more()` in `src/gba_links.rs`
 (or gets its room from `c_globals::room(size, align, 0)`; room 1 is for tables that never change, and a state does not have it), and what holds only a part of an address is put right in `again()`.
+
 
 A port from a ROM gets `console_base/rom/` instead: `src/console/` with screen, sound, interrupts, timers, all kinds of copies and the EEPROM, and a program that plays without a window. It takes
 the same options and writes the same files as `rom2rust emulate`, so the two runs can be compared picture by picture:
@@ -333,6 +335,23 @@ that platform, the checks, and the files and lines of the original where the scr
 - `rom2rust game` projects already draw as wide as the display. Screens that are not converted yet ask for the original width.
 - `rom2rust game` draws 2D only. For 3D ports there are steps and tested camera functions, but the renderer is still up to the port.
 
+## The finished app in an emulator
+
+```powershell
+rom2rust android-test PROJECT --input keys.txt --frames 3000
+```
+
+The last check for every console whose conversion ends in an app from `game_base/`. `convert` runs it by itself after it has built the APK, and `REPORT.md` has the result. It builds a test version for x86_64 in `PROJECT/android-test/`, starts an Android emulator
+without a window, and plays the same button script in the app, in the port on the PC and in the original. The app for players (ARM64) is not touched and has nothing of the test in it.
+
+- Buttons go by the game's own frame number, inside the app (`rust/texts/emulator_test.rs`). A slow emulator gives the same pictures as a fast one.
+- Every frame is compared by its hash, and the chosen ones pixel by pixel. An app that shows more at the sides is compared in the middle, so look at the sides in the report yourself.
+- Every sample of the sound is compared with the PC's.
+- Then the save and a restart with it, a save from far into the game if you give one, the home button and back, every on-screen control with real touches, and crash messages in Android's log.
+- It says PASSED only when all of that was tested. What a script did not reach, or a console cannot do yet, is `not tested`.
+
+[INSTRUCTIONS.md](INSTRUCTIONS.md#test-the-app-in-an-emulator) has the options and the limits.
+
 ## Where to change what
 
 | To change | Edit |
@@ -367,6 +386,7 @@ that platform, the checks, and the files and lines of the original where the scr
 | Widescreen functions that are copied into projects | `widescreen_files/wide.rs` |
 | Gamepad support that is copied into projects | `controller_files/` |
 | Values from the real game for the comparison | `rust/src/real.rs` |
+| The test of an app in an Android emulator | `rust/src/android_test.rs` and its folder: the device, the comparison, the test build, the report. What runs inside the app: `rust/texts/emulator_test.rs` |
 | How the original GBA, DS, 3DS, PSP or PlayStation 2 game is played | `rust/src/emulate.rs`. The emulators: `headless/` |
 | How ROMs are recognized, and names from related ones | `rust/src/relatives.rs` |
 | Memory of the original and the port side by side | `rust/src/memory.rs`, addresses of unchanged games: `rom_files/places.json` |
