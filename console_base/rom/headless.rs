@@ -1,5 +1,6 @@
 //! Plays the ported program without a window, and writes the same files as `gba-headless` does for the original: frames.tsv, pictures, memory, save, sound.
 //! cargo run --release --bin headless -- ROM --out FOLDER --frames N [--input FILE] [--every N] [--at 60,120] [--ram] [--save FILE] [--like frames.tsv]
+//! --wide: the picture is so many pixels wide, as the app shows it.
 //! --like: the buttons of another run, not by time but by how often the program has looked at them. So both do the same even when one is quicker.
 use port::{console, gba::Gba, rom_calls};
 use std::io::{Write, Seek, SeekFrom, BufWriter};
@@ -7,8 +8,9 @@ use std::io::{Write, Seek, SeekFrom, BufWriter};
 const BUTTONS: [&str; 10] = ["A", "B", "SELECT", "START", "RIGHT", "LEFT", "UP", "DOWN", "R", "L"];
 
 fn png(path: &str, picture: &[u16]) {
+    let wide = picture.len() / 160;
     let mut raw = Vec::new();
-    for line in picture.chunks(240) { raw.push(0); for p in line { for s in [0, 5, 10] { let v = (p >> s & 31) as u8; raw.push(v << 3 | v >> 2); } } }
+    for line in picture.chunks(wide) { raw.push(0); for p in line { for s in [0, 5, 10] { let v = (p >> s & 31) as u8; raw.push(v << 3 | v >> 2); } } }
     let (mut a, mut b) = (1u32, 0u32);
     for x in &raw { a = (a + *x as u32) % 65521; b = (b + a) % 65521; }
     let mut z = vec![0x78, 1];
@@ -16,7 +18,7 @@ fn png(path: &str, picture: &[u16]) {
     for (i, c) in raw.chunks(0xFFFF).enumerate() { z.push((i + 1 == n) as u8); z.extend((c.len() as u16).to_le_bytes()); z.extend((!(c.len() as u16)).to_le_bytes()); z.extend(c); }
     z.extend((b << 16 | a).to_be_bytes());
     let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
-    let head = [240u32.to_be_bytes().as_slice(), &160u32.to_be_bytes(), &[8, 2, 0, 0, 0]].concat();
+    let head = [(wide as u32).to_be_bytes().as_slice(), &160u32.to_be_bytes(), &[8, 2, 0, 0, 0]].concat();
     for (kind, data) in [(b"IHDR", &head), (b"IDAT", &z), (b"IEND", &Vec::new())] {
         let body = [kind.as_slice(), data].concat();
         let crc = !body.iter().fold(!0u32, |c, x| (0..8).fold(c ^ *x as u32, |c, _| if c & 1 != 0 { c >> 1 ^ 0xEDB8_8320 } else { c >> 1 }));
@@ -30,12 +32,13 @@ fn main() {
     let rom = words.next().expect("ROM --out FOLDER --frames N");
     let (mut out, mut frames, mut every, mut at, mut ram) = (String::from("out"), 600u32, 0u32, Vec::new(), false);
     let (mut script, mut save, mut like): (Vec<(u32, u16)>, Vec<u8>, Vec<u16>) = Default::default();
-    let mut writes=0u32;
+    let (mut writes, mut wide) = (0u32, 240usize);
     while let Some(w) = words.next() {
         let mut next = || words.next().unwrap_or_else(|| panic!("{w} needs a value"));
         match w.as_str() {
             "--writes" => writes = next().parse().unwrap(),
             "--interp-fallback" => console::interp::set_enabled(true),
+            "--wide" => wide = next().parse().unwrap(),
             "--out" => out = next(),
             "--frames" => frames = next().parse().unwrap(),
             "--every" => every = next().parse().unwrap(),
@@ -74,6 +77,7 @@ fn main() {
     std::thread::Builder::new().stack_size(256 << 20).spawn(move || {
         let mut m = Gba::new(rom, 0x0800_0000, rom_calls::ported);
         m.thumb = rom_calls::thumb;
+        if ram || writes > 0 { m.links = Some(Default::default()); }
         if writes>0 {
             let mut file=BufWriter::new(std::fs::File::create(format!("{out}/writes.tsv")).unwrap());
             let mut count=0;
@@ -85,6 +89,7 @@ fn main() {
                 }
             }));
         }
+        console::viewport(wide, &m);
         let each = move |m: &mut Gba, s: &mut console::Seen| {
             let f = s.frame;
             m.trace_frame=f+1;
@@ -94,18 +99,18 @@ fn main() {
             for address in m.recent_calls() { write!(calls, "\t{address:08x}").unwrap(); }
             writeln!(calls).unwrap();
             if f % 60 == 0 { list.flush().unwrap(); calls.flush().unwrap(); }
-            let n = (console::samples_through(f) - console::samples_through(f - 1)) as usize;
             wave.clear();
-            s.sound(n, &mut wave);
+            s.raw_sound(&mut wave);
             for sample in &wave { audio.write_all(&sample.to_le_bytes()).unwrap(); }
             size = size.checked_add(wave.len() as u32 * 2).expect("WAV too long");
             if at.contains(&f) || every > 0 && f % every == 0 {
                 png(&format!("{out}/{f:06}.png"), s.picture());
                 std::fs::write(format!("{out}/{f:06}.sav"), &s.save).unwrap();
                 for (name, a, n) in [("ewram", 0x0200_0000, 0x40000), ("iwram", 0x0300_0000, 0x8000), ("io", 0x0400_0000, 0x400), ("palette", 0x0500_0000, 0x400), ("vram", 0x0600_0000, 0x18000), ("oam", 0x0700_0000, 0x400)] {
-                    if ram { std::fs::write(format!("{out}/{f:06}.{name}.bin"), unsafe { std::slice::from_raw_parts(m.from(a), n) }).unwrap(); }
+                    if ram { std::fs::write(format!("{out}/{f:06}.{name}.bin"), m.with_links(a, n)).unwrap(); }
                 }
             }
+            console::viewport(wide, m);
             if f < frames { held = press(f + 1, s.asked.get()); return Some(held); }
             println!("{f} frames in {:.1} s", begin.elapsed().as_secs_f32());
             let w = [b"RIFF".as_slice(), &(size + 36).to_le_bytes(), b"WAVEfmt ", &[16, 0, 0, 0, 1, 0, 2, 0], &32768u32.to_le_bytes(), &131072u32.to_le_bytes(), &[4, 0, 16, 0], b"data", &size.to_le_bytes()].concat();

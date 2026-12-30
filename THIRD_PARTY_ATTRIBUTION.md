@@ -20,4 +20,15 @@ Portions of this repository are derived from permissively licensed open-source p
 | `console_base/rom/screen/` | `crates/screen/src/{blend,color,lut,profile}.rs` | Optional present-time GBA LCD colorimetry profiles and 30 Hz temporal persistence (zero GPU deps) |
 | `rust/src/audio_drivers.rs` | `crates/gba-core/src/{mp2k,gax,rdrv}.rs` | Read-only signature detection for MP2K/m4a, GAX v1, and RDRV GBA audio drivers |
 
+## mGBA
+
+- **Upstream:** https://github.com/mgba-emu/mgba (0.10.5)
+- **Author:** Jeffrey Pfau
+- **License:** MPL-2.0. The two files below keep it for the parts named here. Its text is in `headless/gba/mgba/LICENSE`
+
+| Path | Upstream source | What follows it |
+|---|---|---|
+| `console_base/rom/sound.rs` | `src/gb/audio.c`, `src/gba/audio.c` | The rules of the sound channels and the mix, with their order and rounding, written anew in Rust |
+| `rom_files/gba.rs` (`stalled`) | `src/gba/memory.c` (`GBAMemoryStall`) | How far the cartridge reads ahead while the processor waits |
+
 *Note: No code was copied from `RetroPortingToolKit/gbarecomp` (PolyForm Noncommercial License 1.0.0).*

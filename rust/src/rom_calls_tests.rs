@@ -103,6 +103,93 @@ fn arm7_fetch_bus_refill_and_internal_cycles() {
 }
 
 #[test]
+fn the_cartridge_reads_ahead_while_an_instruction_waits() {
+    // ldrh r0,[r0] from the slow memory: one of 2 or 3 cycles to fetch it, 3 for the data, 1 inside.
+    let took = |control: u32| {
+        let mut m = gba::Gba::new(vec![0; 0x400], 0x0800_0000, |_| None);
+        m.beside = Some(Box::new(StubBeside(false)));
+        m.set_raw(0x0400_0212, 0xd00);
+        m.set_raw(0x0400_0204, control);
+        m.arm7_step(0x0800_0000, true, 0x8800, 0);
+        m.load16(0x0200_0000u32);
+        m.clock.get()
+    };
+    assert_eq!(took(0x0014), 2 + 3 + 1 + 2, "the next instruction is not in a row any more");
+    assert_eq!(took(0x4014), 2, "it was read meanwhile");
+}
+
+#[test]
+fn something_can_happen_between_the_halves_of_a_long_call() {
+    struct When(std::sync::Arc<std::sync::Mutex<Vec<u64>>>);
+    impl gba::Beside for When {
+        fn read(&self, _: &gba::Gba, _: u32) -> Option<u32> { None }
+        fn written(&mut self, _: &mut gba::Gba, _: u32, _: u32, _: u32) {}
+        fn turn(&mut self, m: &mut gba::Gba, _: bool) { self.0.lock().unwrap().push(m.clock.get()); m.next = u64::MAX; }
+        fn begin(&mut self, _: &mut gba::Gba) {}
+        fn interrupt(&mut self, _: &mut gba::Gba) -> u16 { 0 }
+        fn served(&mut self, _: &mut gba::Gba, _: u16) {}
+        fn save_in(&mut self, _: &[u8]) {}
+        fn save_out(&mut self) -> u32 { 0 }
+    }
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut m = gba::Gba::new(vec![0; 0x400], 0x0800_0000, |_| None);
+    m.beside = Some(Box::new(When(seen.clone())));
+    m.next = 1;
+    m.arm7_step(0x0800_0000, true, 0xf000, 0);
+    assert_eq!((seen.lock().unwrap().clone(), m.clock.get()), (vec![3], 6));
+    m.arm7_step(0x0800_0100, true, 0x46c0, 0);
+    assert_eq!(m.clock.get(), 6 + 8 + 3);
+}
+
+#[test]
+fn restored_registers_that_nobody_uses_take_their_time() {
+    let mut m = gba::Gba::new(vec![0; 0x400], 0x0800_0000, |_| None);
+    m.beside = Some(Box::new(StubBeside(false)));
+    m.arm7_step(0x0300_0000, false, 0xe8bd_0030, 0); // ldmfd sp!,{r4,r5}
+    m.arm7_step(0x0300_0004, false, 0xe1a0_0000, 0);
+    assert_eq!(m.clock.get(), 1 + 3 + 1);
+}
+
+#[test]
+fn a_copy_at_once_starts_three_cycles_after_its_instruction() {
+    let mut m = gba::Gba::new(vec![0; 0x400], 0x0800_0000, |_| None);
+    m.beside = Some(Box::new(StubBeside(false)));
+    m.store32(0x0200_0000u32, 77u32);
+    m.store32(0x0400_00d4u32, 0x0200_0000u32);
+    m.store32(0x0400_00d8u32, 0x0300_0100u32);
+    m.clock.set(0);
+    m.arm7_step(0x0300_0000, true, 0x6081, 0);
+    m.store32(0x0400_00dcu32, 0x8400_0001u32);
+    m.arm7_step(0x0300_0002, true, 0x46c0, 0); // after two cycles: this one still runs first
+    assert_eq!(m.raw(0x0300_0100), 0);
+    m.arm7_step(0x0300_0004, true, 0x46c0, 0);
+    assert_eq!(m.raw(0x0300_0100), 77);
+}
+
+/// The table of a copied function has addresses in the cartridge, so it goes on there, with the time of the cartridge.
+#[test]
+fn a_table_of_jumps_leaves_the_copy() {
+    fn jumps(m: &mut gba::Gba, _: &[u32]) -> u64 {
+        m.arm7_step(0x0800_1200, true, 0x6800, 0);
+        m.load32(0x0800_0040u32);
+        m.arm7_step(0x0800_1202, true, 0x4687, 0);
+        m.arm7_step(0x0800_1220, true, 0x46c0, 0);
+        let before = m.clock.get();
+        m.arm7_step(0x0800_1222, true, 0x46c0, 0);
+        m.clock.get() - before
+    }
+    fn ported(a: u32) -> Option<gba::Ported> { (a == 0x0800_1200).then_some(jumps) }
+    let mut rom = vec![0u8; 0x2000];
+    rom[0x40..0x44].copy_from_slice(&0x0800_1220u32.to_le_bytes());
+    let code: Vec<u8> = (0..40u8).map(|i| i.wrapping_mul(5).wrapping_add(1)).collect();
+    rom[0x1200..0x1228].copy_from_slice(&code);
+    let mut m = gba::Gba::new(rom, 0x0800_0000, ported);
+    m.beside = Some(Box::new(StubBeside(false)));
+    for (i, b) in code.iter().enumerate() { m.set8(0x0300_7d38u32 + i as u32, *b as u32); }
+    assert_eq!(m.call(0x0300_7d39u32, &[]), 3);
+}
+
+#[test]
 fn interrupt_dispatches_to_dma_copied_handler_and_restores_stack() {
     fn handler(m: &mut gba::Gba, _: &[u32]) -> u64 {
         m.store32(0x0200_0000u32, m.sp);
@@ -818,6 +905,7 @@ fn timed_dma_io_write_observes_transfer_beat_without_clock_drift() {
     m.set_raw(0x0400_0212, 0x0d00);
     m.arm7_step(0x0800_0000, true, 0x6081, 0);
     let start = m.clock.get();
+    m.next = 0; // something is always due
     let (mut from, mut to) = (0x0200_0000, 0x0400_0010);
     // 2 word transfers from EWRAM (3*2=6) to IO (1) -> beat advances by 7 per transfer, +2 internal at end.
     m.copy(&mut from, &mut to, 2, 0x8500);

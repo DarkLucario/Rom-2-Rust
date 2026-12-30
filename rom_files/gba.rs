@@ -62,6 +62,10 @@ pub trait Beside: Send {
     /// The interrupts to serve now, or 0. The console asks again after each one.
     fn interrupt(&mut self, m: &mut Gba) -> u16;
     fn served(&mut self, m: &mut Gba, which: u16);
+    /// The processor lets interrupts in again.
+    fn open(&mut self, _m: &mut Gba) {}
+    /// The processor goes to an interrupt next.
+    fn caught(&self) -> bool { false }
     /// A save chip of the kind EEPROM: bits go in all at once, and come out one by one.
     fn save_in(&mut self, bits: &[u8]);
     fn save_out(&mut self) -> u32;
@@ -87,10 +91,31 @@ struct Arm7 {
     pc: u32, next_pc: u32, width: u32,
     origin: u64, began: u64, op: u32, stack: u32,
     data: Cell<u32>,
-    prefetched: Cell<u32>,
+    /// So far the cartridge has read ahead.
+    ahead: Cell<u32>,
+    /// How long the data of this instruction takes: alone, and what of it was counted.
+    waits: Cell<(i32, i32)>,
+    /// When the copies that start at once do so. 0: none waits.
+    starts: [u64; 4],
+    /// The cartridge reads ahead meanwhile.
+    reads: Cell<bool>,
     dma: Cell<bool>,
+    /// The copying hardware has the bus.
+    copying: Cell<bool>,
+    /// An interrupt came while it had, so the processor is on its way already.
+    early: Cell<bool>,
     /// Active `(rom_src, rom_end, ram_dst)` mapping while executing a RAM-copied ROM function.
     exec_map: Cell<(u32, u32, u32)>,
+    /// The last word that was read.
+    word: Cell<u32>,
+    /// The processor is in the BIOS on its way into or out of the function for interrupts. No other one comes in there.
+    bios: Cell<bool>,
+    /// The instruction that has to wait for an interrupt. Bit 0: Thumb.
+    coming: Cell<u32>,
+    /// So many interrupts were served.
+    served: Cell<u32>,
+    /// Where the function that was called last goes back to. Only kept while there are `links`.
+    link: Cell<u32>,
 }
 
 pub struct Gba {
@@ -127,6 +152,9 @@ pub struct Gba {
     copied_code: Vec<(u32, u32, u32)>,
     // A bounded execution history for replay diagnostics. No allocation on the call path.
     pub trace: Option<Box<dyn FnMut(u32,u32,u32,u32,u32,u64) + Send>>,
+    /// For comparing with the original: `in_lr` stands for every return address, and this has the real one for each place in memory that holds it.
+    /// The program itself never sees these. None: nobody asks.
+    pub links: Option<std::collections::HashMap<u32, u32>>,
     pub trace_frame: u32,
     trace_function: u32,
     recent: [u32; 16],
@@ -210,39 +238,55 @@ impl Gba {
             let n = rom.len().min(EWRAM);
             memory[..n].copy_from_slice(&rom[..n]);
         }
-        Gba { arm7: Arm7::default(), trace: None, trace_frame: 1, trace_function: 0, recent: [0; 16], cursor: 0, beside: None, clock: Cell::new(0), next: u64::MAX, serving: 0, serial: false, pointed: Cell::new(false), rom: if in_ram { Vec::new() } else { rom }, parts, overlays: Vec::new(), memory, sp: STACK, back: None, flags: 0, kept: [0; 13], ported, thumb: |_| None, cpu_copies: Default::default(), copied_code: Vec::new(), hardware: None, test: None }
+        Gba { arm7: Arm7::default(), trace: None, links: None, trace_frame: 1, trace_function: 0, recent: [0; 16], cursor: 0, beside: None, clock: Cell::new(0), next: u64::MAX, serving: 0, serial: false, pointed: Cell::new(false), rom: if in_ram { Vec::new() } else { rom }, parts, overlays: Vec::new(), memory, sp: STACK, back: None, flags: 0, kept: [0; 13], ported, thumb: |_| None, cpu_copies: Default::default(), copied_code: Vec::new(), hardware: None, test: None }
     }
+
+    /// 16 bits that say how slow the memory is. Every instruction asks for them, so it is the shortest way there.
+    #[inline(always)]
+    fn speed(&self, at: usize) -> u32 { u16::from_le_bytes([self.memory[IO + at], self.memory[IO + at + 1]]) as u32 }
 
     // Total bus cycles, including the transfer itself. A 32-bit Game Pak
     // access always has a sequential second halfword.
-    fn bus(&self, a: u32, size: u32, seq: bool) -> u32 {
+    pub fn bus(&self, a: u32, size: u32, seq: bool) -> u32 {
         let region = a >> 24;
         let halves = if size == 4 { 2 } else { 1 };
         match region {
-            2 => (16 - ((self.raw(0x0400_0212) >> 8) & 15)) * halves,
+            2 => (16 - ((self.speed(0x212) >> 8) & 15)) * halves,
             5 | 6 => halves,
             8..=13 => {
-                let control = self.raw(0x0400_0204);
+                let control = self.speed(0x204);
                 let bank = (region - 8) / 2;
                 let shift = [2, 5, 8][bank as usize];
                 let n = [5,4,3,9][((control >> shift) & 3) as usize];
                 let s = if control & (4 << shift) != 0 { 2 } else { (2 << bank) + 1 };
                 (if seq { s } else { n }) + (halves - 1) * s
             }
-            14 | 15 => [5,4,3,9][(self.raw(0x0400_0204) & 3) as usize],
+            14 | 15 => [5,4,3,9][(self.speed(0x204) & 3) as usize],
             _ => 1,
         }
     }
 
-    fn idle_bus(&self, cycles: u32) {
-        if (8..=13).contains(&(self.arm7.pc >> 24)) && self.raw(0x0400_0204) & 0x4000 != 0 {
-            let capacity = 8 * self.bus(self.arm7.pc,2,true);
-            self.arm7.prefetched.set((self.arm7.prefetched.get() + cycles).min(capacity));
-        }
+    /// While an instruction waits so long for something else than the cartridge, that reads ahead. Gives what is left of the wait,
+    /// and how far it has read. This is `GBAMemoryStall` of mGBA (src/gba/memory.c, MPL 2.0).
+    fn stalled(&self, wait: i32) -> (i32, u32) {
+        let (pc, ahead) = (self.arm7.pc.wrapping_add(2 * self.arm7.width), self.arm7.ahead.get());
+        if !(8..=13).contains(&(self.arm7.pc >> 24)) || self.speed(0x204) & 0x4000 == 0 { return (wait, ahead); }
+        let far = ahead.wrapping_sub(pc);
+        let before = if far < 16 { far as i32 >> 1 } else { 0 };
+        let (n, s) = (self.bus(self.arm7.pc, 2, false) as i32, self.bus(self.arm7.pc, 2, true) as i32 - 1);
+        let (mut stall, mut loads) = (s + 1, 1);
+        while stall < wait && loads < 8 - before { stall += s; loads += 1; }
+        (wait.max(stall) - (n - s) - (stall - 1), pc.wrapping_add(2 * (loads + before - 1) as u32))
     }
 
+    /// The instruction that the interrupt came before. Bit 0: Thumb.
+    pub fn interrupted(&self) -> u32 { self.arm7.coming.get() }
+    /// Only while something else happens during a copy.
+    pub fn copying(&self) -> bool { self.arm7.copying.get() }
     /// True once lifted instruction-boundary timing is active.
     pub fn timed(&self) -> bool { self.arm7.width != 0 }
+    /// When the instruction that runs now has begun. What it writes to the hardware counts from there.
+    pub fn began(&self) -> u64 { if self.timed() { self.arm7.origin + self.arm7.began } else { self.clock.get() } }
     /// The loaded cartridge ROM bytes (empty for RAM-loaded link-cable images).
     pub fn rom_bytes(&self) -> &[u8] { &self.rom }
 
@@ -257,6 +301,13 @@ impl Gba {
 
     pub fn arm7_step(&mut self, pc: u32, thumb: bool, op: u32, rs: u32) {
         if self.beside.is_none() { return; }
+        self.arm7_one(pc, thumb, op, rs);
+        // A long Thumb call is two instructions, and something can happen between them.
+        if thumb && op & 0xF800 == 0xF000 { self.arm7_one(pc + 2, true, 0xF800, 0); }
+    }
+    fn arm7_one(&mut self, pc: u32, thumb: bool, op: u32, rs: u32) {
+        // A function that was copied to the memory has a table of jumps, with the addresses in the cartridge. It goes on there.
+        if self.arm7.exec_map.get().0 != 0 && pc == self.arm7.word.get() & !1 && self.arm7.width == 2 && self.arm7.op & 0xFF87 == 0x4687 { self.arm7.exec_map.set((0, 0, 0)); }
         let pc = self.exec_pc(pc);
         // The optimiser can fold literal pool values or discard restores of
         // dead registers. Complete the corresponding guest bus transfers.
@@ -270,66 +321,132 @@ impl Gba {
                 self.arm7_data(self.arm7.stack.wrapping_add(i * 4), 4, true);
             }
         }
+        // ldmfd sp!,{...}
+        if self.arm7.width == 4 && prev & 0x0FFF_0000 == 0x08BD_0000 {
+            for i in self.arm7.data.get()..(prev & 0xFFFF).count_ones() {
+                self.arm7_data(self.arm7.stack.wrapping_add(i * 4), 4, true);
+            }
+        }
+        if self.arm7.reads.take() { self.arm7.ahead.set(self.stalled(self.arm7.waits.get().0).1); }
         let width = if thumb { 2 } else { 4 };
         let seq = self.bus(pc,width,true);
         let nonseq = self.bus(pc,width,false);
         let mut elapsed = 0;
         if self.arm7.width != 0 && (self.arm7.next_pc != pc || self.arm7.width != width) {
             elapsed += nonseq + seq;
-            self.arm7.prefetched.set(0);
+            self.arm7.ahead.set(0);
         }
         self.clock.set(self.clock.get() + elapsed as u64);
-        if self.clock.get() >= self.next { self.turn(false); }
-        let pair = thumb && op & 0xf800 == 0xf000;
+        if self.links.is_some() { self.follow(pc, thumb, op); }
+        if self.arm7.starts != [0; 4] {
+            for c in 0..4 {
+                if (1..=self.clock.get()).contains(&self.arm7.starts[c]) { self.arm7.starts[c] = 0; self.dma_now(c); self.arm7.early.set(self.beside.as_ref().is_some_and(|b| b.caught())); self.next = 0; }
+            }
+        }
+        if self.clock.get() >= self.next {
+            let served = self.arm7.served.get();
+            if !self.arm7.bios.get() { self.arm7.coming.set(pc | thumb as u32); }
+            self.turn(false);
+            self.arm7.early.set(false);
+            // The way back from an interrupt fills the pipeline again.
+            if self.arm7.served.get() != served { self.clock.set(self.clock.get() + (nonseq + seq) as u64); }
+        }
         self.arm7.began = self.clock.get().saturating_sub(self.arm7.origin);
         self.arm7.op = op;
         self.arm7.stack = self.sp;
         self.arm7.pc = pc;
         self.arm7.width = width;
-        self.arm7.next_pc = pc.wrapping_add(if pair { 4 } else { width });
+        self.arm7.next_pc = pc.wrapping_add(width);
         self.arm7.data.set(0);
-        let fetch = if pair { 2*seq } else { seq };
-        let credit = self.arm7.prefetched.get().min(fetch.saturating_sub(1));
-        self.arm7.prefetched.set(self.arm7.prefetched.get() - credit);
+        self.arm7.waits.set((0, 0));
         let mul = if thumb { op & 0xffc0 == 0x4340 } else { op & 0x0fc0_00f0 == 0x90 || op & 0x0f80_00f0 == 0x0080_0090 };
-        let mut cost = fetch - credit;
+        let mut cost = seq;
         if mul {
             let long = !thumb && op & (1 << 23) != 0;
             let signed = !long || op & (1 << 22) != 0;
             let bits = if signed { rs.leading_zeros().max(rs.leading_ones()) } else { rs.leading_zeros() };
             let internal = 4 - (bits / 8).min(3) + long as u32 + (!thumb && op & (1 << 21) != 0) as u32;
-            cost = nonseq + internal;
-            self.idle_bus(internal);
+            let (wait, ahead) = self.stalled(internal as i32);
+            self.arm7.ahead.set(ahead);
+            cost = nonseq.wrapping_add_signed(wait);
         } else if (thumb && matches!(op >> 6, 0x102..=0x104 | 0x107)) ||
             (!thumb && op & 0x0e00_0090 == 0x10 && op & 0x0fff_fff0 != 0x012f_ff10) {
             cost += 1; // register-specified shift
-            self.idle_bus(1);
         }
         self.clock.set(self.clock.get() + cost as u64);
+    }
+
+    /// A call leaves the address after it in lr.
+    fn follow(&self, pc: u32, thumb: bool, op: u32) {
+        let (from, was) = (self.arm7.pc, self.arm7.op);
+        match self.arm7.width {
+            2 if was & 0xF800 == 0xF800 => self.arm7.link.set((from + 2) | 1),
+            4 if was & 0x0F00_0000 == 0x0B00_0000 && self.arm7.next_pc != pc => self.arm7.link.set(from + 4),
+            _ => {}
+        }
+        // mov lr,pc
+        if !thumb && op == 0xE1A0_E00F { self.arm7.link.set(pc + 8); }
+        // add lr,pc,#number
+        if !thumb && op & 0xFFFF_FF00 == 0xE28F_E000 { self.arm7.link.set(pc + 8 + (op & 255)); }
+        if thumb && op == 0x46FE { self.arm7.link.set(pc + 4); }
+    }
+
+    /// What the original writes when the port writes this.
+    fn linked(&mut self, a: u32, v: u32, size: u32) -> u32 {
+        let Some(links) = &mut self.links else { return v };
+        if !matches!(a >> 24, 2 | 3) { return v; }
+        if size == 4 && v & !1 == in_lr & !1 {
+            let link = self.arm7.link.get();
+            links.insert(a, link);
+            return link;
+        }
+        links.remove(&(a & !3));
+        v
+    }
+
+    /// A part of the memory as the original has it: with the real return addresses.
+    pub fn with_links(&mut self, a: u32, size: usize) -> Vec<u8> {
+        let p = place(a).unwrap();
+        let mut all = self.memory[p..p + size].to_vec();
+        for (at, link) in self.links.iter().flatten() {
+            let at = at.wrapping_sub(a) as usize;
+            if at < size && u32::from_le_bytes(all[at..at + 4].try_into().unwrap()) & !1 == in_lr & !1 { all[at..at + 4].copy_from_slice(&link.to_le_bytes()); }
+        }
+        all
     }
 
     pub fn arm7_data(&self, address: u32, width: u32, read: bool) {
         let t = &self.arm7;
         if t.dma.get() { return; }
-        let address = self.exec_pc(address);
+        // What a copied function reads beside itself was copied too. Any other address is meant as it is.
+        let beside = if t.width == 2 { t.op & 0xF800 == 0x4800 } else { t.op >> 16 & 15 == 15 };
+        let address = if beside { self.exec_pc(address) } else { address };
         if t.width == 0 {
             self.clock.set(self.clock.get() + LOOK);
             return;
         }
         let first = t.data.get() == 0;
         t.data.set(t.data.get()+1);
-        let cycles = self.bus(address,width,!first) + (read && first) as u32;
-        let mut now = self.clock.get() + cycles as u64;
+        let (mut wait, mut counted) = t.waits.get();
+        wait += self.bus(address, width, !first) as i32 + (read && first) as i32;
         if first {
-            now = now + self.bus(t.pc,t.width,false) as u64 - self.bus(t.pc,t.width,true) as u64;
+            let more = |a, w| self.bus(a, w, false) as i32 - self.bus(a, w, true) as i32;
+            // mGBA counts the first of several words shorter than the others, not longer.
+            let several = if t.width == 2 { t.op & 0xF800 == 0xC800 || t.op & 0xFE00 == 0xBC00 } else { t.op & 0x0E00_0000 == 0x0800_0000 };
+            if several { wait -= 2 * more(address, width); }
+            counted -= more(t.pc, t.width); // the next instruction is not in a row with this one
         }
-        if address >> 24 >= 8 { t.prefetched.set(0); } else { self.idle_bus(cycles); }
-        self.clock.set(now);
+        // How far the cartridge had read before this instruction stays in `ahead` until the next one.
+        let real = if address >> 24 >= 8 { wait } else { self.stalled(wait).0 };
+        self.clock.set(self.clock.get().wrapping_add_signed((real - counted) as i64));
+        t.waits.set((wait, real));
+        t.reads.set(address >> 24 < 8);
     }
 
     fn load(&self, a: u32, size: u32) -> u32 {
         let a = a & !(size - 1);
         self.arm7_data(a,size,true);
+        if !NDS && size == 4 && (0x0800_0000..0x0E00_0000).contains(&a) { self.arm7.word.set(self.quiet32(a)); }
         if let Some(b) = &self.beside {
             if a >> 24 == 13 {
                 return 1; // the save chip is ready
@@ -376,6 +493,9 @@ impl Gba {
         };
         let wide = if p >= SAVE { 1 } else { size as usize }; // the save chip has 8 wires
         let mut v = (p..p + wide).rev().fold(0, |v, q| v << 8 | self.byte(q) as u32);
+        if let Some(links) = &self.links {
+            if size == 4 && v & !1 == in_lr & !1 { if let Some(link) = links.get(&a) { self.arm7.link.set(*link); } }
+        }
         if p >= SAVE {
             v *= 0x0101_0101;
         }
@@ -427,9 +547,17 @@ impl Gba {
 
     fn store(&mut self, a: u32, v: u32, mut size: u32) {
         let a = a & !(size - 1);
+        // This one changes how long the cartridge takes, for the rest of the same instruction too.
+        if a == 0x0400_0204 && self.beside.is_some() && self.test.is_none() && !self.arm7.dma.replace(true) {
+            self.store(a, v, size);
+            self.arm7.dma.set(false);
+            self.arm7_data(a, size, false);
+            return;
+        }
+        let shown = self.linked(a, v, size);
         if let Some(trace) = &mut self.trace {
             if (2..=7).contains(&(a>>24)) {
-                trace(self.trace_frame,self.trace_function,a,size,v & (u32::MAX >> (32-size*8)),self.arm7.began);
+                trace(self.trace_frame,self.trace_function,a,size,shown & (u32::MAX >> (32-size*8)),self.arm7.began);
             }
         }
         self.arm7_data(a,size,false);
@@ -512,7 +640,7 @@ impl Gba {
                 told(a, size, v);
             }
             if let Some(mut b) = self.beside.take() {
-                b.turn(self, false);
+                if !self.timed() { b.turn(self, false); }
                 b.written(self, a, size, v);
                 self.beside = Some(b);
             }
@@ -542,6 +670,17 @@ impl Gba {
 
     /// A copy that starts at once. The other kinds wait for the screen or the sound: `hardware` hears of them.
     fn dma(&mut self, channel: usize) {
+        // The console needs three cycles for the start. A short instruction ends before that, and then the next one runs first.
+        let (op, short) = (self.arm7.op, self.arm7.width == 2);
+        let writes = if short { matches!(op >> 11, 0xC | 0xE | 0x10 | 0x12 | 0x18) || matches!(op >> 9, 0x28..=0x2A) }
+            else { op & 0x0C10_0000 == 0x0400_0000 || op & 0x0E10_0000 == 0x0800_0000 || op & 0x0E10_00F0 == 0xB0 };
+        if !NDS && self.beside.is_some() && self.timed() && !self.arm7.dma.get() && writes {
+            self.arm7.starts[channel] = self.began() + 3;
+            return;
+        }
+        self.dma_now(channel);
+    }
+    fn dma_now(&mut self, channel: usize) {
         let r = IO + 0xB0 + channel * 12;
         let word = |m: &Gba, p: usize| u32::from_le_bytes(m.memory[p..p + 4].try_into().unwrap());
         let (mut from, mut to, count, control) = (word(self, r), word(self, r + 4), word(self, r + 8) & 0xFFFF, word(self, r + 8) >> 16);
@@ -579,7 +718,9 @@ impl Gba {
                     // Timers and LCD advance while the CPU is stalled. IRQ
                     // delivery waits until the transfer releases the bus.
                     let mut b = self.beside.take().unwrap();
+                    self.arm7.copying.set(true);
                     b.turn(self, false);
+                    self.arm7.copying.set(false);
                     self.beside = Some(b);
                     beat = self.clock.get().max(beat);
                 }
@@ -608,7 +749,6 @@ impl Gba {
             }
         }
         let duration = if self.arm7.width != 0 && n > 0 {
-            self.arm7.prefetched.set(0);
             2 + (self.bus(src0,size,false) + self.bus(dst0,size,false)) as u64
               + (n-1) as u64 * (self.bus(src0,size,true) + self.bus(dst0,size,true)) as u64
         } else { n as u64 * size as u64 };
@@ -625,7 +765,8 @@ impl Gba {
     #[inline]
     fn pass(&mut self) {
         if self.arm7.width == 0 { self.clock.set(self.clock.get() + CALL); }
-        if self.clock.get() >= self.next {
+        // Lifted code asks before each instruction.
+        if !self.timed() && self.clock.get() >= self.next {
             self.turn(false);
         }
     }
@@ -652,8 +793,31 @@ impl Gba {
         false
     }
 
+    /// What the BIOS does before (`false`) and after the program's function for interrupts, for the time it takes: `irqBase` in mGBA's own BIOS.
+    fn bios_part(&mut self, after: bool) {
+        if !self.timed() { return; }
+        const SAVED: u32 = 0x0300_7F88;
+        self.arm7.bios.set(true);
+        let map = self.arm7.exec_map.replace((0, 0, 0));
+        if after {
+            self.arm7_step(0x194, false, 0xE8BD_500F, 0);
+            for i in 0..6 { self.arm7_data(SAVED + i * 4, 4, true); }
+            self.arm7_step(0x198, false, 0xE25E_F004, 0);
+        } else {
+            if self.arm7.early.take() { (self.arm7.next_pc, self.arm7.width) = (0x18, 4); }
+            self.arm7_step(0x18, false, 0xEA00_0059, 0);
+            self.arm7_step(0x184, false, 0xE92D_500F, 0);
+            for i in 0..6 { self.arm7_data(SAVED + i * 4, 4, false); }
+            for (at, op) in [(0x188, 0xE3A0_0301), (0x18C, 0xE28F_E000), (0x190, 0xE510_F004)] { self.arm7_step(at, false, op, 0); }
+            self.arm7_data(0x0300_7FFC, 4, true);
+        }
+        self.arm7.exec_map.set(map);
+        self.arm7.bios.set(false);
+    }
+
     fn serve(&mut self) {
         while let Some(mut b) = self.beside.take() {
+            if self.arm7.bios.get() { self.beside = Some(b); return; }
             let which = b.interrupt(self);
             self.beside = Some(b);
             if which == 0 {
@@ -665,19 +829,28 @@ impl Gba {
             let function = self.real(self.peek(0x0300_7FFC, 4));
             self.pointed.set(false);
             let target = function & !1;
-            let f = self.mapped(target);
+            let (f, map) = self.mapped_with_origin(target).map_or((None, (0, 0, 0)), |x| (Some(x.0), x.1));
             self.sp = (sp - 64) & !7;
+            let link = self.arm7.link.get();
+            self.bios_part(false);
+            self.arm7.link.set(0x194); // where the BIOS goes on
+            let map = self.arm7.exec_map.replace(map);
             let outer = std::mem::replace(&mut self.serving, target);
             let was_dma = self.arm7.dma.replace(false);
-            if let Some(f) = f {
-                f(self, &[]);
-            } else if let Some(dispatch) = self.beside.as_ref().and_then(|b| b.ram_irq())
+            // One that changes the processor's mode uses two stacks, which only the interpreter has.
+            if let Some(dispatch) = self.beside.as_ref().and_then(|b| b.ram_irq())
                 .filter(|_| self.is_ram_irq(function)) {
                 dispatch(self, function, sp);
+            } else if let Some(f) = f {
+                f(self, &[]);
             } else if self.try_fallback(function, &[], self.sp).is_none() {
                 panic!("The function for interrupts at 0x{function:08x} is not ported yet.");
             }
             self.arm7.dma.set(was_dma);
+            self.arm7.exec_map.set(map);
+            self.bios_part(true);
+            self.arm7.link.set(link);
+            self.arm7.served.set(self.arm7.served.get() + 1);
             self.serving = outer;
             (self.sp, self.kept, self.flags, self.back) = (sp, kept, flags, back);
             self.set_raw(0x0400_0200, allowed);
@@ -708,6 +881,14 @@ impl Gba {
         }
     }
 
+    /// A word for the console itself, from the memory or the cartridge. It takes no time.
+    pub fn quiet32(&self, a: u32) -> u32 {
+        if (0x0800_0000..0x0E00_0000).contains(&a) {
+            let at = (a & 0x1FF_FFFC) as usize;
+            return self.rom.get(at..at + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()));
+        }
+        self.peek(a & !3, 4)
+    }
     /// 16 bits as they are in the memory, and without anyone hearing of it.
     pub fn raw(&self, a: u32) -> u32 { self.peek(a, 2) }
     pub fn set_raw(&mut self, a: u32, v: u32) {
@@ -922,8 +1103,12 @@ impl Gba {
 
     /// An argument on the stack. Another lifted function has put it there already, a port that was written by hand has not.
     pub fn argument(&mut self, offset: u32, value: u32) {
-        if self.test.is_none() {
-            self.set32(self.sp + offset, value);
+        let a = self.sp + offset;
+        if self.test.is_none() && (self.beside.is_none() || self.quiet32(a) != value) {
+            // The original wrote it before the call, so it takes no time here.
+            let was = self.arm7.dma.replace(true);
+            self.set32(a, value);
+            self.arm7.dma.set(was);
         }
     }
 
@@ -1085,6 +1270,23 @@ impl Gba {
         let a = |i: usize| arguments.get(i).copied().unwrap_or(0);
         let mut out = [0; 3];
         self.pass();
+        // Lifted code with a console around it: the time that the BIOS takes counts too.
+        let timed = !NDS && self.timed() && self.beside.is_some();
+        let map = self.arm7.exec_map.get();
+        if timed {
+            self.arm7.exec_map.set((0, 0, 0));
+            let done = match n {
+                2 => { self.bios_halt(); Some([a(0), a(1), a(3)]) }
+                4 => Some([0, self.bios_wait(a(0), a(1), false), a(3)]),
+                5 => Some([0, self.bios_wait(1, 1, true), a(3)]),
+                11 | 12 if a(0) >> 24 >= 2 => Some(self.bios_copy(n == 12, a(0), a(1), a(2))),
+                _ => None,
+            };
+            if let Some(out) = done { self.arm7.exec_map.set(map); return out; }
+        }
+        let (caller, thumb) = (self.arm7.pc, self.arm7.width == 2);
+        let was_dma = if timed { self.arm7.dma.replace(true) } else { self.arm7.dma.get() };
+        let mut takes = None;
         // The DS has other numbers for the same functions. Below are those of the GBA. record.c has the same list.
         let n = if !NDS { n } else {
             match n {
@@ -1135,8 +1337,9 @@ impl Gba {
                 if y != 0 {
                     out = [x.wrapping_div(y) as u32, x.wrapping_rem(y) as u32, x.wrapping_div(y).unsigned_abs()];
                 }
+                takes = Some(11 + 13 * (y.leading_zeros() as i32 - x.leading_zeros() as i32).max(1) as u32);
             }
-            8 => out[0] = a(0).isqrt(),
+            8 => { out[0] = a(0).isqrt(); takes = Some(root_time(a(0))); }
             11 | 12 => {
                 let size = if n == 12 || a(2) & 0x400_0000 != 0 { 4 } else { 2 };
                 let count = if n == 12 { ((a(2) & 0x1F_FFFF) + 7) & !7 } else { a(2) & 0x1F_FFFF };
@@ -1172,18 +1375,7 @@ impl Gba {
                     data.chunks_exact(2).enumerate().for_each(|(i, b)| self.set16(a(1) + i as u32 * 2, b[0] as u32 | (b[1] as u32) << 8));
                 }
                 self.arm7.dma.set(was_dma);
-                if self.beside.is_some() && stall > 0 {
-                    let mut remaining = stall as u64;
-                    while remaining > 0 {
-                        let before = self.clock.get();
-                        let step = (before + remaining).min(self.next.max(before));
-                        self.clock.set(step);
-                        remaining -= step - before;
-                        if self.clock.get() >= self.next {
-                            self.turn(false);
-                        }
-                    }
-                }
+                if n < 20 { takes = Some(stall); }
             }
             25 => {} // SoundBias: no-op in mGBA
             31 => {
@@ -1194,7 +1386,213 @@ impl Gba {
             }
             _ => panic!("The BIOS function {n} is not written yet: add it to gba.rs of the pipeline. Sleep and sound belong to the platform part."),
         }
+        if timed {
+            self.arm7.dma.set(was_dma);
+            self.bios_takes(takes, caller, thumb);
+            self.arm7.exec_map.set(map);
+        }
         out
+    }
+
+    // ---- The time that the BIOS takes. The steps are those of mGBA's own BIOS (src/gba/hle-bios.s, MPL 2.0), which the original runs with.
+
+    /// Instructions of the BIOS from this address on. Gives the address after them.
+    fn bios_steps(&mut self, at: u32, count: u32) -> u32 {
+        for i in 0..count { self.arm7_step(at + i * 4, false, 0xE1A0_0000, 0); }
+        at + count * 4
+    }
+    /// One that reads (or writes) so many words at this address.
+    fn bios_words(&mut self, at: u32, a: u32, count: u32, read: bool) -> u32 {
+        self.arm7_step(at, false, 0xE1A0_0000, 0);
+        for i in 0..count { self.arm7_data(a.wrapping_add(i * 4), 4, read); }
+        at + 4
+    }
+    fn bios_opens(&mut self) {
+        self.arm7.bios.set(false);
+        if let Some(mut b) = self.beside.take() { b.open(self); self.beside = Some(b); }
+    }
+
+    /// From the program's `swi` to the function itself.
+    fn bios_enter(&mut self) {
+        const STACK: u32 = 0x0300_7FC0;
+        let number = if self.arm7.width == 2 { self.arm7.pc } else { self.arm7.pc + 2 };
+        self.arm7.bios.set(true);
+        self.bios_steps(0x08, 1);
+        let at = self.bios_steps(0x40, 3);
+        let at = self.bios_words(at, STACK, 3, false);
+        self.arm7_step(at, false, 0xE1A0_0000, 0);
+        self.arm7_data(number, 1, true);
+        let at = self.bios_steps(at + 4, 1);
+        let at = self.bios_words(at, 0xC8, 1, true);
+        let at = self.bios_steps(at, 3);
+        let at = self.bios_words(at, STACK, 1, false);
+        let at = self.bios_steps(at, 3);
+        self.bios_opens();
+        let at = self.bios_steps(at, 1);
+        self.sp -= 8;
+        let at = self.bios_words(at, self.sp, 2, false);
+        self.bios_steps(at, 9);
+    }
+    /// And back.
+    fn bios_leave(&mut self) {
+        const STACK: u32 = 0x0300_7FC0;
+        let at = self.bios_steps(0xA4, 3);
+        let at = self.bios_words(at, self.sp, 2, true);
+        self.sp += 8;
+        self.arm7.bios.set(true);
+        let at = self.bios_steps(at, 1);
+        let at = self.bios_words(at, STACK, 1, true);
+        let at = self.bios_steps(at, 1);
+        let at = self.bios_words(at, STACK, 3, true);
+        self.bios_steps(at, 1);
+        self.bios_opens();
+    }
+
+    /// Until there is an interrupt.
+    fn bios_halt(&mut self) {
+        self.bios_enter();
+        let at = self.bios_steps(0x1B4, 3);
+        self.arm7_data(0x0400_0301, 1, false);
+        self.turn(true);
+        self.bios_steps(at, 1);
+        self.bios_leave();
+    }
+
+    /// Until one of these interrupts has come. The program's function for interrupts notes them at an address. Gives r1.
+    fn bios_wait(&mut self, old: u32, which: u32, picture: bool) -> u32 {
+        const NOTED: u32 = 0x0300_7FF8;
+        self.bios_enter();
+        if picture { self.bios_steps(0x1C4, 2); }
+        self.sp -= 12;
+        let at = self.bios_words(0x1CC, self.sp, 3, false);
+        self.bios_steps(at, 5);
+        if old != 0 {
+            self.bios_steps(0x1E4, 1);
+            let noted = self.load(NOTED, 2);
+            self.bios_steps(0x1E8, 2);
+            self.store(NOTED, noted & !which, 2);
+        }
+        let mut wait = old != 0;
+        loop {
+            if wait {
+                self.bios_steps(0x1F0, 1);
+                self.arm7_data(0x0400_0301, 1, false);
+                self.turn(true);
+            }
+            wait = true;
+            self.bios_steps(0x1F4, 1);
+            self.store(0x0400_0208, 0, 1);
+            self.bios_steps(0x1F8, 1);
+            let noted = self.load(NOTED, 2);
+            self.bios_steps(0x1FC, 3);
+            if noted & which != 0 { self.store(NOTED, noted & which ^ which, 2); }
+            self.bios_steps(0x208, 1);
+            self.store(0x0400_0208, 1, 1);
+            self.bios_steps(0x20C, 1);
+            if noted & which != 0 { break; }
+        }
+        self.bios_words(0x210, self.sp, 3, true);
+        self.sp += 12;
+        self.bios_leave();
+        which
+    }
+
+    /// CpuSet and CpuFastSet. Gives r0, r1 and r3.
+    fn bios_copy(&mut self, fast: bool, mut from: u32, mut to: u32, how: u32) -> [u32; 3] {
+        self.bios_enter();
+        let fill = how & 0x100_0000 != 0;
+        let words = fast || how & 0x400_0000 != 0;
+        let count = how & 0xF_FFFF;
+        let (r0, r1) = (from, to);
+        let out;
+        if fast {
+            const AT: u32 = 0x2A8;
+            self.sp -= 32;
+            self.bios_words(AT, self.sp, 8, false);
+            self.bios_steps(AT + 4, 4);
+            let end = to.wrapping_add(count * 4);
+            let mut v = [0; 8];
+            if fill {
+                self.bios_steps(AT + 20, 1);
+                v = [self.load32(from); 8];
+                self.bios_steps(AT + 24, 7);
+            }
+            let first = if fill { 13 } else { 17 };
+            loop {
+                self.bios_steps(AT + first * 4, 1);
+                let more = (to as i32) < end as i32;
+                let mut at = first + 1;
+                if !fill {
+                    self.bios_steps(AT + at * 4, 1);
+                    if more { for (i, v) in v.iter_mut().enumerate() { *v = self.load(from + i as u32 * 4, 4); } from += 32; }
+                    at += 1;
+                }
+                self.bios_steps(AT + at * 4, 1);
+                if more { for (i, v) in v.iter().enumerate() { self.store(to + i as u32 * 4, *v, 4); } to += 32; }
+                self.bios_steps(AT + at * 4 + 4, 1);
+                if !more { break; }
+            }
+            if fill { self.bios_steps(AT + 64, 1); }
+            self.bios_words(AT + 84, self.sp, 8, true);
+            self.sp += 32;
+            out = [from, to, v[0]];
+        } else {
+            const AT: u32 = 0x214;
+            self.sp -= 12;
+            self.bios_words(AT, self.sp, 3, false);
+            self.bios_steps(AT + 4, 5);
+            let size = if words { 4 } else { 2 };
+            let second = if fill { 6 } else { 22 };
+            self.bios_steps(AT + second * 4, 2);
+            let end = to.wrapping_add(count * size);
+            let mut v = 0;
+            // Where the copying goes round: compare, read (not when filling), write, and back.
+            let (first, last) = match (fill, words) {
+                (true, true) => { self.bios_steps(AT + 32, 2); v = self.load(from, 4); from += 4; (10, 13) }
+                (true, false) => { self.bios_steps(AT + 56, 4); v = self.load(from, 2); (18, 21) }
+                (false, true) => { self.bios_steps(AT + 96, 1); (25, 29) }
+                (false, false) => { self.bios_steps(AT + 120, 1); (31, 35) }
+            };
+            loop {
+                self.bios_steps(AT + first * 4, 1);
+                let more = (to as i32) < end as i32;
+                let mut at = first + 1;
+                if !fill {
+                    self.bios_steps(AT + at * 4, 1);
+                    if more { v = self.load(from, size); from += size; }
+                    at += 1;
+                }
+                self.bios_steps(AT + at * 4, 1);
+                if more { self.store(to, v, size); to += size; }
+                self.bios_steps(AT + at * 4 + 4, 1);
+                if !more { break; }
+            }
+            if last != 35 { self.bios_steps(AT + last * 4, 1); }
+            self.bios_steps(AT + 140, 1);
+            self.bios_words(AT + 144, self.sp, 3, true);
+            self.sp += 12;
+            // Halves go through copies of both addresses.
+            out = if words { [from, to, 0x170] } else { [r0, r1, 0x170] };
+        }
+        self.bios_leave();
+        out
+    }
+
+    /// The other functions are done at once. `takes`: how long the console needs for the work, where that is known.
+    fn bios_takes(&mut self, takes: Option<u32>, caller: u32, thumb: bool) {
+        let mut rest = takes.unwrap_or(0) as u64;
+        if rest >= 18 {
+            rest -= 18;
+            self.clock.set(self.clock.get() + (rest & 3));
+            self.bios_enter();
+            for _ in 0..(rest / 4).max(1) { self.bios_steps(0x348, 2); }
+            self.bios_steps(0x350, 1);
+            self.bios_leave();
+        } else {
+            let size = if thumb { 2 } else { 4 };
+            let waits = self.bus(caller, 2, false) + self.bus(caller, size, false) + self.bus(caller, size, true) - 3;
+            self.clock.set(self.clock.get() + rest + 45 + waits as u64);
+        }
     }
 
     fn turn_and_stretch(&mut self, background: bool, mut from: u32, mut to: u32, count: u32, step: u32) {
@@ -1363,6 +1761,33 @@ impl Gba {
         }
         out.truncate(size);
         out
+    }
+}
+
+/// How long the BIOS looks for a square root.
+fn root_time(x: u32) -> u32 {
+    if x == 0 { return 53; }
+    let (mut time, mut upper, mut bound) = (15, x, 1u32);
+    while bound < upper { (upper, bound, time) = (upper >> 1, bound << 1, time + 6); }
+    loop {
+        time += 6;
+        let (mut upper, mut lower, mut more) = (x, bound, 0u32);
+        loop {
+            time += 5;
+            let old = lower;
+            if lower <= upper >> 1 { lower <<= 1; }
+            if old >= upper >> 1 { break; }
+        }
+        loop {
+            time += 8;
+            more <<= 1;
+            if upper >= lower { more += 1; upper -= lower; }
+            if lower == bound { break; }
+            lower >>= 1;
+        }
+        let old = bound;
+        bound = bound.wrapping_add(more) >> 1;
+        if bound >= old { return time; }
     }
 }
 

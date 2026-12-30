@@ -16,6 +16,7 @@ It is the "original" side of the last step of Rom-2-Rust: the same button presse
 | `--clock SECONDS` | The cartridge clock at the start, in seconds since 1970. It runs with the frames, not with the PC |
 | `--bios FILE` | A real BIOS instead of mGBA's replacement. The start-up logo is skipped either way |
 | `--no-sound` | No `sound.wav` |
+| `--raw-sound` | `sound.wav` has the pairs exactly as the console mixes them, 32,768 in a second, without mGBA's own filter. For comparing with a converted ROM |
 | `--hear 1234AB` | Only these sound channels: 1 and 2 tones, 3 wave, 4 noise, A and B samples. For comparing a port's sound channel by channel |
 | `--always AT:MASK=VALUE` | Before every frame, set these bits of a byte in the game's memory, all in hexadecimal. `03005044+14:7=3` means: 14 after the place that the pointer at 03005044 holds. For settings that save time, such as a game's own instant text speed. Up to 32 times |
 | `--follow NAME=AT:SIZE` | Write to `memory.tsv` how these bytes change, frame by frame. `money=03005D8C+490:4` means: 4 bytes, 490 after the place that the pointer at 03005D8C holds, wherever it moves. Up to 64 times |

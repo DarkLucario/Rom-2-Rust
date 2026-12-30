@@ -567,7 +567,7 @@ fn replay(
     };
     let mut original = cmd!["emulate"];
     original.extend(args(&a, "original", frames, &at));
-    original.extend(cmd!["--writes", "1"]);
+    original.extend(cmd!["--writes", "1", "--raw-sound"]);
     if reference.is_none() {
         step(root, exe, "Play the original", original, &p.folder)?;
     }
@@ -660,7 +660,7 @@ fn replay(
             Ok(None) => (),
             Ok(Some(byte)) => {
                 // The first picture starts partway into scanline 126.
-                let elapsed = ((byte / 4) as u64 / 4 * 2 + 1) * 1024;
+                let elapsed = (byte / 4) as u64 / 2 * 1024;
                 let frame = 1 + elapsed.saturating_sub(40999).div_ceil(280896) as usize;
                 check.fail(
                     frame.min(frames),
