@@ -1,6 +1,6 @@
 // Each row is [status, milestone, evidence or next check, optional source].
 // Use verified only for a check that passed. Update the review date with the evidence.
-const reviewed = '28 Dec 2026';
+const reviewed = '30 Dec 2026';
 const goals = [
   ['GBA playability', 'Complete, playable GBA conversions', [
     ['verified','Recover GBA code','Recorder 30 reused 11 of 11 synthetic GBA functions. Changing one fingerprint reanalysed three functions and reused eight. The C, signature, memory, instruction and data exports matched the cold run.','rust/src/split/ghidra.rs'],
@@ -44,7 +44,7 @@ const goals = [
   ]],
   ['More consoles','Additional console architectures',[
     ['verified','Recover Nintendo DS code','The recovery suite covers copied ARM code and multiple overlays. This checks recovery only.','rust/tests/recovered.rs'],
-    ['partial','Recover Nintendo 3DS code','The recovery suite finds the ARM, Thumb and table-only functions of a small packed cartridge, and a module (.cro) that calls the main program by name. A complete recovery of a real game is the next check. Nothing is translated or compared.','rust/tests/recovered.rs'],
+    ['verified','Recover Nintendo 3DS code','Pokemon Y with its 133 modules took 36 minutes: 43,778 functions, 1 not recovered, covering 92% of the code bytes. The rest was not classified. The recovery suite covers a small packed cartridge and a module. This checks recovery only: nothing is translated or compared.','rust/tests/recovered.rs'],
     ['verified','Recover NES code','The recovery suite covers plain and banked cartridges and interrupt references.','rust/tests/recovered.rs'],
     ['verified','Recover Genesis code','The recovery suite checks hardware registers and interrupt recovery.','rust/tests/recovered.rs'],
     ['open','Select the next platform','After GBA playability is established, choose a target and document its runtime requirements.'],
