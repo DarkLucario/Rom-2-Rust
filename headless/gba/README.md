@@ -44,6 +44,7 @@ Frames count from 1. Names: A B SELECT START RIGHT LEFT UP DOWN R L.
 | `memory.tsv` | With `--follow`: frame, name, offset, bytes. First all of it, then only what is new. The offset `-`: it is not there any more |
 | `000600.png`, `000600.sav` | Picture and save at a checkpoint. No `.sav` when the game has not used one yet |
 | `000600.ewram.bin`, `iwram`, `io`, `palette`, `vram`, `oam` | Memory at a checkpoint, with `--ram` |
+| `000600.leftover.bin` | With `--ram` and `--watch` (or `--writes`): for each byte of `iwram`, 1 when it was on a stack and the stack pointer is above it again, 2 when it belongs to a register that a function has pushed and not yet taken back |
 | `end.sav` | The save at the end |
 | `sound.wav` | Stereo, 16 bits, 32768 Hz |
 | `watch.tsv` | With `--watch`: first address, end, uses, the instruction that read it first (1: DMA). Uses, added up: 1 read, 2 background tiles, 4 background map, 8 sprite tiles, 10 colours, 20 sound, 40 sprite positions, 80 other hardware, 100 memory, 200 DMA (hexadecimal). A good guess, no proof: `watch.h` says how |

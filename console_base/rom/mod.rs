@@ -99,6 +99,7 @@ struct Console {
     drawn: bool,
     raised: u16,
     looks_at: u64, // when the processor looks for interrupts, or never
+    told: u64, // when it last did
     looks: bool, // that is now
     feeds: Vec<Feed>,
     serving: Vec<u16>,
@@ -141,7 +142,7 @@ impl Console {
         if chip.len() < 0x2000 { chip.resize(0x2000, 0xFF); }
         Console {
             keys,
-            each, seen: Seen { save: chip, ..Seen::default() }, edge: 0, line: 0, drawn: false, raised: 0, looks_at: u64::MAX, looks: false, feeds: Vec::new(), serving: Vec::new(), timers: Default::default(),
+            each, seen: Seen { save: chip, ..Seen::default() }, edge: 0, line: 0, drawn: false, raised: 0, looks_at: u64::MAX, looks: false, told: u64::MAX, feeds: Vec::new(), serving: Vec::new(), timers: Default::default(),
             copies: Default::default(), shown: false, bits: VecDeque::new(),
             backup_kind: backup::BackupKind::None, flash: None, rtc: None,
         }
@@ -154,6 +155,10 @@ impl Console {
     /// The processor will look for interrupts at this time, if there is one that the program wants.
     fn look(&mut self, m: &mut Gba, at: u64) {
         if self.waits(m) != 0 && self.looks_at == u64::MAX { self.looks_at = at; m.next = m.next.min(at); }
+    }
+    /// The program's function lets others in after it has noted its own one. Only the short ones of the screen are taken to do that.
+    fn lets_in(&self, m: &Gba, which: u16) -> bool {
+        which != 0 && m.raw(IO + 0x208) & 1 != 0 && !self.serving.last().is_some_and(|s| s & which != 0 || s & !7 != 0)
     }
     fn waits(&self, m: &Gba) -> u16 { self.raised & m.raw(IO + 0x200) as u16 }
 
@@ -190,6 +195,7 @@ impl Console {
         let how = m.raw(r);
         if words == 0 {
             self.feeds.remove(i);
+            if !m.copying() { m.bus_free(); }
             if how & 0x200 == 0 { self.copies[c].on = false; m.set_raw(r, how & 0x7FFF); }
             if how & 0x4000 != 0 { self.raise(m, 8 + c, at); }
             return;
@@ -311,7 +317,7 @@ impl Beside for Console {
             m.set_raw(IO + 0x300, 1); // POSTFLG after the boot ROM
         } else { self.seen.mixer.restart(); }
         (self.raised, self.timers, self.copies) = (0, Default::default(), Default::default());
-        (self.looks_at, self.looks) = (u64::MAX, false);
+        (self.looks_at, self.looks, self.told) = (u64::MAX, false, u64::MAX);
         self.feeds.clear();
         self.serving.clear();
         self.bits.clear();
@@ -391,6 +397,8 @@ impl Beside for Console {
     fn turn(&mut self, m: &mut Gba, halt: bool) {
         // One that is there already ends the wait too.
         if halt { let now = m.clock.get(); self.look(m, now); }
+        // The way to the BIOS, for what comes in the same step after an interrupt has begun: it counts from there, as in mGBA.
+        let mut later = 0;
         loop {
             let feed = self.next_feed().map_or(u64::MAX, |f| f.0);
             // This is also the order at the same time.
@@ -398,15 +406,18 @@ impl Beside for Console {
             m.next = at;
             if at > m.clock.get() {
                 // Another copy goes on while this one ends.
-                if self.feeds.iter().any(|f| f.words > 0 || !m.copying()) { m.clock.set(at); }
+                if self.feeds.iter().any(|f| f.words > 0 || !m.copying()) { m.clock.set(at); later = 0; }
                 else if self.shown { self.show(m); continue; }
                 else if !halt || self.looks { return; }
-                else { m.clock.set(at); }
+                else { m.clock.set(at); later = 0; }
             }
             match what {
-                0 => (self.looks_at, self.looks) = (u64::MAX, true),
-                1 => self.screen(m),
-                2 => self.seen.mixer.turn(m),
+                0 => {
+                    (self.looks_at, self.looks, self.told) = (u64::MAX, true, at);
+                    if !m.bios_shut() && self.lets_in(m, self.waits(m)) { later = 2; }
+                }
+                1 => { self.screen(m); self.edge += later; }
+                2 => self.seen.mixer.turn(m, later),
                 7 => self.feed(m),
                 t => self.full(m, t - 3, at),
             }
@@ -416,16 +427,15 @@ impl Beside for Console {
     fn interrupt(&mut self, m: &mut Gba) -> u16 {
         if !std::mem::take(&mut self.looks) { return 0; }
         let which = self.waits(m);
-        // The program's function lets others in after it has noted its own one. Only the short ones of the screen are taken to do that.
-        if m.raw(IO + 0x208) & 1 == 0 || self.serving.last().is_some_and(|s| s & which != 0 || s & !7 != 0) { return 0; }
-        if which != 0 { self.serving.push(which); }
+        if !self.lets_in(m, which) { return 0; }
+        self.serving.push(which);
         which
     }
     fn served(&mut self, m: &mut Gba, _: u16) {
         self.serving.pop();
         self.open(m);
     }
-    fn caught(&self) -> bool { self.looks }
+    fn told(&self) -> u64 { self.told }
     fn open(&mut self, m: &mut Gba) {
         self.looks = false; // it came while no interrupt was let in
         self.look(m, m.began() + DELAY);
@@ -537,8 +547,125 @@ mod tests {
         at(&mut m, &mut c, 160 * LINE + 7);
         // The copy asks again and again what happens beside it, before the processor goes on.
         at(&mut m, &mut c, 160 * LINE + 20);
-        assert!(c.caught());
+        assert_eq!(c.told(), 160 * LINE + 7);
         assert_eq!(c.interrupt(&mut m), 1);
+    }
+
+    /// The processor goes to the BIOS while a copy still has the bus. Only what is left of those two cycles comes after the copy.
+    #[test]
+    fn an_interrupt_at_the_end_of_a_copy_has_begun_already() {
+        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+        static SEEN: AtomicU64 = AtomicU64::new(0);
+        let after = |before_the_end: u64| {
+            let one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+            let mut m = Gba::new(vec![0; 0x400], 0x0800_0000, |a| (a & !1 == 0x0800_0100).then_some((|m: &mut Gba, _: &[u32]| { SEEN.store(m.clock.get(), Relaxed); 0 }) as crate::gba::Ported));
+            let mut c = Console::new(&[], 0, Box::new(|_, _| Some(0)));
+            c.begin(&mut m);
+            for (r, v) in [(0x208, 1), (4, 8), (0x200, 1)] { m.set_raw(IO + r, v); }
+            m.set32(0x0300_7FFCu32, 0x0800_0101u32);
+            m.clock.set(159 * LINE);
+            c.turn(&mut m, false);
+            m.beside = Some(Box::new(c));
+            // One step, and a copy of four words inside the fast memory: 1 and 4 * 2 + 2 cycles.
+            m.clock.set(160 * LINE + 7 + before_the_end - 11);
+            m.arm7_step(0x0300_0000, true, 0x46C0, 0);
+            m.copy(&mut 0x0300_0100, &mut 0x0300_0200, 4, 0x400);
+            let end = m.clock.get();
+            assert_eq!(end, 160 * LINE + 7 + before_the_end);
+            m.arm7_step(0x0300_0002, true, 0x46C0, 0);
+            drop(one);
+            SEEN.load(Relaxed) - end
+        };
+        let least = after(6);
+        assert_eq!([3, 2, 1, 0].map(|n| after(n) - least), [0, 0, 1, 2]);
+    }
+
+    /// What has its turn together with the beginning of an interrupt makes its next appointment from after the two cycles to the BIOS.
+    /// mGBA does so, and from then on every sample of Metroid Fusion was 2 cycles off.
+    #[test]
+    fn an_interrupt_moves_what_happens_together_with_it() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let next = |allowed: u32, apart: u64| {
+            let mut m = Gba::new(vec![0; 0x400], 0x0800_0000, |_| None);
+            let mut c = Console::new(&[], 0, Box::new(|_, _| Some(0)));
+            c.begin(&mut m);
+            for (r, v) in [(0x208, allowed), (4, 8), (0x200, 1)] { m.set_raw(IO + r, v); }
+            m.clock.set(160 * LINE);
+            c.turn(&mut m, false);
+            let told = 160 * LINE + DELAY;
+            assert_eq!(c.looks_at, told);
+            (c.edge, c.seen.mixer.block, c.seen.mixer.beat_at) = (told + apart, (told + apart) as i64, (told + apart) as i64);
+            m.clock.set(told);
+            c.turn(&mut m, false);
+            if apart > 0 { m.clock.set(told + apart); c.turn(&mut m, false); }
+            let from = (told + apart) as i64;
+            (c.edge as i64 - from - (LINE - DRAWN) as i64, c.seen.mixer.block - from - 1024, c.seen.mixer.beat_at - from - 0x8000)
+        };
+        assert_eq!(next(1, 0), (2, 2, 2));
+        assert_eq!(next(0, 0), (0, 0, 0), "no interrupt is let in");
+        assert_eq!(next(1, 1), (0, 0, 0), "it is on its way already");
+    }
+
+    /// The two cycles to the BIOS hold up one word of a copy, and the words after it catch up.
+    #[test]
+    fn an_interrupt_in_a_copy_holds_up_one_word() {
+        let times = |allowed: u32| {
+            let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+            let mut m = Gba::new(vec![0; 0x400], 0x0800_0000, |_| None);
+            let mut c = Console::new(&[], 0, Box::new(|_, _| Some(0)));
+            c.begin(&mut m);
+            for (r, v) in [(0x208, allowed), (4, 8), (0x200, 1)] { m.set_raw(IO + r, v); }
+            m.clock.set(159 * LINE);
+            c.turn(&mut m, false);
+            m.beside = Some(Box::new(c));
+            let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let log = seen.clone();
+            m.trace = Some(Box::new(move |_, _, _, _, _, at| log.lock().unwrap().push(at)));
+            m.clock.set(160 * LINE + 7 - 4); // 1 for the step, and the interrupt 1 cycle before the third word
+            m.arm7_step(0x0300_0000, true, 0x46C0, 0);
+            m.copy(&mut 0x0300_0100, &mut 0x0300_0200, 5, 0x400);
+            let v = seen.lock().unwrap().clone();
+            v.iter().map(|x| x - v[0]).collect::<Vec<_>>()
+        };
+        assert_eq!(times(0), [0, 2, 4, 6, 8]);
+        assert_eq!(times(1), [0, 2, 5, 6, 8]);
+    }
+
+    /// The way back from a wait shuts interrupts out with one instruction, `msr` at 0xB4. One that is due when that begins still comes in.
+    #[test]
+    fn an_interrupt_comes_in_until_the_bios_shuts_it_out() {
+        use std::sync::Mutex;
+        static SEEN: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+        let one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let waits: Vec<u64> = (30..90).map(|later| {
+            let mut m = Gba::new(vec![0; 0x400], 0x0800_0000, |a| (a & !1 == 0x0800_0100).then_some((|m: &mut Gba, _: &[u32]| {
+                SEEN.lock().unwrap().push(m.clock.get());
+                let which = m.raw(IO + 0x202);
+                m.set16(IO + 0x202, which);
+                m.set16(IO + if which & 8 != 0 { 0x102 } else { 0x106 }, 0);
+                0
+            }) as crate::gba::Ported));
+            let mut c = Console::new(&[], 0, Box::new(|_, _| Some(0)));
+            c.begin(&mut m);
+            m.beside = Some(Box::new(c));
+            m.set32(0x0300_7FFCu32, 0x0800_0101u32);
+            m.set16(IO + 0x200, 0x18);
+            m.set16(IO + 0x208, 1);
+            m.arm7_step(0x0300_0000, true, 0x46C0, 0);
+            let begin = m.clock.get();
+            // Timer 0 ends the wait, and timer 1 comes a little after it.
+            for (r, n) in [(0x100, 300), (0x104, 300 + later)] { m.set16(IO + r, 0x1_0000 - n as u32); m.set16(IO + r + 2, 0xC0); }
+            SEEN.lock().unwrap().clear();
+            m.arm7_step(0x0300_0002, true, 0xDF02, 0);
+            m.bios(2, &[0; 4]);
+            for i in 0..300 { m.arm7_step(0x0300_0004 + i * 2, true, 0x46C0, 0); }
+            let seen = SEEN.lock().unwrap().clone();
+            assert_eq!(seen.len(), 2, "{later}");
+            seen[1] - begin - later
+        }).collect();
+        drop(one);
+        // The longest: 1 cycle after `msr` begins. That one and the three after it take 10, and 7 more pass before the processor looks again.
+        assert_eq!(waits.iter().max().unwrap() - waits.iter().min().unwrap(), 10 + 7 - 1, "{waits:?}");
     }
 
     #[test]

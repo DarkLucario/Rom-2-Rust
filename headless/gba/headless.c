@@ -148,6 +148,11 @@ static void checkpoint(struct mCore* core, const uint16_t* pixels, bool ram) {
 		}
 		putAt(frame, AREAS[i].name, data, size);
 	}
+	if (ram && watched) {
+		static uint8_t left[SIZE_WORKING_IRAM];
+		leftOver(left);
+		putAt(frame, L"leftover.bin", left, sizeof(left));
+	}
 }
 
 /* ---- Memory ---- */

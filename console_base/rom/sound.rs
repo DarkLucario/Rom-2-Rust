@@ -138,8 +138,8 @@ impl Fifo {
 }
 
 pub struct Sound {
-    block: i64, // when the next one is ready
-    beat_at: i64,
+    pub(super) block: i64, // when the next one is ready
+    pub(super) beat_at: i64,
     done: i64, // the start of the block that is being made
     index: usize,
     made: [[i32; 2]; 8],
@@ -185,18 +185,18 @@ impl Sound {
     /// When something happens here next.
     pub fn next(&self) -> u64 { self.block.min(self.beat_at) as u64 }
 
-    /// Do that. `m.clock` can be a little later: the processor has finished its instruction.
-    pub fn turn(&mut self, m: &mut Gba) {
+    /// Do that. `m.clock` can be a little later: the processor has finished its instruction. The next time comes `later` than usual.
+    pub fn turn(&mut self, m: &mut Gba, later: u64) {
         let now = m.clock.get() as i64;
         if self.beat_at <= self.block {
-            self.beat_at += BEAT;
+            self.beat_at += BEAT + later as i64;
             self.mix(now);
             self.goes_on(now);
             self.show(m);
         } else {
             let at = self.block;
             self.mix(at);
-            self.block += BLOCK;
+            self.block += BLOCK + later as i64;
             let fine = self.fine();
             for f in &mut self.fifos { f.held = [f.held[(2 << fine) - 1]; 8]; }
             for pair in self.made[..2 << fine].chunks(1 << fine) {
@@ -480,7 +480,7 @@ mod tests {
         write(&mut s, &mut m, 0x88, 0x200, 0);
         (m, s)
     }
-    fn until(s: &mut Sound, m: &mut Gba, end: u64) { while s.next() <= end { m.clock.set(s.next()); s.turn(m); } }
+    fn until(s: &mut Sound, m: &mut Gba, end: u64) { while s.next() <= end { m.clock.set(s.next()); s.turn(m, 0); } }
 
     #[test]
     fn a_second_has_32768_pairs() {

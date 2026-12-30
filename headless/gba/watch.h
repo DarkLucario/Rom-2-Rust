@@ -188,9 +188,41 @@ static void traceWrite(struct ARMCore* cpu,uint32_t a,uint32_t v,unsigned width)
     fprintf(writes,"%u\t%08x\t%08x\t%u\t%08x\t%s\t%llu\n",frame,pc,a,width,v,cpu->executionMode==MODE_THUMB?"thumb":"arm",(unsigned long long)writeElapsed);
     ++writeCount;
 }
-static void wStore32(struct ARMCore* cpu, uint32_t a, int32_t v, int* c) { traceWrite(cpu,a&~3u,v,4); sawWrite(cpu, a & ~3u, 4); plain.store32(cpu, a, v, c); }
-static void wStore16(struct ARMCore* cpu, uint32_t a, int16_t v, int* c) { traceWrite(cpu,a&~1u,(uint16_t)v,2); sawWrite(cpu, a & ~1u, 2); plain.store16(cpu, a, v, c); }
-static void wStore8(struct ARMCore* cpu, uint32_t a, int8_t v, int* c) { traceWrite(cpu,a,(uint8_t)v,1); sawWrite(cpu, a, 1); plain.store8(cpu, a, v, c); }
+/* Which stack each byte of the fast memory was last written for: 1 + the bank of its stack pointer, and 8 when a push put a register aside there. 0: it is no part of a stack. */
+static uint8_t stacked[0x8000];
+static uint32_t stackTop[6]; /* the highest that each stack pointer was */
+static bool fast(uint32_t a) { return a >> 24 == 3; }
+
+/* Is this str r,[sp,#-4]!, which puts one register aside? Several go through wStoreMultiple. */
+static bool pushesOne(struct ARMCore* cpu) {
+	return cpu->executionMode == MODE_ARM && cpu->memory.activeRegion && (cpu->memory.activeRegion[((cpu->gprs[ARM_PC] - 8) & cpu->memory.activeMask) >> 2] & 0x0FFF0FFF) == 0x052D0004;
+}
+
+static void stackWrite(struct ARMCore* cpu, uint32_t a, unsigned bytes, bool push) {
+	if (!fast(a)) return;
+	enum RegisterBank bank = ARMSelectBank(cpu->privilegeMode);
+	uint32_t sp = cpu->gprs[ARM_SP];
+	if (fast(sp) && sp > stackTop[bank]) stackTop[bank] = sp;
+	/* A push writes below the pointer before it moves it. It has at most 16 registers. */
+	bool in = fast(sp) && a < stackTop[bank] && a >= sp - (through(cpu) == ARM_SP ? 64 : 0);
+	for (unsigned i = 0; i < bytes; ++i) stacked[(a + i) & 0x7FFF] = in ? (1 + bank) | (push ? 8 : 0) : 0;
+}
+
+/* 1 for each byte that was on a stack and is not any more: the game wrote it there, and the pointer of that stack is above it again.
+ * 2 for each byte that is still there, of a register that a function put aside. What a function itself keeps on the stack, or gives to another one, stays 0. */
+static void leftOver(uint8_t* out) {
+	struct ARMCore* cpu = watched->cpu;
+	enum RegisterBank now = ARMSelectBank(cpu->privilegeMode);
+	for (uint32_t i = 0; i < 0x8000; ++i) {
+		int bank = (stacked[i] & 7) - 1;
+		uint32_t sp = bank < 0 ? 0 : bank == (int) now ? (uint32_t) cpu->gprs[ARM_SP] : (uint32_t) cpu->bankedRegisters[bank][0];
+		out[i] = !fast(sp) ? 0 : i < (sp & 0x7FFF) ? 1 : stacked[i] & 8 ? 2 : 0;
+	}
+}
+
+static void wStore32(struct ARMCore* cpu, uint32_t a, int32_t v, int* c) { traceWrite(cpu,a&~3u,v,4); stackWrite(cpu, a & ~3u, 4, pushesOne(cpu)); sawWrite(cpu, a & ~3u, 4); plain.store32(cpu, a, v, c); }
+static void wStore16(struct ARMCore* cpu, uint32_t a, int16_t v, int* c) { traceWrite(cpu,a&~1u,(uint16_t)v,2); stackWrite(cpu, a & ~1u, 2, false); sawWrite(cpu, a & ~1u, 2); plain.store16(cpu, a, v, c); }
+static void wStore8(struct ARMCore* cpu, uint32_t a, int8_t v, int* c) { traceWrite(cpu,a,(uint8_t)v,1); stackWrite(cpu, a, 1, false); sawWrite(cpu, a, 1); plain.store8(cpu, a, v, c); }
 
 static uint32_t several[16]; /* where each register of a block copy came from */
 static uint32_t first(uint32_t a, int mask, enum LSMDirection d) {
@@ -221,6 +253,7 @@ static uint32_t wStoreMultiple(struct ARMCore* cpu, uint32_t a, int mask, enum L
         for(int r=0;r<16;++r) if(mask>>r&1) { traceWrite(cpu,pos,cpu->gprs[r],4); pos+=4; }
     }
 	uint32_t at = first(a, mask, d) & ~3u;
+	for (int i = 0, n = 0; i < 16; ++i) if (mask >> i & 1) stackWrite(cpu, at + 4 * n++, 4, d == LSM_DB && through(cpu) == ARM_SP);
 	if (!onStack(cpu, at)) {
 		uint32_t rom = last[0].rom;
 		int age = last[0].age;
