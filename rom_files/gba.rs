@@ -64,8 +64,8 @@ pub trait Beside: Send {
     fn served(&mut self, m: &mut Gba, which: u16);
     /// The processor lets interrupts in again.
     fn open(&mut self, _m: &mut Gba) {}
-    /// The processor goes to an interrupt next.
-    fn caught(&self) -> bool { false }
+    /// When the processor was last told to go to an interrupt.
+    fn told(&self) -> u64 { u64::MAX }
     /// A save chip of the kind EEPROM: bits go in all at once, and come out one by one.
     fn save_in(&mut self, bits: &[u8]);
     fn save_out(&mut self) -> u32;
@@ -102,8 +102,8 @@ struct Arm7 {
     dma: Cell<bool>,
     /// The copying hardware has the bus.
     copying: Cell<bool>,
-    /// An interrupt came while it had, so the processor is on its way already.
-    early: Cell<bool>,
+    /// When it gave the bus back.
+    free: Cell<u64>,
     /// Active `(rom_src, rom_end, ram_dst)` mapping while executing a RAM-copied ROM function.
     exec_map: Cell<(u32, u32, u32)>,
     /// The last word that was read.
@@ -280,6 +280,8 @@ impl Gba {
     }
 
     /// The instruction that the interrupt came before. Bit 0: Thumb.
+    /// The copying hardware gives the bus back now.
+    pub fn bus_free(&self) { self.arm7.free.set(self.clock.get()); }
     pub fn interrupted(&self) -> u32 { self.arm7.coming.get() }
     /// Only while something else happens during a copy.
     pub fn copying(&self) -> bool { self.arm7.copying.get() }
@@ -340,14 +342,13 @@ impl Gba {
         if self.links.is_some() { self.follow(pc, thumb, op); }
         if self.arm7.starts != [0; 4] {
             for c in 0..4 {
-                if (1..=self.clock.get()).contains(&self.arm7.starts[c]) { self.arm7.starts[c] = 0; self.dma_now(c); self.arm7.early.set(self.beside.as_ref().is_some_and(|b| b.caught())); self.next = 0; }
+                if (1..=self.clock.get()).contains(&self.arm7.starts[c]) { self.arm7.starts[c] = 0; self.dma_now(c); self.next = 0; }
             }
         }
         if self.clock.get() >= self.next {
             let served = self.arm7.served.get();
             if !self.arm7.bios.get() { self.arm7.coming.set(pc | thumb as u32); }
             self.turn(false);
-            self.arm7.early.set(false);
             // The way back from an interrupt fills the pipeline again.
             if self.arm7.served.get() != served { self.clock.set(self.clock.get() + (nonseq + seq) as u64); }
         }
@@ -696,6 +697,8 @@ impl Gba {
         }
     }
 
+    fn told(&self) -> u64 { self.beside.as_ref().map_or(u64::MAX, |b| b.told()) }
+
     /// The copying hardware at work. Both addresses move on.
     pub fn copy(&mut self, from: &mut u32, to: &mut u32, n: u32, control: u32) {
         let size = if control & 0x400 != 0 { 4 } else { 2 };
@@ -705,12 +708,14 @@ impl Gba {
         let chip = self.beside.is_some();
         let mut bits = Vec::new();
         let timed = chip && self.arm7.width != 0;
-        let began = self.arm7.began;
+        let (began, told) = (self.arm7.began, self.told());
         let data = self.arm7.data.get();
         let sequential = (self.bus(src0,size,true) + self.bus(dst0,size,true)) as u64;
         // The first transfer starts at the bus handoff. The two internal
         // cycles delay CPU resumption, not the first visible write.
-        let mut beat = start;
+        // Is the processor on its way to an interrupt, then the bus is free two cycles after it was told.
+        let on_its_way = self.serving == 0 && !self.arm7.bios.get() && self.peek(0x0400_0208, 2) & 1 != 0;
+        let mut beat = if timed && on_its_way && self.arm7.free.get() == start && told < start { start.max(told + 2) } else { start };
         for index in 0..n {
             if timed {
                 self.clock.set(beat);
@@ -723,8 +728,10 @@ impl Gba {
                     self.arm7.copying.set(false);
                     self.beside = Some(b);
                     beat = self.clock.get().max(beat);
+                    let now = self.told();
+                    if on_its_way && now != told { self.clock.set(beat.max(now.saturating_add(2))); }
                 }
-                self.arm7.began = beat.saturating_sub(self.arm7.origin);
+                self.arm7.began = self.clock.get().saturating_sub(self.arm7.origin);
                 beat += if index == 0 {
                     (self.bus(src0,size,false) + self.bus(dst0,size,false)) as u64
                 } else { sequential };
@@ -755,8 +762,19 @@ impl Gba {
         if timed && n > 0 {
             self.arm7.began = began;
             self.arm7.data.set(data);
-            self.clock.set(beat + 2);
+            // What happens in the last cycles also finds the bus taken.
+            self.clock.set(beat + 1);
+            if beat + 1 >= self.next {
+                let mut b = self.beside.take().unwrap();
+                self.arm7.copying.set(true);
+                b.turn(self, false);
+                self.arm7.copying.set(false);
+                self.beside = Some(b);
+            }
+            self.clock.set(self.clock.get().max(beat + 2));
+            if self.told() != told { self.next = 0; } // it waits until the instruction is over
         } else { self.clock.set(start + duration); }
+        self.arm7.free.set(self.clock.get());
     }
 
     // ---- Time, when there is a console around the program
@@ -793,6 +811,9 @@ impl Gba {
         false
     }
 
+    /// The BIOS lets no interrupt in at this moment.
+    pub fn bios_shut(&self) -> bool { self.arm7.bios.get() }
+
     /// What the BIOS does before (`false`) and after the program's function for interrupts, for the time it takes: `irqBase` in mGBA's own BIOS.
     fn bios_part(&mut self, after: bool) {
         if !self.timed() { return; }
@@ -804,7 +825,12 @@ impl Gba {
             for i in 0..6 { self.arm7_data(SAVED + i * 4, 4, true); }
             self.arm7_step(0x198, false, 0xE25E_F004, 0);
         } else {
-            if self.arm7.early.take() { (self.arm7.next_pc, self.arm7.width) = (0x18, 4); }
+            // Told while a copy had the bus, the processor was on its way already. The way takes two cycles.
+            let (free, told) = (self.arm7.free.get(), self.told());
+            if free == self.clock.get() && told < free {
+                (self.arm7.next_pc, self.arm7.width) = (0x18, 4);
+                self.clock.set(free.max(told + 2));
+            }
             self.arm7_step(0x18, false, 0xEA00_0059, 0);
             self.arm7_step(0x184, false, 0xE92D_500F, 0);
             for i in 0..6 { self.arm7_data(SAVED + i * 4, 4, false); }
@@ -1256,8 +1282,36 @@ impl Gba {
         self.sp = before;
         if pointed {
             self.kept = outer_kept;
+        } else if self.kept[4..12] != outer_kept[4..12] {
+            let back = self.pushes(a);
+            for r in (4..12).filter(|r| back >> r & 1 != 0) { self.kept[r] = outer_kept[r]; }
         }
         self.back.take().unwrap_or(r)
+    }
+
+    /// The registers that a function pushes at its start, one bit for each. They have their old values again at its end.
+    fn pushes(&self, function: u32) -> u32 {
+        if (self.thumb)(self.number(function)) == Some(false) {
+            // `mov r12,sp` or `sub sp,#n` can come first.
+            return (0..2).map(|i| self.quiet32(function + i * 4)).find(|op| op >> 16 == 0xE92D).map_or(0, |op| op & 0xFFFF);
+        }
+        let (mut all, mut high) = (0, [0; 8]);
+        for i in 0..12 {
+            let at = function + i * 2;
+            let op = self.quiet32(at & !3) >> ((at & 2) * 8) & 0xFFFF;
+            match op {
+                0xB400..=0xB5FF => for r in (0..8).filter(|r| op >> r & 1 != 0) {
+                    // r8 to r11 go through low registers that have been pushed already.
+                    if high[r] != 0 { all |= 1 << high[r] } else if i < 2 { all |= 1 << r }
+                },
+                0x4640..=0x467F => high[op as usize & 7] = 8 + (op >> 3 & 7),
+                0xB080..=0xB0FF if all == 0 => {}
+                0x4700..=0x47FF | 0xD000..=0xFFFF => break,
+                _ if all == 0 => break,
+                _ => {}
+            }
+        }
+        all
     }
 
     /// A function of the console's BIOS (swi). Returns the registers r0, r1 and r3.
@@ -1439,8 +1493,8 @@ impl Gba {
         let at = self.bios_steps(0xA4, 3);
         let at = self.bios_words(at, self.sp, 2, true);
         self.sp += 8;
-        self.arm7.bios.set(true);
         let at = self.bios_steps(at, 1);
+        self.arm7.bios.set(true); // from here on, not before: an interrupt that is due when this one begins comes in
         let at = self.bios_words(at, STACK, 1, true);
         let at = self.bios_steps(at, 1);
         let at = self.bios_words(at, STACK, 3, true);

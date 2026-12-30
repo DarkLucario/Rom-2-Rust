@@ -108,11 +108,17 @@ struct Coverage {
     card_of: HashMap<u64, String>,
     regions: Vec<(u32, u32)>,
     other: HashSet<String>,
+    /// The code of the verified functions, both ends included.
+    code: Vec<(u32, u32)>,
 }
 impl Coverage {
     fn check(&self, new: &Self) -> Res<()> {
         for (a, n) in &self.entries {
             let Some(next) = new.entries.get(a) else {
+                // Part of a larger function that is verified as a whole now, such as a case of its `switch`.
+                if new.code.iter().any(|(lo, hi)| (*lo as u64..=*hi as u64).contains(a)) {
+                    continue;
+                }
                 return Err(format!(
                     "Analysis upgrade rejected. Lost verified coverage at {a:08x}"
                 ));
@@ -151,6 +157,7 @@ impl Coverage {
 }
 fn coverage(data: &Value, status: &Value) -> Res<Coverage> {
     let mut out = Coverage::default();
+    let known = rom_calls::functions(Path::new(text(data, "root"))).unwrap_or_default(); // none: every entry has to be there itself
     for c in cards::cards(data) {
         let k = id(c);
         if cards::state(status, k) != "done" {
@@ -171,6 +178,9 @@ fn coverage(data: &Value, status: &Value) -> Res<Coverage> {
                 let addr = a.as_u64().ok_or("Invalid verified address")?;
                 out.entries.insert(addr, made["coverage"].as_u64().unwrap_or(0));
                 out.card_of.insert(addr, k.to_owned());
+                if let Some(f) = known.get(&addr) {
+                    out.code.extend(rom_data::ranges(&f.ranges)?);
+                }
             }
         } else if status[k]["proven"] == true {
             out.other.insert(text(c, "sha256").to_owned());
@@ -791,6 +801,22 @@ mod tests {
         let mut missing = old.clone();
         missing.entries.remove(&0x0800_2000);
         assert!(old.check(&missing).is_err());
+    }
+    /// A case of a `switch` was taken for a function, until the recovery saw the whole table of the function around it.
+    #[test]
+    fn an_entry_inside_a_verified_function_is_not_lost() {
+        let old = Coverage {
+            entries: HashMap::from([(0x0801_0220, 54), (0x0801_0fe0, 54)]),
+            ..Default::default()
+        };
+        let mut new = Coverage {
+            entries: HashMap::from([(0x0801_0220, 54)]),
+            code: vec![(0x0801_0220, 0x0801_0331), (0x0801_0fe0, 0x0801_104f)],
+            ..Default::default()
+        };
+        old.check(&new).unwrap();
+        new.code[1].0 += 2;
+        assert!(old.check(&new).is_err());
     }
     #[test]
     fn split_card_does_not_compare_different_card_averages() {

@@ -743,6 +743,31 @@ fn indirect_call_preserves_outer_kept_registers() {
     assert_eq!(m.kept[5], 0x0300_0be2, "indirect call must not clobber outer kept[5]");
 }
 
+/// A function that pushes a register gives it back at its end. The slot for it was used for calls of its own in between.
+/// In Metroid Fusion a menu got 1 instead of 0 from such a register and closed too early.
+#[test]
+fn a_pushed_register_comes_back_from_a_call() {
+    fn callee(m: &mut gba::Gba, _: &[u32]) -> u64 {
+        for r in 4..12 { m.kept[r] = 100 + r as u32; }
+        0
+    }
+    let changed = |code: Vec<u8>, thumb: fn(u32) -> Option<bool>| {
+        let mut rom = vec![0u8; 0x5000];
+        rom[0x4000..0x4000 + code.len()].copy_from_slice(&code);
+        let mut m = gba::Gba::new(rom, 0x0800_0000, |a| (a == 0x0800_4000).then_some(callee as gba::Ported));
+        m.thumb = thumb;
+        for r in 4..12 { m.kept[r] = r as u32; }
+        m.reach(m.sp, 0x0800_4000, [0u32; 13], |_| &[]);
+        (4..12).filter(|r| m.kept[*r] != *r as u32).collect::<Vec<_>>()
+    };
+    // push {r4-r6,lr}; mov r6,r9; mov r5,r8; push {r5,r6}; bl
+    assert_eq!(changed(halves(&[0xB570, 0x464E, 0x4645, 0xB460, 0xF000, 0xF800]), |_| Some(true)), [7, 10, 11]);
+    // stmdb sp!,{r4,r5,r10,lr}
+    assert_eq!(changed(0xE92D_4430u32.to_le_bytes().to_vec(), |_| Some(false)), [6, 7, 8, 9, 11]);
+    // add r6,#1; push {r4,lr}: what it changes without having pushed it is for the caller.
+    assert_eq!(changed(halves(&[0x3601, 0xB510]), |_| Some(true)), [4, 5, 6, 7, 8, 9, 10, 11]);
+}
+
 /// lsl r0,r4,#1; lsr r0,#31; bx lr: a bit of r4 that both kinds of garbage have. The port has 0 there.
 #[test]
 fn garbage_that_agrees_by_chance() {
@@ -910,7 +935,7 @@ fn timed_dma_io_write_observes_transfer_beat_without_clock_drift() {
     // 2 word transfers from EWRAM (3*2=6) to IO (1) -> beat advances by 7 per transfer, +2 internal at end.
     m.copy(&mut from, &mut to, 2, 0x8500);
     assert_eq!(*writes.lock().unwrap(), [(0x0400_0010, start), (0x0400_0014, start + 7)]);
-    assert_eq!(*turns.lock().unwrap(), [start, start + 7]);
+    assert_eq!(*turns.lock().unwrap(), [start, start + 7, start + 15]); // and in the last cycle in which the bus is taken
     assert_eq!(m.clock.get(), start + 16);
 }
 

@@ -444,7 +444,9 @@ unsafe fn sprites<const FINE: i32>(things: &[Thing; 128], mode: i32, y: i32, sid
             }
             continue;
         }
-        for x in left.max(from)..(left + (bw << FINE)).min(end) {
+        // With mosaic the last block is drawn whole, also where it sticks out over the edge of the sprite.
+        let right = if mx > 1 { let r = (left >> FINE) + bw; r + (-r).rem_euclid(mx) << FINE } else { left + (bw << FINE) };
+        for x in left.max(from)..right.min(end) {
             let dx = inside(x, left, mx);
             let (u, v) = if turn {
                 let (p, q) = (dx - bw / 2, dy - bh / 2);
@@ -815,6 +817,27 @@ pub(super) mod tests {
         let mut still = now;
         still[0].b = 0x8000;
         assert_eq!(who_went(&still, &now, &went)[..2], [true, false]);
+    }
+    /// With mosaic, the last block of a sprite is drawn whole: it sticks out over the edge. Seen in the explosions of Metroid Fusion.
+    #[test] fn the_last_block_of_a_mosaic_sprite_is_whole() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe {
+            super::super::MEMORY = [0x400, 0x400, 0x18000, 0x400].map(|n| Box::leak(vec![0u64; n / 8].into_boxed_slice()).as_ptr() as usize);
+            for i in 0..64 { *video().add(0x10000 + 32 + i) = 0x11; }
+            *colours().add(257) = 0x1234;
+            io(0x4C).write(0x0400); // blocks of 5 dots
+            let drawn = |flags: i32, end: usize| {
+                let mut all = [NO_THING; 128];
+                all[0] = Thing { a: flags, ..thing(81, 0, 1) }; // 16 dots wide in this shape: 81 to 96
+                let (mut color, mut level, mut mixed, mut window) = (vec![NONE; end], vec![9; end], vec![0; end], vec![0; end]);
+                sprites::<0>(&all, 0, 0, 0, &mut Dots { color: &mut color, level: &mut level, mixed: &mut mixed }, &mut window);
+                let seen: Vec<_> = (0..end).filter(|x| color[*x] == 0x1234).collect();
+                (seen[0], *seen.last().unwrap())
+            };
+            assert_eq!(drawn(0, 240), (81, 96));
+            assert_eq!(drawn(0x1000, 240), (81, 99));
+            assert_eq!(drawn(0x1000, 98), (81, 97), "not over the edge of the screen");
+        }
     }
     #[test] fn sprites_are_found_again_after_sorting() {
         let (mut old, mut now) = ([NO_THING; 128], [NO_THING; 128]);
