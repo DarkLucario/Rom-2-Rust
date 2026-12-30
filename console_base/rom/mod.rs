@@ -24,24 +24,51 @@ static mut MEMORY: [usize; 4] = [0; 4];
 #[inline(always)] unsafe fn sprites_at() -> *mut u8 { MEMORY[3] as *mut u8 }
 
 const LINE: u64 = 1232;
-const DRAWN: u64 = 1006; // the part of a line in which it is drawn
+const DRAWN: u64 = 1008; // the part of a line in which it is drawn
 const LINES: u64 = 228;
 // The reference player skips the BIOS on scanline 126, 117 cycles before HBlank.
 const START_CLOCK: u64 = 126 * LINE + DRAWN - 117;
-
-/// The reference mixer runs at cycle zero and every 1,024 cycles, releasing
-/// complete blocks of four stereo samples. The first picture is a partial frame.
-pub fn samples_through(frame: u32) -> u64 {
-    if frame == 0 { return 0; }
-    let elapsed = (160 + (frame as u64 - 1) * LINES) * LINE - START_CLOCK;
-    (elapsed / 1024 + 1) / 2 * 4
-}
 const IO: u32 = 0x0400_0000;
+/// An SRAM chip has 32 KB, and shows them twice.
+const SRAM: usize = 0x8000;
 
 #[derive(Clone, Copy, Default)]
 struct Timer { on: bool, from: u64, value: u32 } // `value` is what it had at the time `from`
 #[derive(Clone, Copy, Default)]
 struct Copy { on: bool, from: u32, to: u32 }
+/// Four words on their way to a sample channel. The processor stands still meanwhile.
+#[derive(Clone, Copy)]
+struct Feed { fifo: usize, copy: usize, words: u32, at: u64 }
+/// The bits that the registers of the picture have.
+const fn kept(r: u32) -> u32 {
+    match r { 0 => 0xFFF7, 8 | 0xA => 0xDFFF, 0x10..=0x1E => 0x1FF, 0x48 | 0x4A => 0x3F3F, 0x50 => 0x3FFF, 0x52 => 0x1F1F, _ => 0xFFFF }
+}
+/// An interrupt comes this many cycles after its reason.
+const DELAY: u64 = 7;
+
+/// How wide the next picture is, by the same rule as `viewport` of the app (rust/texts/android_rom.rs). Only the console's own thread may ask for it, between two pictures.
+pub fn viewport(width: usize, gba: &Gba) {
+    use picture::{Around, Way};
+    // A 256px text map has only 16 spare pixels. Wrapping those maps
+    // duplicates text and sprites. Extend only active 512px tile layers.
+    let display = gba.raw(0x0400_0000);
+    let mode = display & 7;
+    let mut ways = [Way::Empty; 4];
+    for (bg, way) in ways.iter_mut().enumerate() {
+        if (mode == 0 || mode == 1 && bg < 2) && display & (0x100 << bg) != 0
+            && gba.raw(0x0400_0008 + bg as u32 * 2) & 0x4000 != 0 {
+            *way = Way::MapOrWhite;
+        }
+    }
+    let side = if ways == [Way::Empty; 4] { 0 } else { (width.clamp(240, picture::MOST) - 240) / 2 };
+    unsafe {
+        picture::SIDE = side;
+        picture::AROUND = (side > 0).then_some(Around {
+            ways,
+            sprites: true, below: None, end: 160,
+        });
+    }
+}
 
 /// What the owner of the console sees after each picture. He gives the buttons for the next one (GBA bits, 1 is down), or None to stop.
 pub type Each = Box<dyn FnMut(&mut Gba, &mut Seen) -> Option<u16> + Send>;
@@ -52,17 +79,15 @@ pub struct Seen {
     pub asked: std::cell::Cell<bool>,
     pub save: Vec<u8>,
     pub saved: bool,
-    samples: [Vec<i8>; 2],
+    mixer: sound::Sound,
 }
 impl Seen {
     /// 240 x 160, red in the low five bits.
     pub fn picture(&self) -> &'static [u16] { unsafe { &picture::FRAME[..picture::width() * 160] } }
     /// Add this many samples for the left and the right to `out`: what the last picture's time sounds like, 32768 in a second.
-    pub fn sound(&mut self, count: usize, out: &mut Vec<i16>) {
-        let n = self.samples[0].len().min(self.samples[1].len());
-        unsafe { sound::play(&self.samples[0][..n], &self.samples[1][..n]); sound::samples(count, out); }
-        self.samples.iter_mut().for_each(|s| { s.drain(..n); });
-    }
+    pub fn sound(&mut self, count: usize, out: &mut Vec<i16>) { self.mixer.heard(count, out) }
+    /// All of it since the last picture, exactly as the console mixes it. For comparing.
+    pub fn raw_sound(&mut self, out: &mut Vec<i16>) { let n = self.mixer.waiting.len(); self.mixer.raw(n, out) }
 }
 
 struct Console {
@@ -73,39 +98,19 @@ struct Console {
     line: u64,
     drawn: bool,
     raised: u16,
+    looks_at: u64, // when the processor looks for interrupts, or never
+    looks: bool, // that is now
+    feeds: Vec<Feed>,
     serving: Vec<u16>,
     timers: [Timer; 4],
     copies: [Copy; 4],
-    queue: [VecDeque<i8>; 2],
-    now: [i8; 2],
+    shown: bool, // a picture is ready, and nobody has seen it yet
     bits: VecDeque<u8>, // what the save chip answers
     backup_kind: backup::BackupKind,
     flash: Option<backup::Flash>,
     rtc: Option<rtc::Rtc>,
 }
 struct Quit;
-
-/// Count complete words before shifting out this tick's byte. The trailing
-/// one to three bytes of the open word live in the playback shifter.
-fn fifo_tick(queue: &mut VecDeque<i8>) -> (i8, bool) {
-    let refill = queue.len() / 4 < 4;
-    (queue.pop_front().unwrap_or(0), refill)
-}
-
-#[cfg(test)]
-#[test]
-fn fifo_refill_is_requested_before_consuming_the_next_word() {
-    let mut queue = VecDeque::new();
-    let mut requests = vec![];
-    for tick in 1..=51 {
-        let (_, refill) = fifo_tick(&mut queue);
-        if refill {
-            requests.push(tick);
-            queue.extend([1; 16]);
-        }
-    }
-    assert_eq!(requests, [1, 3, 19, 35, 51]);
-}
 
 /// Where a ROM's program starts: its first word jumps there.
 pub fn start(rom: &[u8]) -> u32 {
@@ -119,16 +124,7 @@ pub fn run(m: &mut Gba, start: u32, save: &[u8], each: Each) {
 }
 
 pub fn run_with_keys(m: &mut Gba, start: u32, save: &[u8], keys: u16, each: Each) {
-    let mut chip = vec![0xFF; 0x2000];
-    let n = save.len().min(chip.len());
-    chip[..n].copy_from_slice(&save[..n]);
-    let console = Console {
-        keys,
-        each, seen: Seen { save: chip, ..Seen::default() }, edge: 0, line: 0, drawn: false, raised: 0, serving: Vec::new(), timers: Default::default(),
-        copies: Default::default(), queue: Default::default(), now: [0; 2], bits: VecDeque::new(),
-        backup_kind: backup::BackupKind::None, flash: None, rtc: None,
-    };
-    let end = m.play(start, Box::new(console));
+    let end = m.play(start, Box::new(Console::new(save, keys, each)));
     if !end.is::<Quit>() { resume_unwind(end); }
 }
 
@@ -139,7 +135,26 @@ fn step(m: &Gba, i: usize) -> Option<u64> {
 }
 
 impl Console {
-    fn raise(&mut self, bit: usize) { self.raised |= 1 << bit; }
+    fn new(save: &[u8], keys: u16, each: Each) -> Console {
+        // All of it: how much the chip keeps is only known when the program is looked at.
+        let mut chip = save.to_vec();
+        if chip.len() < 0x2000 { chip.resize(0x2000, 0xFF); }
+        Console {
+            keys,
+            each, seen: Seen { save: chip, ..Seen::default() }, edge: 0, line: 0, drawn: false, raised: 0, looks_at: u64::MAX, looks: false, feeds: Vec::new(), serving: Vec::new(), timers: Default::default(),
+            copies: Default::default(), shown: false, bits: VecDeque::new(),
+            backup_kind: backup::BackupKind::None, flash: None, rtc: None,
+        }
+    }
+    fn raise(&mut self, m: &mut Gba, bit: usize, at: u64) {
+        self.raised |= 1 << bit;
+        m.set_raw(IO + 0x202, self.raised as u32);
+        self.look(m, at + DELAY);
+    }
+    /// The processor will look for interrupts at this time, if there is one that the program wants.
+    fn look(&mut self, m: &mut Gba, at: u64) {
+        if self.waits(m) != 0 && self.looks_at == u64::MAX { self.looks_at = at; m.next = m.next.min(at); }
+    }
     fn waits(&self, m: &Gba) -> u16 { self.raised & m.raw(IO + 0x200) as u16 }
 
     fn full_at(&self, m: &Gba, i: usize) -> u64 {
@@ -149,8 +164,8 @@ impl Console {
     fn full(&mut self, m: &mut Gba, i: usize, at: u64) {
         let r = IO + 0x100 + i as u32 * 4;
         (self.timers[i].from, self.timers[i].value) = (at, m.raw(r));
-        if m.raw(r + 2) & 0x40 != 0 { self.raise(3 + i); }
-        if i < 2 { self.sample(m, i as u32); }
+        if m.raw(r + 2) & 0x40 != 0 { self.raise(m, 3 + i, at); }
+        if i < 2 { self.sample(m, i as u32, at); }
         if i < 3 && self.timers[i + 1].on && step(m, i + 1).is_none() {
             self.timers[i + 1].value += 1;
             if self.timers[i + 1].value > 0xFFFF { self.full(m, i + 1, at); }
@@ -158,23 +173,43 @@ impl Console {
     }
 
     /// Timer 0 or 1 asks for the next sample.
-    fn sample(&mut self, m: &mut Gba, timer: u32) {
-        let how = m.raw(IO + 0x82);
-        if m.raw(IO + 0x84) & 0x80 == 0 { return; }
-        for c in 0..2 {
-            if how >> (10 + c * 4) & 1 != timer { continue; }
-            let (value, refill) = fifo_tick(&mut self.queue[c]);
-            self.now[c] = value;
-            if self.seen.samples[c].len() < 0x1000 { self.seen.samples[c].push(self.now[c]); }
-            let copy = m.raw(IO + 0xC6 + c as u32 * 12);
-            if !refill || !self.copies[c + 1].on || copy >> 12 & 3 != 3 { continue; }
-            for _ in 0..4 {
-                let v = m.u32(self.copies[c + 1].from);
-                self.queue[c].extend(v.to_le_bytes().map(|b| b as i8));
-                self.copies[c + 1].from += 4;
-            }
-            if copy & 0x4000 != 0 { self.raise(9 + c); }
+    fn sample(&mut self, m: &mut Gba, timer: u32, at: u64) {
+        // An instruction ends first. A copy lets this one in at once.
+        let now = if m.copying() { at } else { m.clock.get() };
+        for (fifo, copy) in self.seen.mixer.sample(timer, now).into_iter().enumerate() {
+            let Some(copy) = copy else { continue };
+            if self.copies[copy].on && m.raw(IO + 0xBA + copy as u32 * 12) >> 12 & 3 == 3 { self.feeds.push(Feed { fifo, copy, words: 4, at: now }); }
         }
+    }
+
+    /// One word for a sample channel, or the end of such a copy.
+    fn feed(&mut self, m: &mut Gba) {
+        let i = self.next_feed().unwrap().1;
+        let Feed { fifo, copy: c, words, mut at } = self.feeds[i];
+        let r = IO + 0xBA + c as u32 * 12;
+        let how = m.raw(r);
+        if words == 0 {
+            self.feeds.remove(i);
+            if how & 0x200 == 0 { self.copies[c].on = false; m.set_raw(r, how & 0x7FFF); }
+            if how & 0x4000 != 0 { self.raise(m, 8 + c, at); }
+            return;
+        }
+        if words == 4 && !m.copying() { at = m.clock.get(); }
+        let from = self.copies[c].from;
+        let v = m.quiet32(from);
+        self.seen.mixer.push(m, fifo, v);
+        self.copies[c].from = from.wrapping_add([4, 0u32.wrapping_sub(4), 0, 4][how as usize >> 7 & 3]);
+        let time = m.bus(from, 4, words < 4) + m.bus(IO + 0xA0, 4, words < 4);
+        at += time as u64;
+        self.feeds[i].words -= 1;
+        // Only one at a time. The next one does not wait for the last two cycles.
+        for f in &mut self.feeds { f.at = f.at.max(at); }
+        self.feeds[i].at = at + if words == 1 { 2 } else { 0 };
+        if words == 1 && m.copying() { m.clock.set(at.max(m.clock.get())); }
+    }
+    /// When the next word is copied for the sound, and for which of `feeds`: the one with the lowest number if several can.
+    fn next_feed(&self) -> Option<(u64, usize)> {
+        self.feeds.iter().enumerate().min_by_key(|(_, f)| (f.at, f.copy)).map(|(i, f)| (f.at, i))
     }
 
     /// Copies that wait for the end of a line (2) or of the picture (1).
@@ -189,13 +224,13 @@ impl Console {
             if how >> 5 & 3 == 3 { to = m.raw(r + 4) | m.raw(r + 6) << 16; }
             self.copies[c] = Copy { on: how & 0x200 != 0, from, to };
             if how & 0x200 == 0 { m.set_raw(r + 10, how & 0x7FFF); }
-            if how & 0x4000 != 0 { self.raise(8 + c); }
+            if how & 0x4000 != 0 { self.raise(m, 8 + c, m.clock.get()); }
         }
     }
 
     /// The line is drawn, or the next one starts.
     fn screen(&mut self, m: &mut Gba) {
-        let how = m.raw(IO + 4);
+        let (how, at) = (m.raw(IO + 4), self.edge);
         self.drawn = !self.drawn;
         if self.drawn {
             m.set_raw(IO + 4, how | 2);
@@ -205,7 +240,7 @@ impl Console {
                 unsafe { picture::line(self.line as usize); picture::loose(); }
                 self.copies(m, 2);
             }
-            if how & 0x10 != 0 { self.raise(1); }
+            if how & 0x10 != 0 { self.raise(m, 1, at + 6); }
             return;
         }
         self.edge += DRAWN;
@@ -215,10 +250,15 @@ impl Console {
         let equal = how >> 8 == self.line as u32;
         m.set_raw(IO + 6, self.line as u32);
         m.set_raw(IO + 4, (how & !7) | (160..227).contains(&self.line) as u32 | ((equal as u32) << 2));
-        if how & 0x20 != 0 && equal { self.raise(2); }
+        if how & 0x20 != 0 && equal { self.raise(m, 2, at); }
         if self.line != 160 { return; }
-        if how & 8 != 0 { self.raise(0); }
-        self.copies(m, 1);
+        if how & 8 != 0 { self.raise(m, 0, at); }
+        self.shown = true;
+    }
+
+    /// The owner of the console looks at the picture. Copies that waited for its end come after that.
+    fn show(&mut self, m: &mut Gba) {
+        self.shown = false;
         self.seen.frame += 1;
         m.trace_frame = self.seen.frame + 1;
         let Some(keys) = (self.each)(m, &mut self.seen) else { resume_unwind(Box::new(Quit)) };
@@ -226,6 +266,7 @@ impl Console {
         self.seen.asked.set(false);
         m.set_raw(IO + 0x130, !keys as u32 & 0x3FF);
         unsafe { picture::next(); }
+        self.copies(m, 1);
     }
 }
 
@@ -237,8 +278,8 @@ impl Beside for Console {
         m.set_raw(IO + 0x212, 0x0d00);
         m.set_raw(IO + 0x130, !self.keys as u32 & 0x3ff);
         unsafe {
+            picture::UNKNOWN = true;
             MEMORY = [IO, 0x0500_0000, 0x0600_0000, 0x0700_0000].map(|a| m.from(a) as usize);
-            sound::quiet();
             picture::next();
         }
         // The console's own ROM comes first. A program starts in this line, or in the one where it asked to start again.
@@ -252,12 +293,13 @@ impl Beside for Console {
                     self.flash = Some(flash);
                 }
                 backup::BackupKind::Sram => {
-                    self.seen.save.resize(0x1_0000, 0xFF);
+                    self.seen.save.resize(SRAM, 0xFF);
                 }
-                _ => {}
+                _ => self.seen.save.truncate(0x2000),
             }
             self.rtc = rtc::detect(m.rom_bytes()).then(rtc::Rtc::new);
             m.clock.set(START_CLOCK);
+            self.seen.mixer = sound::Sound::new(START_CLOCK);
             self.line = START_CLOCK / LINE;
             m.set_raw(IO + 6, self.line as u32);
             self.edge = self.line * LINE + DRAWN;
@@ -267,8 +309,10 @@ impl Beside for Console {
                 for y in 0..self.line as usize { picture::line(y); picture::loose(); }
             }
             m.set_raw(IO + 0x300, 1); // POSTFLG after the boot ROM
-        }
-        (self.raised, self.timers, self.copies, self.queue) = (0, Default::default(), Default::default(), Default::default());
+        } else { self.seen.mixer.restart(); }
+        (self.raised, self.timers, self.copies) = (0, Default::default(), Default::default());
+        (self.looks_at, self.looks) = (u64::MAX, false);
+        self.feeds.clear();
         self.serving.clear();
         self.bits.clear();
     }
@@ -288,9 +332,12 @@ impl Beside for Console {
             r @ (0x100 | 0x104 | 0x108 | 0x10C) => {
                 let i = (r as usize - 0x100) / 4;
                 let t = self.timers[i];
-                match step(m, i) { Some(s) if t.on => t.value + ((now - t.from) / s) as u32 & 0xFFFF, _ => t.value }
+                // The number is on its way for two cycles.
+                let now = if m.timed() { m.began() as i64 - 2 } else { now as i64 };
+                match step(m, i) { Some(s) if t.on => t.value.wrapping_add((now - t.from as i64).div_euclid(s as i64) as u32) & 0xFFFF, _ => t.value }
             }
             0x130 => { self.seen.asked.set(true); return None; }
+            r @ 0x90..=0x9F => self.seen.mixer.wave(r, m.began()),
             0x202 => self.raised as u32,
             _ => return None,
         })
@@ -298,24 +345,32 @@ impl Beside for Console {
 
     fn written(&mut self, m: &mut Gba, a: u32, size: u32, v: u32) {
         let here = |r: u32| (a..a + size).contains(&(IO + r));
+        if a < IO + 0x54 {
+            for r in (a & !1..a + size).step_by(2) { if kept(r - IO) != 0xFFFF { m.set_raw(r, m.raw(r) & kept(r - IO)); } }
+        }
         for i in 0..size { match a + i - IO {
-            r @ 0xA0..=0xA7 => self.queue[(r as usize - 0xA0) / 4].push_back((v >> (i * 8)) as i8),
             r @ (0x202 | 0x203) => self.raised &= !(((v >> (i * 8) & 0xFF) << (r - 0x202) * 8) as u16),
             _ => {}
         } }
-        if here(0x83) {
-            let how = m.raw(IO + 0x82);
-            for c in 0..2 { if how >> (11 + c * 4) & 1 != 0 { self.queue[c].clear(); } }
-            m.set_raw(IO + 0x82, how & 0x77FF);
-        }
+        if here(0x202) || here(0x203) { m.set_raw(IO + 0x202, self.raised as u32); }
+        if a + size > IO + 0x200 && a < IO + 0x20A { self.look(m, m.began() + DELAY - 1); }
+        if a + size > IO + 0x60 && a < IO + 0xA8 { self.seen.mixer.written(m, a - IO, size, v, m.began()); }
         for c in 0..4 {
             let r = 0xB0 + c as u32 * 12;
             if !here(r + 11) { continue; }
             let word = |x: u32| m.raw(IO + r + x) | m.raw(IO + r + x + 2) << 16;
             let on = word(8) >> 31 != 0;
-            if on && !self.copies[c].on { self.copies[c] = Copy { on, from: word(0), to: word(4) }; }
+            if on && !self.copies[c].on {
+                self.copies[c] = Copy { on, from: word(0), to: word(4) };
+                let how = word(8) >> 16;
+                if (c == 1 || c == 2) && how >> 12 & 3 == 3 {
+                    // Such a copy always writes whole words to one place, whatever the program says. The register shows that.
+                    self.seen.mixer.feeds(c, word(4));
+                    m.set_raw(IO + r + 10, how & !0x60 | 0x440);
+                }
+            }
             self.copies[c].on = on;
-            if v >> 16 == 1 && size == 2 && v & 0x4000 != 0 { self.raise(8 + c); }  // a copy at once is over
+            if v >> 16 == 1 && size == 2 && v & 0x4000 != 0 { self.raise(m, 8 + c, m.clock.get()); }  // a copy at once is over
         }
         for i in 0..4 {
             let r = 0x102 + i as u32 * 4;
@@ -323,7 +378,9 @@ impl Beside for Console {
             let on = m.raw(IO + r) & 0x80 != 0;
             if on != self.timers[i].on {
                 let value = if on { m.raw(IO + r - 2) } else { self.read(m, IO + r - 2).unwrap() };
-                self.timers[i] = Timer { on, from: m.clock.get(), value };
+                // A timer counts the steps of the console's clock, wherever it starts between two of them.
+                let now = m.began() - START_CLOCK;
+                self.timers[i] = Timer { on, from: START_CLOCK + now - now % step(m, i).unwrap_or(1), value };
                 m.next = 0;
             }
         }
@@ -332,25 +389,47 @@ impl Beside for Console {
     }
 
     fn turn(&mut self, m: &mut Gba, halt: bool) {
+        // One that is there already ends the wait too.
+        if halt { let now = m.clock.get(); self.look(m, now); }
         loop {
-            let (at, what) = (0..4).map(|i| (self.full_at(m, i), i)).chain([(self.edge, 4)]).min().unwrap();
+            let feed = self.next_feed().map_or(u64::MAX, |f| f.0);
+            // This is also the order at the same time.
+            let (at, what) = [self.looks_at, self.edge, self.seen.mixer.next()].into_iter().chain((0..4).map(|i| self.full_at(m, i))).chain([feed]).zip(0..).min().unwrap();
             m.next = at;
             if at > m.clock.get() {
-                if !halt || self.waits(m) != 0 { return; }
-                m.clock.set(at);
+                // Another copy goes on while this one ends.
+                if self.feeds.iter().any(|f| f.words > 0 || !m.copying()) { m.clock.set(at); }
+                else if self.shown { self.show(m); continue; }
+                else if !halt || self.looks { return; }
+                else { m.clock.set(at); }
             }
-            if what == 4 { self.screen(m) } else { self.full(m, what, at) }
+            match what {
+                0 => (self.looks_at, self.looks) = (u64::MAX, true),
+                1 => self.screen(m),
+                2 => self.seen.mixer.turn(m),
+                7 => self.feed(m),
+                t => self.full(m, t - 3, at),
+            }
         }
     }
 
     fn interrupt(&mut self, m: &mut Gba) -> u16 {
+        if !std::mem::take(&mut self.looks) { return 0; }
         let which = self.waits(m);
         // The program's function lets others in after it has noted its own one. Only the short ones of the screen are taken to do that.
         if m.raw(IO + 0x208) & 1 == 0 || self.serving.last().is_some_and(|s| s & which != 0 || s & !7 != 0) { return 0; }
         if which != 0 { self.serving.push(which); }
         which
     }
-    fn served(&mut self, _: &mut Gba, _: u16) { self.serving.pop(); }
+    fn served(&mut self, m: &mut Gba, _: u16) {
+        self.serving.pop();
+        self.open(m);
+    }
+    fn caught(&self) -> bool { self.looks }
+    fn open(&mut self, m: &mut Gba) {
+        self.looks = false; // it came while no interrupt was let in
+        self.look(m, m.began() + DELAY);
+    }
 
     fn save_in(&mut self, bits: &[u8]) {
         let number = |b: &[u8]| b.iter().fold(0usize, |v, b| v << 1 | *b as usize);
@@ -365,7 +444,12 @@ impl Beside for Console {
     }
     fn save_out(&mut self) -> u32 { self.bits.pop_front().unwrap_or(1) as u32 }
     fn save_read(&self, a: u32) -> Option<u32> {
-        self.flash.as_ref().map(|f| f.read(a) as u32 * 0x0101_0101)
+        let v = match &self.flash {
+            Some(f) => f.read(a),
+            None if self.backup_kind == backup::BackupKind::Sram => self.seen.save[a as usize % SRAM],
+            None => return None,
+        };
+        Some(v as u32 * 0x0101_0101)
     }
     fn save_write(&mut self, a: u32, v: u8) -> bool {
         if let Some(flash) = &mut self.flash {
@@ -376,11 +460,9 @@ impl Beside for Console {
             return true;
         }
         if self.backup_kind == backup::BackupKind::Sram {
-            let off = (a & 0xFFFF) as usize;
-            if off < self.seen.save.len() {
-                self.seen.save[off] = v;
-                self.seen.saved = true;
-            }
+            self.seen.save[a as usize % SRAM] = v;
+            self.seen.saved = true;
+            return true;
         }
         false
     }
@@ -398,5 +480,98 @@ impl Beside for Console {
             return true;
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::picture::tests::ONE;
+    use std::sync::MutexGuard;
+
+    fn console() -> (MutexGuard<'static, ()>, Gba, Console) {
+        let one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut m = Gba::new(vec![0; 0x400], 0x0800_0000, |_| None);
+        let mut c = Console::new(&[], 0, Box::new(|_, _| Some(0)));
+        c.begin(&mut m);
+        m.set_raw(IO + 0x208, 1);
+        (one, m, c)
+    }
+    fn at(m: &mut Gba, c: &mut Console, clock: u64) { m.clock.set(clock); c.turn(m, false); }
+
+    #[test]
+    fn a_line_is_drawn_for_1008_cycles() {
+        let (_one, mut m, mut c) = console();
+        for (clock, line, over) in [(130 * LINE, 130, 0), (130 * LINE + 1007, 130, 0), (130 * LINE + 1008, 130, 2), (131 * LINE - 1, 130, 2), (131 * LINE, 131, 0)] {
+            at(&mut m, &mut c, clock);
+            assert_eq!((m.raw(IO + 6), m.raw(IO + 4) & 2), (line, over), "{clock}");
+        }
+    }
+
+    #[test]
+    fn a_register_of_the_picture_keeps_only_its_own_bits() {
+        let (_one, mut m, mut c) = console();
+        for (r, v) in [(0x10, 0x0203), (0x12, 0xFFFF), (0x4A, 0xFFFF), (0x20, 0xFFFF)] { m.set_raw(IO + r, v); }
+        c.written(&mut m, IO + 0x10, 4, 0xFFFF_0203);
+        c.written(&mut m, IO + 0x4B, 1, 0xFF);
+        c.written(&mut m, IO + 0x20, 2, 0xFFFF);
+        assert_eq!([0x10, 0x12, 0x4A, 0x20].map(|r| m.raw(IO + r)), [3, 0x1FF, 0x3F3F, 0xFFFF]);
+    }
+
+    #[test]
+    fn an_interrupt_comes_seven_cycles_after_its_reason() {
+        let (_one, mut m, mut c) = console();
+        m.set_raw(IO + 4, 8);
+        m.set_raw(IO + 0x200, 1);
+        at(&mut m, &mut c, 160 * LINE + 6);
+        assert_eq!((m.raw(IO + 0x202) & 1, c.interrupt(&mut m)), (1, 0));
+        at(&mut m, &mut c, 160 * LINE + 7);
+        assert_eq!(c.interrupt(&mut m), 1);
+    }
+
+    #[test]
+    fn an_interrupt_during_a_copy_is_not_lost() {
+        let (_one, mut m, mut c) = console();
+        m.set_raw(IO + 4, 8);
+        m.set_raw(IO + 0x200, 1);
+        at(&mut m, &mut c, 160 * LINE + 7);
+        // The copy asks again and again what happens beside it, before the processor goes on.
+        at(&mut m, &mut c, 160 * LINE + 20);
+        assert!(c.caught());
+        assert_eq!(c.interrupt(&mut m), 1);
+    }
+
+    #[test]
+    fn a_timer_counts_the_steps_of_the_clock() {
+        let (_one, mut m, mut c) = console();
+        // It starts 10 cycles after a step of 64, so the first one is over 54 cycles later.
+        m.clock.set(START_CLOCK + 640 + 10);
+        m.set_raw(IO + 0x100, 0xFFFE);
+        m.set_raw(IO + 0x102, 0x81);
+        c.written(&mut m, IO + 0x102, 2, 0x81);
+        assert_eq!(c.full_at(&m, 0), START_CLOCK + 640 + 128);
+        m.clock.set(START_CLOCK + 640 + 63);
+        assert_eq!(c.read(&m, IO + 0x100), Some(0xFFFE));
+        m.clock.set(START_CLOCK + 640 + 64);
+        assert_eq!(c.read(&m, IO + 0x100), Some(0xFFFF));
+    }
+
+    #[test]
+    fn a_copy_for_the_sound_takes_the_time_of_the_processor() {
+        let (_one, mut m, mut c) = console();
+        for (r, v) in [(0x84, 0x80), (0x82, 0x0B04)] { m.set_raw(IO + r, v); c.written(&mut m, IO + r, 2, v); }
+        // From the slow memory to the first channel, four words each time.
+        for (r, v) in [(0xBC, 0), (0xBE, 0x0200), (0xC0, 0xA0), (0xC2, 0x0400), (0xC4, 4), (0xC6, 0xB640)] { m.set_raw(IO + r, v); c.written(&mut m, IO + r, 2, v); }
+        m.set_raw(IO + 0x100, 0xFFFF);
+        m.set_raw(IO + 0x102, 0x80);
+        let start = m.clock.get();
+        c.written(&mut m, IO + 0x102, 2, 0x80);
+        let full = c.full_at(&m, 0);
+        assert_eq!(full, start + 1);
+        m.set_raw(IO + 0x100, 0); // it is full only once
+        at(&mut m, &mut c, full);
+        // Six cycles to read a word, one to write it. Two more at the end.
+        assert_eq!(m.clock.get(), full + 4 * 7 + 2);
+        assert_eq!(c.copies[1].from, 0x0200_0010);
     }
 }

@@ -198,9 +198,27 @@ fn halfway(now: &[Thing; 128], old: &[Thing; 128], moves: &mut [bool; 160]) -> [
 /// or moved sideways a moment ago. For each sprite: its place, and for how many frames more it is drawn there.
 static mut WAITS: ([Thing; 128], [u8; 128]) = ([NO_THING; 128], [0; 128]);
 fn wide_of(t: &Thing) -> i32 { SIZES[(t.a >> 14 & 3) as usize][(t.b >> 14 & 3) as usize].0 * if t.a & 0x300 == 0x300 { 2 } else { 1 } }
+/// For games of which nothing is known. Some keep a sprite at the edge of the screen, with things in its outer part that nobody may see.
+/// True: what a sprite has beside the 240 pixels is only drawn when it has moved sideways, so it belongs to the world.
+pub static mut UNKNOWN: bool = false;
+/// Which sprites have.
+static mut WENT: [bool; 128] = [false; 128];
+fn who_went(now: &[Thing; 128], old: &[Thing; 128], went: &[bool; 128]) -> [bool; 128] {
+    std::array::from_fn(|i| {
+        let t = &now[i];
+        if t.a & 0x300 == 0x200 { return false; }
+        let near = |same: bool| old.iter().enumerate().filter(|(_, o)| o.a & 0x300 != 0x200 && (!same || (o.a ^ t.a) & 0xC000 == 0 && (o.b ^ t.b) & 0xC000 == 0 && (o.c ^ t.c) & 0xF000 == 0))
+            .map(|(k, o)| ((o.left - t.left).abs() + (o.top - t.top).abs(), k)).min().filter(|x| x.0 <= FAR * 2).map(|x| x.1);
+        // One that looks different now is still the same thing in the same place.
+        match near(true) { Some(k) => went[k] || old[k].left != t.left, None => near(false).is_some_and(|k| went[k]) }
+    })
+}
 unsafe fn who_waits(now: &[Thing; 128]) {
     let (old, frames) = WAITS;
     if frames == [0; 128] && old == *now { return; }
+    let (went, before) = (who_went(now, &old, &*core::ptr::addr_of!(WENT)), WENT);
+    if UNKNOWN { stamp(|i| (went[i] != before[i]).then_some([now[i]; 2])); }
+    WENT = went;
     let mut new = [0; 128];
     for (i, t) in now.iter().enumerate() {
         if t.a & 0x300 == 0x200 { continue; }
@@ -381,8 +399,9 @@ unsafe fn sprites<const FINE: i32>(things: &[Thing; 128], mode: i32, y: i32, sid
     // Most sprites are not on this line at all.
     let beside_too = BESIDE.is_some() || side == 0;
     let here = |i: usize, t: &Thing| (beside_too || t.moved || WAITS.1[i] > 0 || t.left < 240 << FINE && t.left + (wide_of(t) << FINE) > 0) && t.a & 0x300 != 0x200 && y >= t.top && y < t.top + (SIZES[(t.a >> 14 & 3) as usize][(t.b >> 14 & 3) as usize].1 * if t.a & 0x300 == 0x300 { 2 } else { 1 } << FINE);
-    for (&Thing { a, b, c, left, top, m, .. }, again) in things.iter().enumerate().filter(|(i, t)| here(*i, t)).flat_map(|(_, t)| copies::<FINE>(t).into_iter().flatten().map(move |k| (t, k))) {
+    for ((i, &Thing { a, b, c, left, top, m, .. }), again) in things.iter().enumerate().filter(|(i, t)| here(*i, t)).flat_map(|(i, t)| copies::<FINE>(t).into_iter().flatten().map(move |k| ((i, t), k))) {
         let left = left + again;
+        let (from, end) = if side > 0 && UNKNOWN && !WENT[i] { (from.max(0), end.min(240 << FINE)) } else { (from, end) };
         let (turn, double) = (a & 0x100 != 0, a & 0x200 != 0);
         if !turn && double { continue; }
         let (w, h) = SIZES[(a >> 14 & 3) as usize][(b >> 14 & 3) as usize];
@@ -711,13 +730,16 @@ pub unsafe fn line(y: usize) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+    /// The memory of the picture is one for all consoles, so only one test at a time has it.
+    pub(crate) static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     fn thing(left: i32, top: i32, tile: i32) -> Thing { Thing { a: 0, b: 0x4000, c: tile, left, top, m: [0; 4], moved: false } }
     fn view() -> View { View { mode: 0, how: [0; 4], scroll: [[0; 2]; 4], start: [[0; 2]; 2], turn: [[256, 0, 0, 256]; 2], across: [[0; 2]; 2], down: [[0; 2]; 2] } }
 
     /// The first piece of a line was left out when it lies just before the corner of the map, number -1. Seen as a flickering left edge while walking left.
     #[test] fn the_first_piece_beside_the_screen_is_drawn() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         unsafe fn none(_: [i32; 2]) -> [i32; 2] { [0; 2] }
         unsafe fn one(_: usize, _: i32, _: i32) -> u16 { 1 }
         unsafe {
@@ -776,6 +798,23 @@ mod tests {
         let mut empty = vec![9, NONE, 1, 1, NONE, 9];
         go_on(Way::Frame(1, 1), &mut empty, 1, 0);
         assert_eq!(empty, [NONE, NONE, 1, 1, NONE, NONE]);
+    }
+    /// The map in the corner of Metroid Zero Mission has a white line in its outer part. It was seen beside the old edge.
+    #[test] fn a_sprite_that_never_moves_sideways_ends_at_the_old_edge() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut old = [NO_THING; 128];
+        (old[0], old[1]) = (thing(214, 0, 1), thing(230, 60, 2));
+        let first = who_went(&old, &[NO_THING; 128], &[false; 128]);
+        assert_eq!(first[..2], [false, false]);
+        // The world moves, the map does not, and the game sorts them anew.
+        let mut now = [NO_THING; 128];
+        (now[0], now[1]) = (thing(228, 60, 2), thing(214, 0, 1));
+        let went = who_went(&now, &old, &first);
+        assert_eq!(went[..2], [true, false]);
+        // It stays so when the world stands still, and when the sprite changes its shape.
+        let mut still = now;
+        still[0].b = 0x8000;
+        assert_eq!(who_went(&still, &now, &went)[..2], [true, false]);
     }
     #[test] fn sprites_are_found_again_after_sorting() {
         let (mut old, mut now) = ([NO_THING; 128], [NO_THING; 128]);
