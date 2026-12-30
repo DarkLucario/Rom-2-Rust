@@ -238,6 +238,12 @@ fn around_rom(root: &Path, project: &Path) -> Res<String> {
     if !has_module(&text, "console") {
         write_plain(&lib, &(text.trim_end_matches('\n').to_owned() + "\npub mod console;\n"))?;
     }
+    // A table from before the interpreter fallback names no modes. The next conversion writes it anew.
+    let calls = src.join("rom_calls.rs");
+    let text = any_text(&calls)?;
+    if !text.contains("pub fn thumb(") {
+        write_plain(&calls, &(text.trim_end_matches('\n').to_owned() + "\n\npub fn thumb(_: u32) -> Option<bool> { None }\n"))?;
+    }
     let mut said = vec!["Written: src/console/, the GBA around the port, and src/bin/headless.rs, which plays it without a window.".to_owned(),
         format!("Play: cargo run --release --bin headless -- game.gba --out port --frames 3000 --input keys.txt   (in \"{}\")", project.display()),
         "The original, with the same files: rom2rust emulate game.gba --out original --frames 3000 --input keys.txt".into()];

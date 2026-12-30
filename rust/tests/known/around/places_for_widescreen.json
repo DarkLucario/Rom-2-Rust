@@ -105,7 +105,7 @@
   ],
   "split @src @work": [
     0,
-    "logic     0/4 done (matches the original), about 130 tokens of source\nWork folder: PLACE\\work\nProgress map for the user (updates itself): PLACE\\work\\PROGRESS.html\n",
+    "logic     0/4 done (matches the original), about 130 tokens of source\ntotal     0/4 done, 4 left, 0 blocked, 0 partially compared\nWork folder: PLACE\\work\nProgress map for the user (updates itself): PLACE\\work\\PROGRESS.html\n",
     ""
   ],
   "widescreen @port @work": [
@@ -127,9 +127,9 @@
     "src/none.c": "ff272c291f93",
     "src/tools/skipped.as": "48e2e69bca69",
     "work/.rom2rust/cards.json": "a334231da443",
-    "work/.rom2rust/progress.js": "2e931fbf963a",
+    "work/.rom2rust/progress.js": "6fe2e391d2f3",
     "work/.rom2rust/status.json": "44136fa355b3",
-    "work/PROGRESS.html": "82dce08430e2",
+    "work/PROGRESS.html": "6d552686df78",
     "work/START-HERE.md": "a65053aa06cc"
   },
   "widescreen @port (2)": [
@@ -151,9 +151,9 @@
     "src/none.c": "ff272c291f93",
     "src/tools/skipped.as": "48e2e69bca69",
     "work/.rom2rust/cards.json": "a334231da443",
-    "work/.rom2rust/progress.js": "2e931fbf963a",
+    "work/.rom2rust/progress.js": "6fe2e391d2f3",
     "work/.rom2rust/status.json": "44136fa355b3",
-    "work/PROGRESS.html": "82dce08430e2",
+    "work/PROGRESS.html": "6d552686df78",
     "work/START-HERE.md": "a65053aa06cc"
   }
 }

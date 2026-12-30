@@ -9,6 +9,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use indexmap::IndexMap;
+
+use crate::roms;
 #[path = "lift_arm.rs"]
 mod arm;
 
@@ -17,7 +19,7 @@ pub use crate::source::Fit;
 /// Letters of an expression that is put where it is used, instead of into a variable.
 const MOST: usize = 160;
 /// Arguments of each function of the console's own, as in record.c.
-const BIOS_TAKES: [usize; 32] = [0, 1, 0, 0, 2, 0, 2, 2, 1, 1, 2, 3, 3, 0, 3, 4, 3, 2, 2, 2, 2, 2, 2, 2, 2, 1, 0, 0, 0, 0, 0, 3];
+const BIOS_TAKES: [usize; 33] = [0, 1, 0, 0, 2, 0, 2, 2, 1, 1, 2, 3, 3, 0, 3, 4, 3, 2, 2, 2, 2, 2, 2, 2, 2, 1, 0, 0, 0, 0, 0, 3, 3];
 
 /// Which registers hold arguments and results, the stack and the return address. `several` is the address when many registers are read at once. `flags`: some functions answer with them.
 /// `free`: these too. `kept`: what a function must leave as it was. `call`: the text of an instruction that calls, even where Ghidra takes it for a jump.
@@ -52,6 +54,12 @@ static ARM: Processor = Processor {
     kept: &["r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11"],
     call: "bl ",
 };
+
+/// The number that the GBA's BIOS has for a function of the DS's: those that calculate give something back. record.c has the same list. 32: the checksum, which only the DS has.
+fn on_gba(ds: usize) -> usize { match ds { 3 => 1, 6 => 2, 9 => 6, 13 => 8, 14 => 32, 7 | 8 => 0, n => n } }
+
+/// An instruction for the caches, or one that waits until everything is written. A port has nothing to do there.
+fn only_caches(text: &str) -> bool { text.starts_with("mcr") && text.split(',').nth(3).is_some_and(|x| x.trim() == "cr7") }
 
 fn processor(kind: &str) -> Option<&'static Processor> {
     (kind == "ARM").then_some(&ARM)
@@ -116,13 +124,18 @@ struct Step { first: usize, after: Option<u64> }
 pub struct Code { ops: Vec<Op>, steps: HashMap<u64, Step>, jumps: IndexMap<u64, Vec<u64>> }
 
 pub struct Program {
+    /// The main processor of a DS: the program is in RAM, and the BIOS has other numbers.
+    pub nds: bool,
     pub(crate) arm7_modes: HashMap<u64, bool>,
     processor: &'static Processor,
     big: bool,
     /// (offset, bytes, name)
     registers: Vec<(u64, u64, u32)>,
     names: Vec<String>,
+    /// By address. What is in an overlay of a DS has a number instead (`roms::overlay_number`), here and in all that follows; numbers in the code stay as they are.
     pub functions: IndexMap<u64, Code>,
+    /// Empty when there are none.
+    pub overlays: Overlays,
     pub shared_ends: Vec<(u64, u64)>,
     pub transfer_ends: BTreeMap<u64, u64>,
     /// A function that only goes on to another one -> that one.
@@ -142,6 +155,61 @@ pub struct Program {
     is: Ids,
 }
 
+/// An overlay of a DS: from where to where it is, and which others it calls. Those must be there at the same time.
+#[derive(Clone, Debug, Default)]
+pub struct Overlay { pub from: u64, pub to: u64, pub beside: Vec<u32> }
+pub type Overlays = BTreeMap<u32, Overlay>;
+
+/// The file next to pcode.tsv that says where the overlays are: number, start and end. Without it there are none.
+pub const OVERLAYS: &str = "overlays.tsv";
+
+pub fn overlays(folder: &Path) -> Overlays {
+    let text = std::fs::read_to_string(folder.join(OVERLAYS)).unwrap_or_default();
+    text.lines().filter_map(|row| {
+        let [n, from, to] = row.split('\t').collect::<Vec<_>>()[..] else { return None };
+        Some((n.parse().ok()?, Overlay { from: u64::from_str_radix(from, 16).ok()?, to: u64::from_str_radix(to, 16).ok()?, beside: vec![] }))
+    }).collect()
+}
+
+/// An address as Ghidra writes it. None: it is in an overlay that is not known.
+pub fn spot(text: &str, overlays: &Overlays) -> Fit<Option<u64>> {
+    if !text.contains("::") { return number(text).map(Some) }
+    Ok(roms::overlay_address(text).filter(|x| overlays.contains_key(&x.0)).and_then(|(n, at)| roms::overlay_number(n, at)))
+}
+
+/// What the code of `by` means by this address: with an overlay that is there, its number.
+fn seen(overlays: &Overlays, by: u64, at: u64) -> u64 {
+    let Some((n, own)) = roms::overlay_of(by).and_then(|n| Some((n, overlays.get(&n)?))) else { return at };
+    std::iter::once(n).chain(own.beside.iter().copied()).find(|n| (overlays[n].from..overlays[n].to).contains(&at)).and_then(|n| roms::overlay_number(n, at)).unwrap_or(at)
+}
+
+/// Finds the overlays that each one calls. When more than one has a function at such an address, the one that fits most of the calls is taken.
+fn meet(overlays: &mut Overlays, functions: &IndexMap<u64, Code>) {
+    const MOST: usize = 10; // the recorder has room for 16 parts, with those of the program
+    let mut outside: BTreeMap<u32, BTreeSet<u64>> = BTreeMap::new();
+    for (a, c) in functions {
+        let Some(n) = roms::overlay_of(*a) else { continue };
+        let own = &overlays[&n];
+        outside.entry(n).or_default().extend(c.ops.iter().filter_map(target).filter(|to| !(own.from..own.to).contains(to) && !functions.contains_key(to)));
+    }
+    for (n, calls) in outside {
+        let apart = |a: &Overlay, b: &Overlay| a.to <= b.from || b.to <= a.from;
+        let mut fit: Vec<(usize, u32)> = overlays.iter().filter(|(k, x)| **k != n && apart(x, &overlays[&n]))
+            .map(|(k, _)| (calls.iter().filter(|to| roms::overlay_number(*k, **to).is_some_and(|x| functions.contains_key(&x))).count(), *k)).filter(|x| x.0 > 0).collect();
+        fit.sort_by_key(|x| (std::cmp::Reverse(x.0), x.1));
+        let mut chosen: Vec<u32> = vec![];
+        for (_, k) in fit {
+            if chosen.len() < MOST && chosen.iter().all(|c| apart(&overlays[c], &overlays[&k])) { chosen.push(k); }
+        }
+        overlays.get_mut(&n).unwrap().beside = chosen;
+    }
+}
+
+/// The address that this operation calls or jumps to.
+fn target(op: &Op) -> Option<u64> {
+    op.into.first().filter(|v| v.space == Space::Memory && matches!(&*op.name, "CALL" | "BRANCH" | "CBRANCH")).map(|v| v.offset)
+}
+
 #[derive(Default)]
 struct Ids { all: Vec<u32>, arguments: Vec<u32>, result: Vec<u32>, sp: u32, link: u32, several: u32, flags: Vec<u32>, free: Vec<u32>, kept: Vec<u32> }
 
@@ -156,6 +224,11 @@ impl Program {
 
     /// The set of the registers with these names, as `answers` gave them.
     pub fn set_of(&self, names: &[String]) -> Set { Set::of(&names.iter().filter_map(|n| self.id(n)).collect::<Vec<_>>()) }
+
+    fn seen(&self, by: u64, at: u64) -> u64 { seen(&self.overlays, by, at) }
+
+    /// Where something is when the program runs.
+    fn place(&self, a: u64) -> u64 { if self.overlays.is_empty() { a } else { roms::overlay_place(a) } }
 
     fn tells(&self, a: u64) -> Set { self.tells.borrow().get(&a).cloned().unwrap_or_default() }
 }
@@ -200,6 +273,7 @@ pub fn load(folder: &Path) -> Fit<Program> {
     let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
     let (mut functions, mut same, mut via) = (IndexMap::<u64, Code>::new(), HashMap::new(), IndexMap::new());
     let (mut registers, mut words, mut jumps) = (vec![], HashMap::<&str, Arc<str>>::new(), vec![]);
+    let (mut nds, mut apart, mut rows, mut overlays) = (false, false, vec![], overlays(folder));
     let (mut big, mut kind, mut said, mut prev_said, mut at, mut prev_at, mut now) = (false, "", "", "", 0, 0, usize::MAX);
     let short = || "a line of pcode.tsv is too short".to_string();
     for line in text.lines() {
@@ -207,11 +281,13 @@ pub fn load(folder: &Path) -> Fit<Program> {
         let what = x.next().unwrap();
         let mut take = || x.next().ok_or_else(short);
         match what {
+            "P" | "I" | "J" if apart => {} // in an overlay that is not known
             "P" => {
                 let (name, out) = (take()?, place(take()?)?);
                 let into = x.map(|v| place(v)?.ok_or_else(short)).collect::<Fit<Vec<_>>>()?;
                 let name = words.entry(name).or_insert_with(|| name.into()).clone();
                 let code = functions.get_index_mut(now).ok_or_else(short)?.1;
+                if name.starts_with("CALLOTHER") && only_caches(said) { continue }
                 let ip_call = prev_at + 2 == at && matches!(prev_said, "mov r12,pc" | "mov ip,pc") && said.starts_with("bx ") && !said.ends_with("lr") && !said.ends_with("pc");
                 let jump = &*name == "BRANCH" || (&*name == "BRANCHIND" && (said == "bl lr" || ip_call));
                 let mode = &*name == "INT_LEFT" && reads_mode(said) && out.is_some_and(|o| o.space == Space::Register);
@@ -224,26 +300,43 @@ pub fn load(folder: &Path) -> Fit<Program> {
             "I" => {
                 prev_at = at;
                 prev_said = said;
-                at = number(take()?)?;
+                at = spot(take()?, &overlays)?.ok_or_else(short)?;
                 let after = take()?;
-                let after = if after == "-" { None } else { Some(number(after)?) };
+                let after = if after == "-" { None } else { spot(after, &overlays)? };
                 said = take()?;
                 let code = functions.get_index_mut(now).ok_or_else(short)?.1;
                 code.steps.insert(at, Step { first: code.ops.len(), after });
+                if said.starts_with("add pc,pc,") { rows.push((now, at)) }
             }
             "J" => {
-                let to = x.map(number).collect::<Fit<Vec<_>>>()?;
+                let to = x.map(|a| spot(a, &overlays)).collect::<Fit<Vec<_>>>()?.into_iter().flatten().collect();
                 functions.get_index_mut(now).ok_or_else(short)?.1.jumps.insert(at, to);
             }
-            "F" => now = functions.insert_full(number(take()?)?, Code::default()).0,
+            "F" => {
+                let a = spot(take()?, &overlays)?;
+                apart = a.is_none();
+                if let Some(a) = a { now = functions.insert_full(a, Code::default()).0 }
+            }
             "R" => registers.push((number(take()?)?, take()?.parse::<u64>().map_err(|e| e.to_string())?, take()?.to_lowercase())),
-            "T" => { same.insert(number(take()?)?, number(take()?)?); }
-            "V" => { via.insert(number(take()?)?, number(take()?)?); }
-            "E" => { big = take()? == "big"; kind = slot(take()?); }
+            "T" => if let (Some(a), Some(to)) = (spot(take()?, &overlays)?, spot(take()?, &overlays)?) && (roms::overlay_of(to).is_none() || roms::overlay_of(a).is_some()) { same.insert(a, to); }, // the main program cannot know which overlay is there
+            "V" => if let Some(a) = spot(take()?, &overlays)? { via.insert(a, number(take()?)?); },
+            "E" => { big = take()? == "big"; let all = take()?; kind = slot(all); nds = all.ends_with(":v5t"); }
             _ => {}
         }
     }
     let Some(cpu) = processor(kind) else { return Err(format!("the writer does not know yet how programs for the processor {kind} pass arguments: add it to PROCESSORS in lift.rs")) };
+    if !overlays.is_empty() {
+        meet(&mut overlays, &functions);
+        for (a, c) in functions.iter_mut().filter(|x| roms::overlay_of(*x.0).is_some()) {
+            for op in &mut c.ops { if let Some(to) = target(op) { op.into[0].offset = seen(&overlays, *a, to); } }
+        }
+    }
+    // A jump into a long row of steps, as Nintendo's division does. Ghidra only finds a few of the places where it can arrive.
+    for (f, at) in rows {
+        let code = &mut functions[f];
+        let to: Vec<u64> = (at + 8..).step_by(4).take_while(|a| code.steps.contains_key(a)).collect();
+        if !to.is_empty() { code.jumps.insert(at, to); }
+    }
     for (a, c) in &functions { // a bridge to code of another kind, such as `bx pc`: calls go to its other end
         let mut to = c.jumps.values().flatten();
         if let (Some(to), None) = (to.next(), to.next())
@@ -358,9 +451,9 @@ pub fn load(folder: &Path) -> Fit<Program> {
             }
         }
     }
-    let mut bridges: Vec<(u64, u64)> = same.iter().filter(|(a, b)| matches!(**a >> 24, 2 | 3) && **b == **a + 4).map(|(a, b)| (*a, *b)).collect();
+    let mut bridges: Vec<(u64, u64)> = same.iter().filter(|(a, b)| matches!(if overlays.is_empty() { **a } else { roms::overlay_place(**a) } >> 24, 2 | 3) && **b == **a + 4).map(|(a, b)| (*a, *b)).collect();
     bridges.sort();
-    Ok(Program { arm7_modes: HashMap::new(), processor: cpu, big, registers, names, functions, shared_ends, transfer_ends: BTreeMap::new(), same, bridges, arm_entries: HashSet::new(), via, tells: RefCell::default(), wants, leaves, is })
+    Ok(Program { nds, arm7_modes: HashMap::new(), processor: cpu, big, registers, names, functions, overlays, shared_ends, transfer_ends: BTreeMap::new(), same, bridges, arm_entries: HashSet::new(), via, tells: RefCell::default(), wants, leaves, is })
 }
 
 /// Ghidra can give part of a function its own entry even when execution
@@ -635,6 +728,14 @@ impl<'a> Writer<'a> {
                 (p.names.len() + helper.len() - 1) as u32
             });
         }
+        // Some operations read only the lower part of a longer helper: `smulbb` multiplies in 8 bytes and keeps 4.
+        if !p.big {
+            let set: HashSet<(u64, u64)> = code.ops.iter().filter_map(|op| op.out).filter(|v| v.space == Space::Unique).map(|v| (v.offset, v.size)).collect();
+            let parts: Vec<(u64, u64)> = helpers.keys().filter(|x| !set.contains(*x)).copied().collect();
+            for (at, size) in parts {
+                if let Some(whole) = set.iter().filter(|x| x.0 == at && x.1 > size).map(|x| x.1).min() { helpers.insert((at, size), helpers[&(at, whole)]); }
+            }
+        }
         let mut w = Writer { p, f, known, rom, strict, code, ops: &code.ops, helpers, helper, start: 0, told: p.tells.borrow().contains_key(&f.address), pushes: HashSet::new(), asks: None,
             forward: Set::default(), mine: p.leaves.get(&f.address).cloned().unwrap_or_default(), sends: false, number: HashMap::new() };
         for op in w.ops.iter().filter(|op| &*op.name == "CALL") {
@@ -656,7 +757,10 @@ impl<'a> Writer<'a> {
 
     // Variables. A register that is used in parts is one variable.
     fn variable(&self, v: &Place) -> Fit<Part> {
-        if v.space == Space::Unique { return Ok((self.helpers[&(v.offset, v.size)], v.size, 0)) }
+        if v.space == Space::Unique {
+            let name = self.helpers[&(v.offset, v.size)];
+            return Ok((name, self.helper[name as usize - self.p.names.len()].1, 0));
+        }
         for &(at, whole, name) in &self.p.registers {
             if at <= v.offset && v.offset + v.size <= at + whole {
                 if !matches!(whole, 1 | 2 | 4 | 8) { break }
@@ -671,7 +775,7 @@ impl<'a> Writer<'a> {
     fn read(&self, v: &Place, known: &Values) -> Fit<E> {
         match v.space {
             Space::Constant => return Ok(constant(v.offset as u128, v.size)),
-            Space::Memory => return self.memory(&constant(v.offset as u128, 4), v.size),
+            Space::Memory => return self.memory(&constant(v.offset as u128, 4), v.size, true),
             _ => {}
         }
         let (name, whole, up) = self.variable(v)?;
@@ -679,9 +783,10 @@ impl<'a> Writer<'a> {
         if whole == v.size { Ok(e) } else { calculate("SUBPIECE", v.size, &[e, constant((up / 8) as u128, 4)]) }
     }
 
-    fn memory(&self, a: &E, size: u64) -> Fit<E> {
+    /// `own`: the instruction itself says where, so it loads a constant that belongs to it. On the DS all else in the program can change.
+    fn memory(&self, a: &E, size: u64, own: bool) -> Fit<E> {
         if !matches!(size, 1 | 2 | 4) { return Err(format!("reading {size} bytes at once")) }
-        if let Some(at) = a.value && at % size == 0 && let Some(v) = (self.rom)(at, size) { return Ok(constant(v as u128, size)) }
+        if (own || !self.p.nds) && let Some(at) = a.value && at % size == 0 && let Some(v) = (self.rom)(self.p.seen(self.f.address, at), size) { return Ok(constant(v as u128, size)) }
         let n = a.number();
         Ok(E { reads: a.reads.clone(), memory: true, half: if size == 2 { n.clone() } else { String::new() }, ..E::new(if size == 1 { format!("m.u8({n}) as u32") } else { format!("m.load{}({n})", size * 8) }, size) })
     }
@@ -738,7 +843,8 @@ impl<'a> Writer<'a> {
 
     /// Where a pointer leads. In RAM the port cannot see that there is only a bridge (`bx pc` in front of ARM code), so it is told.
     fn pointer(&self, to: &str) -> String {
-        let bridges = &self.p.bridges;
+        let here = |a: u64| roms::overlay_of(a).is_none() || self.p.seen(self.f.address, self.p.place(a)) == a;
+        let bridges: Vec<(u64, u64)> = self.p.bridges.iter().filter(|b| self.p.overlays.is_empty() || here(b.0)).map(|b| (self.p.place(b.0), self.p.place(b.1))).collect();
         let number = to.strip_suffix("u32").and_then(|x| x.strip_prefix("0x")).and_then(|x| u64::from_str_radix(x, 16).ok());
         match number {
             Some(n) => bridges.iter().find(|b| b.0 == n & !1).map_or_else(|| format!("m.real({to})"), |b| format!("m.real(0x{:x}u32)", b.1)),
@@ -754,7 +860,7 @@ impl<'a> Writer<'a> {
             return None;
         }
         let pointer = (self.rom)(((at + 4) & !3) + (load & 255) * 4, 4)?;
-        let target = pointer & !1;
+        let target = self.p.seen(at, pointer & !1);
         (self.known.contains_key(&target) || self.p.same.contains_key(&target)).then_some(((load >> 8 & 7) as usize, pointer))
     }
 
@@ -766,7 +872,7 @@ impl<'a> Writer<'a> {
             if let Some(to) = self.p.same.get(&a) {
                 a = *to;
             } else if !self.known.contains_key(&a) && let Some((_, to)) = self.thumb_stub(a) {
-                a = to & !1;
+                a = self.p.seen(a, to & !1);
             } else {
                 break;
             }
@@ -858,7 +964,7 @@ impl<'a> Writer<'a> {
                 reads.add(&Set::of(if self.strict { &is.result[..((self.f.result + 3) / 4).clamp(0, 2) as usize] } else { &is.result }));
             }
             name if name.strip_prefix("CALLOTHER ") == Some(self.p.processor.system) => {
-                reads.add(&Set::of(if self.asks.is_none() { &is.arguments } else { &is.arguments[..BIOS_TAKES.get(Self::system(op)).copied().unwrap_or(0)] }));
+                reads.add(&Set::of(if self.asks.is_none() { &is.arguments } else { &is.arguments[..BIOS_TAKES.get(if self.p.nds { on_gba(Self::system(op)) } else { Self::system(op) }).copied().unwrap_or(0)] }));
                 reads.put(is.sp);
             }
             _ => {}
@@ -1036,7 +1142,9 @@ impl<'a> Writer<'a> {
         let mut out = vec![];
         for (name, v, size) in used {
             let at = is.all.iter().position(|r| *r == v);
-            let start = if let Some(i) = at && !given.contains_key(name) && asked.has(v) && v != is.sp && v != is.link && size != 8
+            let start = if ip_return && Some(v) == ip_reg && !given.contains_key(name) {
+                "in_lr & !1u32".into() // the call left the return address there, and record.c does the same: isIpReturn
+            } else if let Some(i) = at && !given.contains_key(name) && asked.has(v) && v != is.sp && v != is.link && size != 8
                 && (is.arguments.contains(&v) || !(wants.is_some_and(|w| w.has(v)) || self.forward.has(v))) {
                 format!("m.left_over({i})")
             } else if v == is.sp {
@@ -1046,7 +1154,6 @@ impl<'a> Writer<'a> {
             } else {
                 given.get(name).cloned().unwrap_or("0".into())
             };
-            let start = if start == "0" && ip_return && Some(v) == ip_reg { "in_lr & !1u32".into() } else { start };
             let start = match at { Some(i) if start == "0" && size != 8 && (wants.is_some_and(|w| w.has(v)) || self.forward.has(v)) => format!("m.kept[{i}]"), _ => start };
             out.push(format!("    let mut {name}: {} = {start};", if size == 8 { "u64" } else { "u32" }));
         }
@@ -1111,7 +1218,7 @@ impl<'a> Writer<'a> {
                     None => {
                         let mut lines = vec![];
                         self.pass_kept(a, known, &mut lines);
-                        lines.extend(self.leave(&format!("0x{a:08x}"), known));
+                        lines.extend(self.leave(&format!("0x{:08x}", self.p.place(a)), known));
                         lines
                     }
                 }
@@ -1132,7 +1239,7 @@ impl<'a> Writer<'a> {
             .collect();
         if !inside.is_empty() {
             lines.push(format!("match to & !{code} {{"));
-            lines.extend(inside.iter().map(|(a, g)| format!("    0x{a:08x} => {{ {} }}", self.go(*g, known)[0])));
+            lines.extend(inside.iter().map(|(a, g)| format!("    0x{:08x} => {{ {} }}", self.p.place(*a), self.go(*g, known)[0])));
             lines.extend(["    _ => {}".into(), "}".into()]);
         }
         lines.extend(self.leave(&self.pointer("to"), known));
@@ -1272,7 +1379,7 @@ impl<'a> Writer<'a> {
                     let to = op.out.ok_or_else(unusual)?;
                     let mut e = if load {
                         let addr = self.read(&op.into[1], &known)?;
-                        let e = self.memory(&addr, to.size)?;
+                        let e = self.memory(&addr, to.size, op.into[1].space == Space::Constant)?;
                         if self.p.arm7_modes.contains_key(&self.f.address) && e.value.is_some() && let Some(at) = addr.value {
                             out.push(format!("m.arm7_data(0x{at:x}, {}, true);", to.size));
                         }
@@ -1337,11 +1444,11 @@ impl<'a> Writer<'a> {
                     self.settle(&mut out, &mut known, |k, e| !reads.has(k) && e.reads.0.iter().zip(&sets.0).any(|(a, b)| a & b != 0));
                     let mut given: Vec<(u32, String)> = vec![];
                     if op.name.starts_with("CALLOTHER") {
-                        if word != cpu.system || op.into[1].space != Space::Constant { return Err(format!("{} at 0x{:08x}", if word.is_empty() { "an operation of the processor" } else { word }, op.at)) }
+                        if word != cpu.system || op.into[1].space != Space::Constant { return Err(format!("{} at 0x{:08x}", if word.is_empty() { "an operation of the processor" } else { word }, self.p.place(op.at))) }
                         let which = Self::system(op);
                         out.push(format!("let r = m.bios({which}, &[{}]);", is.arguments.iter().map(|r| self.now(*r, &known)).collect::<Vec<_>>().join(", ")));
                         let registers = [is.all[0], is.all[1], is.all[3]];
-                        let many = match which { 6 | 7 => 3, 8..=10 | 31 => 1, _ => 0 };
+                        let many = match if self.p.nds { on_gba(which) } else { which } { 32 => 1, 6 | 7 => 3, 8..=10 | 31 => 1, _ => 0 };
                         given.extend(registers[..many].iter().enumerate().map(|(j, r)| (*r, format!("r[{j}]"))));
                     } else {
                         let mut left = Set::default();
@@ -1357,7 +1464,7 @@ impl<'a> Writer<'a> {
                                 Target::At(a) => {
                                     if let Some(x) = self.p.leaves.get(&a) { left.add(x); }
                                     left.add(&self.p.tells(a));
-                                    format!("0x{a:08x}")
+                                    format!("0x{:08x}", self.p.place(a))
                                 }
                                 Target::In(v) => self.pointer(&self.now(v, &known)),
                             };
@@ -1402,7 +1509,7 @@ pub fn answers(program: &mut Program, known: &BTreeMap<u64, Known>) -> Fit<Index
         let todo = std::mem::take(&mut changed);
         for a in todo {
             if p.functions.get(&a).is_none_or(|c| c.ops.is_empty()) { continue }
-            let w = Writer::new(p, &known[&a], known, &|_, _| None, true)?;
+            let Ok(w) = Writer::new(p, &known[&a], known, &|_, _| None, true) else { continue }; // `lift` says why
             for (n, op) in w.ops.iter().enumerate() { // it goes on in another function, whose end is also its own
                 let told = w.tells();
                 if !told.is_empty() && matches!(&*op.name, "BRANCH" | "CBRANCH") && let Goal::Away(to) = w.goal(op, n, &op.into[0]) {
@@ -1446,7 +1553,7 @@ pub fn overlooked(p: &Program, known: &BTreeMap<u64, Known>) -> Fit<IndexMap<u64
     while !todo.is_empty() {
         let mut again = BTreeSet::new();
         for a in todo {
-            let mut w = Writer::new(p, &known[&a], known, &|_, _| None, true)?;
+            let Ok(mut w) = Writer::new(p, &known[&a], known, &|_, _| None, true) else { continue };
             w.asks = Some(&asks);
             for op in w.ops {
                 if &*op.name == "COPY" && let Some(out) = op.out && out.space == Space::Register && op.into[0].space == Space::Register && w.variable(&out)?.0 == p.is.several && w.variable(&op.into[0])?.0 == p.is.sp { w.pushes.insert(op.at); }
@@ -1546,6 +1653,15 @@ pub fn reader(rom: &[u8], base: u64) -> impl Fn(u64, u64) -> Option<u64> + '_ {
     move |address, size| {
         let at = address.checked_sub(base).filter(|_| base == 0x0800_0000)? as usize;
         Some(rom.get(at..at + size as usize)?.iter().rev().fold(0, |v, b| v << 8 | *b as u64))
+    }
+}
+
+/// The same for a program in RAM: the parts of it with their addresses.
+pub fn reader_of(parts: Vec<(u32, Vec<u8>)>) -> impl Fn(u64, u64) -> Option<u64> {
+    move |address, size| {
+        let (from, bytes) = parts.iter().find(|x| address >= x.0 as u64 && address < x.0 as u64 + x.1.len() as u64)?;
+        let at = (address - *from as u64) as usize;
+        Some(bytes.get(at..at + size as usize)?.iter().rev().fold(0, |v, b| v << 8 | *b as u64))
     }
 }
 

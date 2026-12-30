@@ -6,6 +6,37 @@ use crate::made::{CRT, GBA, fill, halves, link, words};
 #[path = "../../rom_files/gba.rs"]
 mod gba;
 
+/// Answers every missing function with the address it was asked for.
+struct Asked;
+impl gba::Beside for Asked {
+    fn fallback(&mut self, _: u32) -> Option<gba::Fallback> { Some(|_, a, _| a as u64) }
+    fn read(&self, _: &gba::Gba, _: u32) -> Option<u32> { None }
+    fn written(&mut self, _: &mut gba::Gba, _: u32, _: u32, _: u32) {}
+    fn turn(&mut self, _: &mut gba::Gba, _: bool) {}
+    fn begin(&mut self, _: &mut gba::Gba) {}
+    fn interrupt(&mut self, _: &mut gba::Gba) -> u16 { 0 }
+    fn served(&mut self, _: &mut gba::Gba, _: u16) {}
+    fn save_in(&mut self, _: &[u8]) {}
+    fn save_out(&mut self) -> u32 { 0 }
+}
+
+#[test]
+fn the_fallback_gets_the_mode_of_a_missing_function() {
+    // Thumb: 0x100 calls. 0x200 is ARM and calls too. 0x300 is a known Thumb function, 0x400 is unknown.
+    fn direct(m: &mut gba::Gba, a: &[u32]) -> u64 { m.reach(m.sp, a[0], [0; 13], |_| &[]) }
+    fn pointer(m: &mut gba::Gba, a: &[u32]) -> u64 { let to = m.real(a[0]); m.reach(m.sp, to, [0; 13], |_| &[]) }
+    let mut m = gba::Gba::new(vec![0; 0x1000], 0x0800_0000, |a| match a {
+        0x0800_0100 | 0x0800_0200 => Some(direct), 0x0800_0110 => Some(pointer), _ => None,
+    });
+    m.thumb = |a| match a { 0x0800_0100 | 0x0800_0110 | 0x0800_0300 => Some(true), 0x0800_0200 => Some(false), _ => None };
+    m.beside = Some(Box::new(Asked));
+    assert_eq!(m.call(0x0800_0300u32, &[]), 0x0800_0301);
+    assert_eq!(m.call(0x0800_0100u32, &[0x0800_0400]), 0x0800_0401, "bl from Thumb");
+    assert_eq!(m.call(0x0800_0200u32, &[0x0800_0400]), 0x0800_0400, "bl from ARM");
+    assert_eq!(m.call(0x0800_0110u32, &[0x0800_0400]), 0x0800_0400, "a pointer names ARM");
+    assert_eq!(m.call(0x0800_0110u32, &[0x0800_0401]), 0x0800_0401, "a pointer names Thumb");
+}
+
 struct StubBeside(bool);
 impl gba::Beside for StubBeside {
     fn thumb_case(&self) -> Option<gba::Fallback> { Some(|_, a, _| a as u64) }
@@ -822,6 +853,12 @@ fn existing_port_signature_overrides_stale_tsv_arity() {
         existing_call(u64_src, "FUN_08001458", "port_x").as_deref(),
         Some("crate::port_x::FUN_08001458(m, a.get(0).copied().unwrap_or(0), a.get(1).copied().unwrap_or(0) as u64 | (a.get(2).copied().unwrap_or(0) as u64) << 32)")
     );
+}
+
+#[test]
+fn the_table_of_calls_names_the_mode_of_each_function() {
+    let text = calls_file(&list(vec![one(0x08001458, 0x08001460, "T", &[], 4), one(0x08002000, 0x08002008, "A", &[], 4)]), &BTreeMap::new());
+    assert!(text.contains("        0x08001458 => Some(true),\n        0x08002000 => Some(false),\n        _ => None,"), "{text}");
 }
 
 #[test]

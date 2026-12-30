@@ -1,14 +1,14 @@
 {
   "split @src @cards": [
     0,
-    "types     nothing to do: the pipeline writes them (3 header cards skipped)\nlogic     0/2 done (matches the original), about 39 tokens of source\ndata      0/1 done (matches the original), about 49,942 tokens of source\nWork folder: PLACE\\cards\nProgress map for the user (updates itself): PLACE\\cards\\PROGRESS.html\n",
+    "types     nothing to do: the pipeline writes them (3 header cards skipped)\nlogic     0/2 done (matches the original), about 39 tokens of source\ndata      0/1 done (matches the original), about 49,942 tokens of source\ntotal     0/3 done, 3 left, 0 blocked, 0 partially compared\nWork folder: PLACE\\cards\nProgress map for the user (updates itself): PLACE\\cards\\PROGRESS.html\n",
     ""
   ],
   "files cards": {
     ".rom2rust/cards.json": "5d30ae0f1737",
-    ".rom2rust/progress.js": "49c829b09bd1",
+    ".rom2rust/progress.js": "0de81071ef85",
     ".rom2rust/status.json": "44136fa355b3",
-    "PROGRESS.html": "82dce08430e2",
+    "PROGRESS.html": "6d552686df78",
     "START-HERE.md": "905459611aa8"
   },
   "work @cards show z-c-001": [
@@ -18,9 +18,9 @@
   ],
   "files cards (2)": {
     ".rom2rust/cards.json": "5d30ae0f1737",
-    ".rom2rust/progress.js": "49c829b09bd1",
+    ".rom2rust/progress.js": "0de81071ef85",
     ".rom2rust/status.json": "44136fa355b3",
-    "PROGRESS.html": "82dce08430e2",
+    "PROGRESS.html": "6d552686df78",
     "START-HERE.md": "905459611aa8"
   }
 }

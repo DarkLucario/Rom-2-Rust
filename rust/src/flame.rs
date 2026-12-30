@@ -755,9 +755,18 @@ mod tests {
         part.close();
     }
 
-    /// Programs, helpers and another process of the pipeline at the same time.
+    /// Programs, helpers and another process of the pipeline at the same time. In a process of its own: Windows counts the bytes of a whole process, so what the
+    /// tests beside this one write would count too.
     #[test]
     fn a_command_with_helpers_and_programs() {
+        let done = crate::leash::Program::new(std::env::current_exe().unwrap()).args(["--exact", "flame::tests::a_command_alone", "--ignored"]).out(crate::leash::Out::Kept).run().unwrap();
+        let said = String::from_utf8_lossy(&done.out);
+        assert!(done.code == 0 && said.contains("1 passed"), "{said}");
+    }
+
+    #[test]
+    #[ignore = "only as a process of the test before this one"]
+    fn a_command_alone() {
         let t = tempfile::tempdir().unwrap();
         let top = resolve(t.path()).unwrap();
         fs::create_dir_all(top.join("cards/.rom2rust")).unwrap();

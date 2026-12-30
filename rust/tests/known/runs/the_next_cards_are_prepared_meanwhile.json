@@ -1,7 +1,7 @@
 {
   "split @orig @cards": [
     0,
-    "types     nothing to do: the pipeline writes them (1 header cards skipped)\nlogic     0/19 done (matches the original), about 304 tokens of source\nWork folder: PLACE\\cards\nProgress map for the user (updates itself): PLACE\\cards\\PROGRESS.html\n",
+    "types     nothing to do: the pipeline writes them (1 header cards skipped)\nlogic     0/19 done (matches the original), about 304 tokens of source\ntotal     0/19 done, 19 left, 0 blocked, 0 partially compared\nWork folder: PLACE\\cards\nProgress map for the user (updates itself): PLACE\\cards\\PROGRESS.html\n",
     ""
   ],
   "history @ on": [
@@ -11,7 +11,7 @@
   ],
   "run @cards @toy --models none": [
     0,
-    "TIME  Run: without a model\nTIME  19 cards at once: f0-c-001, f1-c-001, f10-c-001, f11-c-001, f12-c-001, f13-c-001, f14-c-001, f15-c-001, f16-c-001, f17-c-001, f18-c-001, f2-c-001, f3-c-001, f4-c-001, f5-c-001, f6-c-001, f7-c-001, f8-c-001, f9-c-001\nTIME    Done: f0-c-001, all 1 functions match the original.\nTIME    Done: f1-c-001, all 1 functions match the original.\nTIME    Done: f10-c-001, all 1 functions match the original.\nTIME    Done: f11-c-001, all 1 functions match the original.\nTIME    Done: f12-c-001, all 1 functions match the original.\nTIME    Done: f13-c-001, all 1 functions match the original.\nTIME    Done: f14-c-001, all 1 functions match the original.\nTIME    Done: f15-c-001, all 1 functions match the original.\nTIME    Done: f16-c-001, all 1 functions match the original.\nTIME    Done: f17-c-001, all 1 functions match the original.\nTIME    Done: f18-c-001, all 1 functions match the original.\nTIME    Done: f2-c-001, all 1 functions match the original.\nTIME    Done: f3-c-001, all 1 functions match the original.\nTIME    Done: f4-c-001, all 1 functions match the original.\nTIME    Done: f5-c-001, all 1 functions match the original.\nTIME    Done: f6-c-001, all 1 functions match the original.\nTIME    Done: f7-c-001, all 1 functions match the original.\nTIME    Done: f8-c-001, all 1 functions match the original.\nTIME    Done: f9-c-001, all 1 functions match the original.\nTIME    19 cards in N min. comparisons N s, build N s, compare N s, Android N s\nTIME  No cards are left. This run: 19 done, 0 set aside, N hours.\nEvery card had its turn. When none is set aside any more, the last step of the pipeline is to test the whole program: see \"The last step\" in the README.\ntypes     nothing to do: the pipeline writes them (1 header cards skipped)\nlogic     19/19 done (matches the original), about 304 tokens of source\n",
+    "TIME  Run: without a model\nTIME  19 cards at once: f0-c-001, f1-c-001, f10-c-001, f11-c-001, f12-c-001, f13-c-001, f14-c-001, f15-c-001, f16-c-001, f17-c-001, f18-c-001, f2-c-001, f3-c-001, f4-c-001, f5-c-001, f6-c-001, f7-c-001, f8-c-001, f9-c-001\nTIME    Done: f0-c-001, all 1 functions match the original.\nTIME    Done: f1-c-001, all 1 functions match the original.\nTIME    Done: f10-c-001, all 1 functions match the original.\nTIME    Done: f11-c-001, all 1 functions match the original.\nTIME    Done: f12-c-001, all 1 functions match the original.\nTIME    Done: f13-c-001, all 1 functions match the original.\nTIME    Done: f14-c-001, all 1 functions match the original.\nTIME    Done: f15-c-001, all 1 functions match the original.\nTIME    Done: f16-c-001, all 1 functions match the original.\nTIME    Done: f17-c-001, all 1 functions match the original.\nTIME    Done: f18-c-001, all 1 functions match the original.\nTIME    Done: f2-c-001, all 1 functions match the original.\nTIME    Done: f3-c-001, all 1 functions match the original.\nTIME    Done: f4-c-001, all 1 functions match the original.\nTIME    Done: f5-c-001, all 1 functions match the original.\nTIME    Done: f6-c-001, all 1 functions match the original.\nTIME    Done: f7-c-001, all 1 functions match the original.\nTIME    Done: f8-c-001, all 1 functions match the original.\nTIME    Done: f9-c-001, all 1 functions match the original.\nTIME    19 cards in N min. comparisons N s, build N s, compare N s, Android N s\nTIME  No cards are left. This run: 19 done, 0 set aside, N hours.\nEvery card had its turn. When none is set aside any more, the last step of the pipeline is to test the whole program: see \"The last step\" in the README.\ntypes     nothing to do: the pipeline writes them (1 header cards skipped)\nlogic     19/19 done (matches the original), about 304 tokens of source\ntotal     19/19 done, 0 left, 0 blocked, 0 partially compared\n",
     ""
   ],
   "questions": [],
@@ -98,11 +98,11 @@
     "cards/.rom2rust/lock e3b0c44298fc",
     "cards/.rom2rust/log.jsonl 4d38a8121187",
     "cards/.rom2rust/now.js 4ae13210814f",
-    "cards/.rom2rust/progress.js b0c095fb3afc",
+    "cards/.rom2rust/progress.js 9a7b3ba38353",
     "cards/.rom2rust/run.lock e3b0c44298fc",
     "cards/.rom2rust/run.log 796263c94227",
     "cards/.rom2rust/status.json 7a59cc79e3ae",
-    "cards/PROGRESS.html 82dce08430e2",
+    "cards/PROGRESS.html 6d552686df78",
     "cards/START-HERE.md 905459611aa8",
     "opencode.json fe41b4b6e619",
     "orig/all.h 87fa755e4bfa",

@@ -1,4 +1,4 @@
-//! The memory of the GBA, for programs that were ported from a ROM. Copied into the project by the pipeline: do not change it there.
+//! The memory of the GBA, or of the DS's main processor, for programs that were ported from a ROM. Copied into the project by the pipeline: do not change it there.
 //!
 //! The port keeps every value at the address where the original has it, so each function can be compared with the ROM.
 //! `Check` does that: it replays what `rom_engine/record.c` wrote down.
@@ -6,13 +6,19 @@
 use std::cell::{Cell, RefCell};
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 
-const EWRAM: usize = 0x40000;
-const IO: usize = EWRAM + 0x8000;
-const PALETTE: usize = IO + 0x400;
-const VRAM: usize = PALETTE + 0x400;
-const OAM: usize = VRAM + 0x18000;
-const SAVE: usize = OAM + 0x400;
-const ALL: usize = SAVE + 0x10000;
+/// The console is a DS. The pipeline sets this when it copies the file into the project of a DS game.
+pub const NDS: bool = false;
+const EWRAM: usize = if NDS { 0x40_0000 } else { 0x40000 };
+/// Only the DS: fast memory for code.
+const ITCM: usize = EWRAM + 0x8000;
+const IO: usize = ITCM + if NDS { 0x8000 } else { 0 };
+const PALETTE: usize = IO + if NDS { 0x2020 } else { 0x400 };
+const VRAM: usize = PALETTE + if NDS { 0x800 } else { 0x400 };
+const OAM: usize = VRAM + if NDS { 0x1A_4000 } else { 0x18000 };
+const SAVE: usize = OAM + if NDS { 0x800 } else { 0x400 };
+const ALL: usize = SAVE + if NDS { 0 } else { 0x10000 };
+/// The DS's video memory as its main processor sees it: address, size, place. record.c has the same.
+const VIDEO: [(u32, u32, usize); 5] = [(0x0600_0000, 0x80000, 0), (0x0620_0000, 0x20000, 0x80000), (0x0640_0000, 0x40000, 0xA0000), (0x0660_0000, 0x20000, 0xE0000), (0x0680_0000, 0xA4000, 0x100000)];
 /// What one look at the memory takes on average, with the instructions around it, and one call.
 const LOOK: u64 = 9;
 const CALL: u64 = 20;
@@ -100,6 +106,10 @@ pub struct Gba {
     serial: bool,
     pointed: Cell<bool>,
     rom: Vec<u8>,
+    /// Only the DS: the parts of the program, with their addresses. They are in `memory` too, where they can change.
+    parts: Vec<(u32, Vec<u8>)>,
+    /// Only the DS: the overlays that are there now, code that takes turns at the same addresses. Address, length and number.
+    overlays: Vec<(u32, u32, u32)>,
     memory: Vec<u8>,
     /// The end of the free stack. `local` takes space from it.
     pub sp: u32,
@@ -110,6 +120,8 @@ pub struct Gba {
     pub kept: [u32; 13],
     /// Finds the port of the function at an address: `rom_calls::ported`.
     pub ported: fn(u32) -> Option<Ported>,
+    /// Whether the function at an address is Thumb code: `rom_calls::thumb`. Only the interpreter fallback asks, as a direct call names no mode.
+    pub thumb: fn(u32) -> Option<bool>,
     /// Runtime DMA copies from ROM into RAM (`(dst, end, src)`), so dynamically loaded ARM code dispatches to its ported ROM address.
     cpu_copies: std::cell::RefCell<Vec<(usize, [u8; 32], Option<(Ported, u32)>)>>,
     copied_code: Vec<(u32, u32, u32)>,
@@ -126,6 +138,19 @@ pub struct Gba {
 
 fn place(a: u32) -> Option<usize> {
     let at = a as usize;
+    if NDS {
+        return Some(match a >> 24 {
+            1 => ITCM + (at & 0x7FFF),
+            2 => at & (EWRAM - 1),
+            3 => EWRAM + (at & 0x7FFF),
+            4 if at & 0xFF_FFFF < 0x2000 => IO + (at & 0x1FFF),
+            4 if at & 0xFF_FFE0 == 0x10_0000 => IO + 0x2000 + (at & 0x1F),
+            5 => PALETTE + (at & 0x7FF),
+            6 => VIDEO.iter().find(|v| a.wrapping_sub(v.0) < v.1).map(|v| VRAM + v.2 + (a - v.0) as usize)?,
+            7 => OAM + (at & 0x7FF),
+            _ => return None,
+        });
+    }
     Some(match a >> 24 {
         2 => at & (EWRAM - 1),
         3 => EWRAM + (at & 0x7FFF),
@@ -139,6 +164,18 @@ fn place(a: u32) -> Option<usize> {
 }
 
 fn address(p: usize) -> u32 {
+    if NDS {
+        return match p {
+            p if p < EWRAM => 0x0200_0000 + p as u32,
+            p if p < ITCM => 0x0300_0000 + (p - EWRAM) as u32,
+            p if p < IO => 0x01FF_8000 + (p - ITCM) as u32,
+            p if p < IO + 0x2000 => 0x0400_0000 + (p - IO) as u32,
+            p if p < PALETTE => 0x0410_0000 + (p - IO - 0x2000) as u32,
+            p if p < VRAM => 0x0500_0000 + (p - PALETTE) as u32,
+            p if p < OAM => { let v = VIDEO.iter().rev().find(|v| p - VRAM >= v.2).unwrap(); v.0 + (p - VRAM - v.2) as u32 }
+            p => 0x0700_0000 + (p - OAM) as u32,
+        };
+    }
     (match p {
         p if p < EWRAM => 0x0200_0000 + p,
         p if p < IO => 0x0300_0000 + p - EWRAM,
@@ -154,14 +191,26 @@ fn is_hardware(p: usize) -> bool { (IO..PALETTE).contains(&p) || p >= SAVE }
 
 impl Gba {
     /// `rom` is the whole file. A program for the link cable (`base` 0x02000000) is in RAM, a cartridge (0x08000000) is not.
+    /// For the DS it is the memory after the start, which the pipeline writes: address, length and bytes of each part, filled up to 4.
     pub fn new(rom: Vec<u8>, base: u32, ported: fn(u32) -> Option<Ported>) -> Gba {
         let mut memory = vec![0; ALL];
-        let in_ram = base == 0x0200_0000;
-        if in_ram {
+        let in_ram = NDS || base == 0x0200_0000;
+        let mut parts = Vec::new();
+        if NDS {
+            let word = |at: usize| rom.get(at..at + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+            let mut from = 0;
+            while let (Some(a), Some(n)) = (word(from), word(from + 4)) {
+                let (n, p) = (n as usize, place(a).expect("a part of the program is where no memory is"));
+                let bytes = &rom[from + 8..from + 8 + n];
+                memory[p..p + n].copy_from_slice(bytes);
+                parts.push((a, bytes.to_vec()));
+                from += 8 + n.next_multiple_of(4);
+            }
+        } else if in_ram {
             let n = rom.len().min(EWRAM);
             memory[..n].copy_from_slice(&rom[..n]);
         }
-        Gba { arm7: Arm7::default(), trace: None, trace_frame: 1, trace_function: 0, recent: [0; 16], cursor: 0, beside: None, clock: Cell::new(0), next: u64::MAX, serving: 0, serial: false, pointed: Cell::new(false), rom: if in_ram { Vec::new() } else { rom }, memory, sp: STACK, back: None, flags: 0, kept: [0; 13], ported, cpu_copies: Default::default(), copied_code: Vec::new(), hardware: None, test: None }
+        Gba { arm7: Arm7::default(), trace: None, trace_frame: 1, trace_function: 0, recent: [0; 16], cursor: 0, beside: None, clock: Cell::new(0), next: u64::MAX, serving: 0, serial: false, pointed: Cell::new(false), rom: if in_ram { Vec::new() } else { rom }, parts, overlays: Vec::new(), memory, sp: STACK, back: None, flags: 0, kept: [0; 13], ported, thumb: |_| None, cpu_copies: Default::default(), copied_code: Vec::new(), hardware: None, test: None }
     }
 
     // Total bus cycles, including the transfer itself. A 32-bit Game Pak
@@ -302,7 +351,7 @@ impl Gba {
                 return if size == 4 { part(a) | part(a + 2) << 16 } else { part(a & !1) >> ((a & 1) * 8) & ((1 << (size * 8)) - 1) };
             }
         }
-        if (0x0800_0000..0x0E00_0000).contains(&a) {
+        if !NDS && (0x0800_0000..0x0E00_0000).contains(&a) {
             if (0x0800_00C4..=0x0800_00C9).contains(&a) {
                 if let Some(b) = &self.beside {
                     if let Some(first) = b.gpio_read(a - 0x0800_0000) {
@@ -337,7 +386,7 @@ impl Gba {
                 drop(look);
                 self.wrong("The port never ends: it reads memory over and over.".into());
             }
-            if is_hardware(p) {
+            if is_hardware(p) && !(NDS && a & !15 == 0x0400_00E0) { // the DS has room there for numbers to fill memory with: nothing changes it
                 let n = look.polled.entry(a).or_insert(0);
                 *n += 1;
                 if *n > 32 {
@@ -448,7 +497,7 @@ impl Gba {
                 let mut byte = (v >> (i * 8)) as u8;
                 let reg = p + i;
                 // DMAxCNT_H low byte (0xBA/0xC6/0xD2/0xDE): bits 0..4 do not exist on GBA and read as zero.
-                if (IO + 0xBA..=IO + 0xDE).contains(&reg) && (reg - (IO + 0xBA)) % 12 == 0 {
+                if !NDS && (IO + 0xBA..=IO + 0xDE).contains(&reg) && (reg - (IO + 0xBA)) % 12 == 0 {
                     byte &= 0xE0;
                 }
                 self.memory[reg] = byte;
@@ -479,7 +528,7 @@ impl Gba {
         }
         let mut v = v;
         if size == 1 && p >= PALETTE {
-            if p >= VRAM + 0x10000 {
+            if NDS || p >= VRAM + 0x10000 {
                 return; // sprites and their pictures have no single bytes
             }
             p &= !1;
@@ -496,10 +545,10 @@ impl Gba {
         let r = IO + 0xB0 + channel * 12;
         let word = |m: &Gba, p: usize| u32::from_le_bytes(m.memory[p..p + 4].try_into().unwrap());
         let (mut from, mut to, count, control) = (word(self, r), word(self, r + 4), word(self, r + 8) & 0xFFFF, word(self, r + 8) >> 16);
-        if control & 0x8000 == 0 || control & 0x3000 != 0 {
+        if control & 0x8000 == 0 || control & if NDS { 0x3800 } else { 0x3000 } != 0 {
             return;
         }
-        let n = match (channel, count) { (3, 0) => 0x10000, (3, n) => n, (_, n) if n & 0x3FFF != 0 => n & 0x3FFF, _ => 0x4000 };
+        let n = match (channel, count) { _ if NDS => match count | (control & 0x1F) << 16 { 0 => 0x20_0000, n => n }, (3, 0) => 0x10000, (3, n) => n, (_, n) if n & 0x3FFF != 0 => n & 0x3FFF, _ => 0x4000 };
         self.copy(&mut from, &mut to, n, control);
         self.memory[r + 11] &= 0x7F;
         if let Some(mut b) = self.beside.take() {
@@ -680,8 +729,9 @@ impl Gba {
 
     /// What the processor's own instructions do at an address that does not fit the size: they turn the bytes of the number around, or write to the place before it.
     /// `lift.rs` writes these. Some games count on it, one to find out whether it runs from a copied cartridge.
-    pub fn load16(&self, a: impl Word) -> u32 { let a = a.word(); self.load(a, 2).rotate_right((a & 1) * 8) }
-    pub fn load16s(&self, a: impl Word) -> u32 { let a = a.word(); if a & 1 == 0 { self.load(a, 2) as u16 as i16 as u32 } else { self.load(a, 1) as u8 as i8 as u32 } }
+    /// The DS's main processor only turns whole words. For halves the lowest bit of the address does not count.
+    pub fn load16(&self, a: impl Word) -> u32 { let a = a.word(); if NDS { return self.load(a, 2) } self.load(a, 2).rotate_right((a & 1) * 8) }
+    pub fn load16s(&self, a: impl Word) -> u32 { let a = a.word(); if NDS || a & 1 == 0 { self.load(a, 2) as u16 as i16 as u32 } else { self.load(a, 1) as u8 as i8 as u32 } }
     pub fn load32(&self, a: impl Word) -> u32 { let a = a.word(); self.load(a, 4).rotate_right((a & 3) * 8) }
     pub fn store16(&mut self, a: impl Word, v: impl Word) { self.store(a.word(), v.word(), 2) }
     pub fn store32(&mut self, a: impl Word, v: impl Word) { self.store(a.word(), v.word(), 4) }
@@ -708,9 +758,31 @@ impl Gba {
         tail.iter().chain(head).copied().filter(|a| *a != 0)
     }
 
+    /// Puts an overlay of a DS into memory, in the place of those that are there. `file` has its address, its length and its bytes.
+    pub fn overlay(&mut self, number: u32, file: &[u8]) {
+        let word = |at: usize| u32::from_le_bytes(file[at..at + 4].try_into().unwrap());
+        let (a, n) = (word(0), word(4));
+        let (p, bytes) = (place(a).expect("the overlay is where no memory is"), &file[8..8 + n as usize]);
+        self.memory[p..p + n as usize].copy_from_slice(bytes);
+        let parts = &mut self.parts;
+        self.overlays.retain(|x| {
+            let stays = x.0 + x.1 <= a || a + n <= x.0;
+            if !stays { parts.retain(|p| p.0 != x.0); }
+            stays
+        });
+        self.overlays.push((a, n, number));
+        self.parts.push((a, bytes.to_vec()));
+    }
+
+    /// The lists in rom_calls know a function of an overlay by a number of its own. This is that number, by the overlays that are there now. The pipeline's roms.rs has the same rule.
+    #[inline]
+    fn number(&self, a: u32) -> u32 {
+        self.overlays.iter().find(|x| a.wrapping_sub(x.0) < x.1).map_or(a, |x| (64 + x.2) << 22 | a & 0x3F_FFFF)
+    }
+
     #[inline]
     fn mapped_with_origin(&self, a: u32) -> Option<(Ported, (u32, u32, u32))> {
-        if let Some(f) = (self.ported)(a) {
+        if let Some(f) = (self.ported)(self.number(a)) {
             return Some((f, (0, 0, 0)));
         }
         if self.beside.is_none() || !matches!(a >> 24, 2 | 3) {
@@ -779,7 +851,18 @@ impl Gba {
         self.mapped(a)
     }
 
+    /// The address with bit 0 set when the function is known to be Thumb code, also where the program copied it to.
+    fn with_mode(&self, raw: u32) -> u32 {
+        let a = raw & !1;
+        let known = (self.thumb)(self.number(a)).or_else(|| {
+            let &(d, _, s) = self.copied_code.iter().rev().find(|&&(d, e, _)| a >= d && a < e)?;
+            (self.thumb)(s + (a - d))
+        });
+        raw | (known == Some(true)) as u32
+    }
+
     fn try_fallback(&mut self, raw: u32, arguments: &[u32], sp: u32) -> Option<u64> {
+        let raw = self.with_mode(raw);
         let fb = {
             let mut b = self.beside.take()?;
             let fb = b.fallback(raw);
@@ -870,18 +953,28 @@ impl Gba {
     /// A pointer to one of these bridges in RAM means the function 4 bytes on.
     pub fn over(&self, function: u32, bridges: &[u32]) -> u32 { if bridges.contains(&(function & !1)) { (function & !1) + 4 } else { function } }
 
+    /// The bytes of the DS program as they are in the cartridge.
+    fn part(&self, a: u32, size: usize) -> Option<u32> {
+        let (from, bytes) = self.parts.iter().find(|x| (a.wrapping_sub(x.0) as usize) < x.1.len())?;
+        let at = (a - from) as usize;
+        Some(bytes.get(at..at + size)?.iter().rev().fold(0, |v, b| v << 8 | *b as u32))
+    }
+
     /// Where a function pointer leads: some point to code that only jumps on.
     pub fn real(&self, mut function: u32) -> u32 {
         self.pointed.set(true);
         // Resolving a target inspects the image. These are host lookups,
         // not data bus accesses executed by the guest.
         let inspect = |a: u32, size: usize| {
+            if NDS {
+                return self.part(a, size).unwrap_or(0);
+            }
             let at = (a & 0x01ff_ffff) as usize;
             self.rom.get(at..at+size).map_or(0,|b|b.iter().rev().fold(0,|v,b|v<<8 | *b as u32))
         };
         for _ in 0..4 {
             let a = function & !3;
-            if !(0x0800_0000..0x0E00_0000).contains(&a) {
+            if if NDS { self.part(a, 4).is_none() } else { !(0x0800_0000..0x0E00_0000).contains(&a) } {
                 break;
             }
             let (one, two) = (inspect(a, 4), inspect(a + 4, 4));
@@ -921,7 +1014,7 @@ impl Gba {
             && a.abs_diff(self.arm7.pc) < 0x10000
             && (0x0800_0000..0x0e00_0000).contains(&a);
         let mut arguments = [0; 20];
-        let list = takes(a);
+        let list = takes(self.number(a));
         for (to, &(stack, at, size)) in arguments.iter_mut().zip(list) {
             let v = if stack { self.peek(sp + at as u32, 4) } else { registers.get(at as usize).copied().unwrap_or(0) };
             *to = if size < 4 { v & ((1 << (size * 8)) - 1) } else { v };
@@ -958,6 +1051,9 @@ impl Gba {
                 self.kept = outer_kept;
                 return result;
             }
+            // A direct call (bl) cannot change the mode, so a function that recovery missed has its caller's. A pointer has it in bit 0.
+            let unknown = !pointed && (self.thumb)(self.number(a)).is_none();
+            let function = function | (unknown && (self.thumb)(self.number(self.trace_function)) == Some(true)) as u32;
             if let Some(r) = self.try_fallback(function, reg_args, sp) {
                 self.kept = old_kept;
                 return self.back.take().unwrap_or(r);
@@ -989,6 +1085,21 @@ impl Gba {
         let a = |i: usize| arguments.get(i).copied().unwrap_or(0);
         let mut out = [0; 3];
         self.pass();
+        // The DS has other numbers for the same functions. Below are those of the GBA. record.c has the same list.
+        let n = if !NDS { n } else {
+            match n {
+                3 => return out, // waits for so many turns of a loop
+                4 | 5 | 11 | 12 | 16 | 17 | 20 | 22 | 24 => n,
+                6 => 2,
+                9 => 6,
+                13 => 8,
+                14 => {
+                    let sum = (0..a(2)).fold(a(0) & 0xFFFF, |sum, i| (0..8).fold(sum ^ self.load(a(1) + i, 1), |v, _| if v & 1 != 0 { v >> 1 ^ 0xA001 } else { v >> 1 }));
+                    return [sum, 0, 0];
+                }
+                _ => panic!("The BIOS function 0x{n:x} of the DS is not there yet."),
+            }
+        };
         match n {
             0 if self.beside.is_some() => resume_unwind(Box::new(Reset)),
             // Clear memory: one bit for each part. The stack's end stays.
@@ -1403,7 +1514,7 @@ impl Gba {
                 self.wrong(format!("The port calls {} with 0x{:x} in register r{r}, the original with 0x{w:x}.", Gba::name(a), self.kept[r]));
             }
         }
-        let known = (self.ported)(a).is_some() || a < 256;
+        let known = (self.ported)(self.number(a)).is_some() || a < 256;
         if known && arguments.len() < want.len() {
             self.wrong(format!("The port calls {} with {} arguments. It takes {}.", Gba::name(a), arguments.len(), want.len()));
         }
@@ -1471,12 +1582,23 @@ pub struct Check {
     base: u32,
     records: Vec<u8>,
     ported: fn(u32) -> Option<Ported>,
+    folder: std::path::PathBuf,
+    overlays: Vec<(u32, Vec<u8>)>,
 }
 
 impl Check {
     pub fn new(rom: &str, base: u32, records: &str, ported: fn(u32) -> Option<Ported>) -> Check {
         let read = |p: &str| std::fs::read(p).unwrap_or_else(|e| panic!("{p}: {e}"));
-        Check { rom: read(rom), base, records: read(records), ported }
+        Check { rom: read(rom), base, records: read(records), ported, folder: std::path::Path::new(rom).with_file_name(""), overlays: Vec::new() }
+    }
+
+    /// With these overlays of a DS in memory. Their files are next to the program.
+    pub fn overlays(mut self, numbers: &[u32]) -> Check {
+        self.overlays = numbers.iter().map(|n| {
+            let file = self.folder.join(format!("ov{n:03}.arm9"));
+            (*n, std::fs::read(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display())))
+        }).collect();
+        self
     }
 
     /// Run the port with every set of inputs. `result` is how many bytes the function returns.
@@ -1490,7 +1612,8 @@ impl Check {
         let data = std::sync::Arc::new(self.records[at..at + 8 + word(at + 4) as usize].to_vec());
         assert!(cases > 0, "there are no records of {name}");
         let mut m = Gba::new(self.rom, self.base, self.ported);
-        let clean: Vec<u8> = if self.base == 0x0200_0000 { m.memory[..EWRAM].to_vec() } else { Vec::new() };
+        self.overlays.iter().for_each(|(n, file)| m.overlay(*n, file));
+        let clean: Vec<u8> = if NDS { m.memory[..IO].to_vec() } else if self.base == 0x0200_0000 { m.memory[..EWRAM].to_vec() } else { Vec::new() };
         let mut known = vec![false; ALL];
         for case in 0..cases {
             let mut t = Replay { data: data.clone(), at: from, number: 0, lowest: 0, known, touched: Vec::new(), before: Default::default(), stack: Vec::new(), look: Default::default(), done: Vec::new(), r3: 0, loose, wrong: Default::default() };

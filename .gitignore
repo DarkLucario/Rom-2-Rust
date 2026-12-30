@@ -55,6 +55,7 @@ target/
 /headless/3ds/azahar/
 /headless/ps2/pcsx2/
 /headless/ps2/libs/
+/headless/xbox/xbased/
 *.part/
 # made while the pipeline runs
 .rom2rust/

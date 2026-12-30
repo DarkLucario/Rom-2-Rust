@@ -8,6 +8,22 @@ fn is_concrete_fn_spec(spec: N<'_>) -> bool {
         && spec.inner().iter().any(|c| c.kind == "CompoundStmt")
 }
 
+/// Each version of a class template has its own name, the one that `Box<int>` gets where it is used.
+fn spec_name(node: N<'_>) -> String {
+    fn arguments(n: N<'_>, out: &mut Vec<String>) {
+        for a in n.inner().iter().filter(|a| a.kind == "TemplateArgument") {
+            match a.value {
+                Some(v) => out.push(v.to_owned()),
+                None if !a.plain_type().is_empty() => out.push(a.plain_type().to_owned()),
+                None => arguments(a, out),
+            }
+        }
+    }
+    let mut all = Vec::new();
+    arguments(node, &mut all);
+    format!("{}_{}", ident(node.name()), types::mangle_template_type(&all.join(", ")))
+}
+
 /// Pre-indexes concrete template instantiations emitted by clang++ so call sites resolve directly to Rust names.
 pub fn index_instantiations<'a>(root: N<'a>, ctx: &mut Ctx<'a>) {
     for node in walk(root) {
@@ -21,8 +37,7 @@ pub fn index_instantiations<'a>(root: N<'a>, ctx: &mut Ctx<'a>) {
                 }
             }
         } else if node.kind == "ClassTemplateSpecializationDecl" && node.complete && !node.name().is_empty() {
-            let sig = types::mangle_template_type(node.plain_type());
-            let name = format!("{}_{sig}", ident(node.name()));
+            let name = spec_name(node);
             if !node.id.is_empty() {
                 ctx.template_names.insert(node.id, name);
             }
@@ -38,8 +53,7 @@ pub fn draft_class_template<'a>(node: N<'a>, ctx: &mut Ctx<'a>) {
 }
 
 pub fn draft_class_spec<'a>(node: N<'a>, ctx: &mut Ctx<'a>) {
-    let fallback = format!("{}_{}", ident(node.name()), types::mangle_template_type(node.plain_type()));
-    let name = ctx.template_names.get(node.id).cloned().unwrap_or(fallback);
+    let name = ctx.template_names.get(node.id).cloned().unwrap_or_else(|| spec_name(node));
     class::draft_class_as(node, &name, ctx);
 }
 
@@ -84,7 +98,7 @@ pub fn draft_lambda<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<String, String
         }
     }
 
-    let mut bctx = Ctx::new();
+    let mut bctx = ctx.child();
     bctx.indent = 0;
     bctx.ref_locals = ctx.ref_locals.clone();
     bctx.mut_locals = ctx.mut_locals.clone();

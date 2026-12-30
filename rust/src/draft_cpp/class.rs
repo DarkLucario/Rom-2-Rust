@@ -1,5 +1,5 @@
 //! Phase 3: C++ classes, fields, methods, constructors, destructors (`Drop`), operators, and `new`/`delete`.
-use super::{Ctx, dispatch, expr, fn_has_throw, stmt, types};
+use super::{Ctx, dispatch, expr, fn_has_throw, known, stmt, types};
 use crate::ast::N;
 use crate::types::ident;
 
@@ -39,8 +39,16 @@ pub fn draft_class<'a>(node: N<'a>, ctx: &mut Ctx<'a>) {
 pub fn draft_class_as<'a>(node: N<'a>, rust_raw_name: &str, ctx: &mut Ctx<'a>) {
     let name = ident(rust_raw_name);
     if !ctx.emitted.insert(format!("class:{name}")) {
+        if node.name().is_empty() {
+            ctx.deferred.push((name, "unnamed member of several versions of a template".into()));
+        }
         return;
     }
+    // What it has in it without a name gets one, and is written first.
+    for k in node.inner().iter().filter(|k| k.kind == "CXXRecordDecl" && k.complete && k.name().is_empty()) {
+        draft_class_as(k, &known::unnamed_record(k), ctx);
+    }
+    let union = node.tag == "union";
 
     // Collect base classes and virtual methods (Phase 4).
     let base_names: Vec<String> = node
@@ -72,16 +80,22 @@ pub fn draft_class_as<'a>(node: N<'a>, rust_raw_name: &str, ctx: &mut Ctx<'a>) {
         let bfield = format!("base_{}", b.rsplit("::").next().unwrap_or(b));
         fields.push((bfield, b.clone()));
     }
-    for k in node.inner() {
-        if k.kind == "FieldDecl" && !k.name().is_empty() {
-            let fname = ident(k.name());
-            let fty = types::map_cpp_type(k.plain_type(), ctx);
-            fields.push((fname, fty));
+    let mut own = std::collections::HashMap::new();
+    for (fname, k) in known::fields_of(node) {
+        let fty = types::map_cpp_type(k.plain_type(), ctx);
+        let fty = if union && !known::is_plain(&fty) { format!("std::mem::ManuallyDrop<{fty}>") } else { fty };
+        if let Some(value) = known::own_value(k) {
+            own.insert(fname.clone(), value);
         }
+        fields.push((fname, fty));
     }
 
     ctx.push("#[repr(C)]");
-    if !has_own_vtable && !base_has_vtable {
+    if union {
+        // Written by hand below.
+    } else if !own.is_empty() {
+        ctx.push("#[derive(Debug, Clone)]");
+    } else if !has_own_vtable && !base_has_vtable {
         ctx.push("#[derive(Debug, Clone, Default)]");
     } else {
         ctx.push("#[derive(Debug, Clone)]");
@@ -89,7 +103,7 @@ pub fn draft_class_as<'a>(node: N<'a>, rust_raw_name: &str, ctx: &mut Ctx<'a>) {
     if fields.is_empty() {
         ctx.push(format!("pub struct {name};"));
     } else {
-        ctx.push(format!("pub struct {name} {{"));
+        ctx.push(format!("pub {} {name} {{", if union { "union" } else { "struct" }));
         ctx.indent += 1;
         for (fname, fty) in &fields {
             ctx.push(format!("pub {fname}: {fty},"));
@@ -98,6 +112,14 @@ pub fn draft_class_as<'a>(node: N<'a>, rust_raw_name: &str, ctx: &mut Ctx<'a>) {
         ctx.push("}");
     }
     ctx.push("");
+
+    if union && !fields.is_empty() {
+        ctx.push(format!("impl Clone for {name} {{ fn clone(&self) -> Self {{ unsafe {{ std::ptr::read(self) }} }} }}"));
+        ctx.push(format!("impl std::fmt::Debug for {name} {{ fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {{ f.write_str(\"{name}\") }} }}"));
+    }
+    if (union && !fields.is_empty()) || !own.is_empty() {
+        draft_default(&name, &fields, &own, union, ctx);
+    }
 
     // Emit base-class accessor helpers (and Deref/DerefMut for single inheritance so `self.base_field` works directly).
     if !base_names.is_empty() {
@@ -132,10 +154,10 @@ pub fn draft_class_as<'a>(node: N<'a>, rust_raw_name: &str, ctx: &mut Ctx<'a>) {
         }
         match k.kind {
             "CXXConstructorDecl" => {
-                if let Some(lines) = draft_ctor(k, &name, &fields, ctor_index, has_own_vtable, ctx) {
+                if let Some(lines) = draft_ctor(k, &name, &fields, &own, union, ctor_index, has_own_vtable, ctx) {
                     method_lines.extend(lines);
-                    ctor_index += 1;
                 }
+                ctor_index += 1;
             }
             "CXXDestructorDecl" => {
                 if k.inner().iter().any(|c| c.kind == "CompoundStmt") {
@@ -167,10 +189,50 @@ pub fn draft_class_as<'a>(node: N<'a>, rust_raw_name: &str, ctx: &mut Ctx<'a>) {
     ctx.drafted.push(rust_raw_name.to_owned());
 }
 
+/// What an object holds when nothing else is said: the values that the class gives, and zeros.
+fn draft_default<'a>(name: &str, fields: &[(String, String)], own: &std::collections::HashMap<String, N<'a>>, union: bool, ctx: &mut Ctx<'a>) {
+    let mut set = Vec::new();
+    for (fname, fty) in fields {
+        let Some(value) = own.get(fname) else { continue };
+        match expr::draft_expr(value, ctx) {
+            Ok(v) => set.push((fname.clone(), wrap(fty, v.replace("self.", "this.")))),
+            Err(reason) => {
+                ctx.deferred.push((format!("{name}::{fname}"), reason));
+                return;
+            }
+        }
+    }
+    ctx.push(format!("impl Default for {name} {{"));
+    ctx.push("    fn default() -> Self {");
+    if union {
+        ctx.push("        let mut this: Self = unsafe { std::mem::zeroed() };");
+    } else {
+        ctx.push("        let mut this = Self {");
+        for (fname, fty) in fields {
+            // One value may use another, so these are set below, in their order.
+            ctx.push(format!("            {fname}: {},", if fname == "vptr" { "std::ptr::null()".into() } else { types::default_value_for(fty) }));
+        }
+        ctx.push("        };");
+    }
+    for (fname, value) in set {
+        ctx.push(format!("        this.{fname} = {value};"));
+    }
+    ctx.push("        this");
+    ctx.push("    }");
+    ctx.push("}");
+    ctx.push("");
+}
+
+fn wrap(ty: &str, value: String) -> String {
+    if ty.starts_with("std::mem::ManuallyDrop<") { format!("std::mem::ManuallyDrop::new({value})") } else { value }
+}
+
 fn draft_ctor<'a>(
     node: N<'a>,
     class_name: &str,
     fields: &[(String, String)],
+    own: &std::collections::HashMap<String, N<'a>>,
+    union: bool,
     ctor_index: usize,
     has_vtable: bool,
     ctx: &mut Ctx<'a>,
@@ -196,11 +258,31 @@ fn draft_ctor<'a>(
             .map(|f| f.name())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| ci.name());
-        if let Some(val) = ci.inner().first()
-            && !field_name.is_empty()
-        {
-            if let Ok(rs) = expr::draft_expr(val, ctx) {
-                inits.insert(ident(field_name), rs);
+        let base = ci.part("baseInit").first().map(|b| known::base_field(&types::map_cpp_type(b.plain_type(), ctx)));
+        let unnamed = ci.part("anyInit").first().and_then(|f| ctx.known.fields.get(f.id)).map(|f| f.name.clone());
+        let field_name = base.or(unnamed).unwrap_or_else(|| ident(field_name));
+        // The class's own value is used below, as for a constructor that says nothing.
+        let Some(val) = ci.inner().first().filter(|v| v.kind != "CXXDefaultInitExpr" && !field_name.is_empty()) else { continue };
+        let known = fields.iter().any(|f| f.0 == field_name);
+        match expr::draft_expr(val, ctx) {
+            Ok(rs) if known => { inits.insert(field_name, rs); }
+            result => {
+                let reason = result.err().unwrap_or_else(|| "sets a member of an unnamed member".into());
+                ctx.deferred.push((format!("{class_name}::{class_name}"), format!("{field_name}: {reason}")));
+                ctx.leave_fn_scope(saved);
+                return None;
+            }
+        }
+    }
+    for (fname, value) in own {
+        if !inits.contains_key(fname) && !union {
+            match expr::draft_expr(value, ctx) {
+                Ok(rs) => { inits.insert(fname.clone(), rs); }
+                Err(reason) => {
+                    ctx.deferred.push((format!("{class_name}::{class_name}"), format!("{fname}: {reason}")));
+                    ctx.leave_fn_scope(saved);
+                    return None;
+                }
             }
         }
     }
@@ -208,6 +290,14 @@ fn draft_ctor<'a>(
     let mut out = Vec::new();
     let pad = "    ".repeat(ctx.indent + 1);
     out.push(format!("{pad}pub fn {fn_name}({}) -> Self {{", params.join(", ")));
+    if union {
+        out.push(format!("{pad}    let mut this = Self::default();"));
+        for (fname, fty) in fields {
+            if let Some(value) = inits.get(fname) {
+                out.push(format!("{pad}    this.{fname} = {};", wrap(fty, value.clone())));
+            }
+        }
+    } else {
     out.push(format!("{pad}    let mut this = Self {{"));
     for (fname, fty) in fields {
         let val = if fname == "vptr" && has_vtable {
@@ -220,18 +310,22 @@ fn draft_ctor<'a>(
         out.push(format!("{pad}        {fname}: {val},"));
     }
     out.push(format!("{pad}    }};"));
+    }
 
     if let Some(body) = node.inner().iter().find(|k| k.kind == "CompoundStmt")
         && !body.inner().is_empty()
     {
-        let mut bctx = Ctx::new();
+        let mut bctx = ctx.child();
         bctx.indent = ctx.indent + 2;
         bctx.ref_locals = ctx.ref_locals.clone();
         bctx.current_class = Some(class_name.to_owned());
-        if stmt::draft_compound(body, &mut bctx).is_ok() {
-            for line in bctx.out {
-                out.push(line.replace("self.", "this."));
-            }
+        if let Err(reason) = stmt::draft_compound(*body, &mut bctx) {
+            ctx.deferred.push((format!("{class_name}::{class_name}"), reason));
+            ctx.leave_fn_scope(saved);
+            return None;
+        }
+        for line in known::guarded(*body, ctx.indent + 2, bctx.out, ctx) {
+            out.push(line.replace("self.", "this."));
         }
     }
     out.push(format!("{pad}    this"));
@@ -246,14 +340,15 @@ fn draft_dtor<'a>(node: N<'a>, class_name: &str, ctx: &mut Ctx<'a>) {
         None => return,
     };
     let saved = ctx.enter_fn_scope(Some(class_name.to_owned()), false, false);
-    let mut bctx = Ctx::new();
+    let mut bctx = ctx.child();
     bctx.indent = ctx.indent + 2;
     bctx.current_class = Some(class_name.to_owned());
     match stmt::draft_compound(body, &mut bctx) {
         Ok(()) => {
             ctx.push(format!("impl Drop for {class_name} {{"));
             ctx.push("    fn drop(&mut self) {");
-            ctx.out.extend(bctx.out);
+            let lines = known::guarded(body, ctx.indent + 2, bctx.out, ctx);
+            ctx.out.extend(lines);
             ctx.push("    }");
             ctx.push("}");
             ctx.push("");
@@ -295,7 +390,7 @@ fn draft_method<'a>(node: N<'a>, class_name: &str, ctx: &mut Ctx<'a>) -> Option<
         params.push(format!("{pname}: {pty}"));
     }
 
-    let mut bctx = Ctx::new();
+    let mut bctx = ctx.child();
     bctx.indent = ctx.indent + 2;
     bctx.ref_locals = ctx.ref_locals.clone();
     bctx.current_class = Some(class_name.to_owned());
@@ -318,7 +413,7 @@ fn draft_method<'a>(node: N<'a>, class_name: &str, ctx: &mut Ctx<'a>) -> Option<
                 format!("{pad}pub fn {fn_name}({}) -> {ret_ty} {{", params.join(", "))
             };
             out.push(sig);
-            out.extend(bctx.out);
+            out.extend(known::guarded(*body, ctx.indent + 2, bctx.out, ctx));
             if throwing && is_void {
                 out.push(format!("{pad}    Ok(())"));
             }
@@ -335,10 +430,7 @@ fn draft_method<'a>(node: N<'a>, class_name: &str, ctx: &mut Ctx<'a>) -> Option<
 pub fn draft_member_call<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<String, String> {
     let kids = node.inner();
     let callee = kids.first().ok_or("empty CXXMemberCallExpr")?;
-    let mut args = Vec::new();
-    for a in &kids[1..] {
-        args.push(expr::draft_expr(a, ctx)?);
-    }
+    let args = expr::arguments(callee,&kids[1..],ctx)?;
     if callee.kind == "MemberExpr" {
         let base = callee.inner().first().ok_or("empty MemberExpr callee")?;
         let base_rs = expr::draft_expr(base, ctx)?;
@@ -375,9 +467,14 @@ pub fn draft_operator_call<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<String,
         .map(|r| r.name())
         .or(callee.name)
         .unwrap_or("operator()");
+    let target = callee.refers();
+    let object = usize::from(target.is_some_and(|t| t.kind == "CXXMethodDecl"));
     let mut args = Vec::new();
-    for a in &kids[1..] {
-        args.push(expr::draft_expr(a, ctx)?);
+    for (i, a) in kids[1..].iter().enumerate() {
+        args.push(match target {
+            Some(t) if a.kind == "CXXDefaultArgExpr" && a.inner().is_empty() && i >= object => known::default_argument(t.id, i - object, ctx)?,
+            _ => expr::draft_expr(a, ctx)?,
+        });
     }
     // Common built-in-like ops for standard types (e.g. `fn(5)` on lambdas or `a + b`).
     if op_str == "operator()" && !args.is_empty() {
@@ -438,10 +535,23 @@ pub fn draft_construct<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<String, Str
             _ => {}
         }
     }
-    let mut args = Vec::new();
-    for k in node.inner() {
-        args.push(expr::draft_expr(k, ctx)?);
+    let given = match node.inner() {
+        [given @ .., last] if last.kind == "CXXDefaultArgExpr" && last.plain_type().contains("std::allocator<") => given,
+        given => given,
+    };
+    let found = known::constructors(node, ctx);
+    let args = known::construct_arguments(given, &found, ctx)?;
+    let library = node.plain_type().contains("std::");
+    if !library && let [(_, ctor), ..] = found.as_slice() && ctor.is_implicit && let [arg] = args.as_slice() {
+        // Only copying and moving take something and are made by the compiler.
+        return Ok(if ctor.qual.contains("&&") { arg.clone() } else { format!("({arg}).clone()") });
     }
+    let mut places: Vec<_> = found.iter().filter(|(_, c)| !c.is_defaulted || !args.is_empty()).filter_map(|(at, _)| *at).collect();
+    places.dedup();
+    let new = match places.as_slice() {
+        [at] if !library && *at > 0 => format!("new_{at}"),
+        _ => "new".to_owned(),
+    };
     if let [arg] = args.as_slice() {
         if ty == "&'static str" || ty.starts_with('[') || ty.starts_with("Option<Box<") {
             return Ok(arg.clone());
@@ -450,12 +560,12 @@ pub fn draft_construct<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<String, Str
             return Ok(format!("String::from({arg})"));
         }
     }
-    if args.is_empty() {
+    if args.is_empty() && (library || places.is_empty()) {
         Ok(types::default_value_for(&ty))
     } else if ty.contains('<') || ty.starts_with('[') {
-        Ok(format!("<{ty}>::new({})", args.join(", ")))
+        Ok(format!("<{ty}>::{new}({})", args.join(", ")))
     } else {
-        Ok(format!("{ty}::new({})", args.join(", ")))
+        Ok(format!("{ty}::{new}({})", args.join(", ")))
     }
 }
 

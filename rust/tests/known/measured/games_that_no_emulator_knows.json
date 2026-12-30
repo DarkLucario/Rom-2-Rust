@@ -1,7 +1,7 @@
 {
   "emulate game.sfc": [
     1,
-    "Check failed: Give the ROM first. It can be a file with one of these endings: .gba .nds .iso .cso .pbp .3ds .cci .cxi .3dsx .chd .zso\n",
+    "Check failed: Give the ROM first. It can be a file with one of these endings: .gba .nds .iso .cso .pbp .3ds .cci .cxi .3dsx .chd .zso .xiso\n",
     ""
   ],
   "emulate game.gba --out x": [

@@ -359,6 +359,9 @@ fn a_ds_game_with_an_encrypted_start() {
     let rom = ds_rom(&[noise(&mut Chance::new(1), 0x800), code].concat(), 0x02000000, &[], 0x02000800);
     assert!(error(roms::nds(&rom)).contains("encrypted"));
     assert!(relatives::fingerprints(&rom, "nds").unwrap().len() >= 5);
+    let mut readable = rom.clone(); // random numbers between the BIOS calls, with the mark of a start that is not encrypted
+    readable[0x4000..0x4008].copy_from_slice(&words(&[0xE7FF_DEFF; 2]));
+    assert!(roms::nds(&readable).is_ok());
 }
 
 #[test]

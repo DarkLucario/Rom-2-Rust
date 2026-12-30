@@ -90,7 +90,7 @@ fn run_fixture(inspect: bool) {
     assert!(report.contains("Pictures at the same frame: 10 matched"), "{report}");
     assert!(!report.contains("io first differs at byte 0x4 ("), "{report}");
     assert!(!report.contains("ewram first differs"), "{report}");
-    assert!(report.contains("First cycle mismatch at store null."), "{report}");
+    assert!(report.contains("All sampled stores match in cycle."), "{report}");
     assert!(report.contains("No difference in ") && report.contains("observed EWRAM writes within the trace limit."), "{report}");
     assert!(report.contains("observed IO or video writes within the trace limit."), "{report}");
     assert!(!report.contains("PCM difference"), "{report}");
@@ -106,7 +106,7 @@ fn run_fixture(inspect: bool) {
             .all(|c| c["passed"] == true)
     );
     let probe = rom2rust::cards::read_json(&cards.join(".rom2rust/probe.json")).unwrap();
-    assert_eq!(probe["trials"].as_array().unwrap().len(), 3);
+    assert_eq!(probe["trials"].as_array().unwrap().len(), 6); // the configured route and five explorations
     assert!(probe["entries"].as_u64().unwrap() > 0);
     assert!(probe["linked"].as_u64().unwrap() > 0, "{probe}");
     assert!(

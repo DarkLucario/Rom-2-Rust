@@ -1,7 +1,7 @@
 {
   "split @orig @cards": [
     0,
-    "types     nothing to do: the pipeline writes them (1 header cards skipped)\nlogic     0/4 done (matches the original), about 111 tokens of source\nWork folder: PLACE\\cards\nProgress map for the user (updates itself): PLACE\\cards\\PROGRESS.html\n",
+    "types     nothing to do: the pipeline writes them (1 header cards skipped)\nlogic     0/4 done (matches the original), about 111 tokens of source\ntotal     0/4 done, 4 left, 0 blocked, 0 partially compared\nWork folder: PLACE\\cards\nProgress map for the user (updates itself): PLACE\\cards\\PROGRESS.html\n",
     ""
   ],
   "history @ on": [
@@ -11,7 +11,7 @@
   ],
   "run @cards @toy --models none --at-once 4": [
     0,
-    "TIME  Run: without a model\nTIME  4 cards at once: level-c-001, one-c-001, two-c-001, uses-c-001\nTIME    Done: level-c-001, all 1 functions match the original.\nTIME    Done: one-c-001, all 2 functions match the original.\nTIME    Done: two-c-001, all 2 functions match the original.\nTIME    Done: uses-c-001, all 1 functions match the original.\nTIME    4 cards in N min. comparisons N s, build N s, compare N s, Android N s\nTIME  No cards are left. This run: 4 done, 0 set aside, N hours.\nEvery card had its turn. When none is set aside any more, the last step of the pipeline is to test the whole program: see \"The last step\" in the README.\ntypes     nothing to do: the pipeline writes them (1 header cards skipped)\nlogic     4/4 done (matches the original), about 111 tokens of source\n",
+    "TIME  Run: without a model\nTIME  4 cards at once: level-c-001, one-c-001, two-c-001, uses-c-001\nTIME    Done: level-c-001, all 1 functions match the original.\nTIME    Done: one-c-001, all 2 functions match the original.\nTIME    Done: two-c-001, all 2 functions match the original.\nTIME    Done: uses-c-001, all 1 functions match the original.\nTIME    4 cards in N min. comparisons N s, build N s, compare N s, Android N s\nTIME  No cards are left. This run: 4 done, 0 set aside, N hours.\nEvery card had its turn. When none is set aside any more, the last step of the pipeline is to test the whole program: see \"The last step\" in the README.\ntypes     nothing to do: the pipeline writes them (1 header cards skipped)\nlogic     4/4 done (matches the original), about 111 tokens of source\ntotal     4/4 done, 0 left, 0 blocked, 0 partially compared\n",
     ""
   ],
   "questions": [],
@@ -38,11 +38,11 @@
     "cards/.rom2rust/lock": "e3b0c44298fc",
     "cards/.rom2rust/log.jsonl": "d065bfb375e0",
     "cards/.rom2rust/now.js": "4ae13210814f",
-    "cards/.rom2rust/progress.js": "71b3c9f27a94",
+    "cards/.rom2rust/progress.js": "29ebdccc7e62",
     "cards/.rom2rust/run.lock": "e3b0c44298fc",
     "cards/.rom2rust/run.log": "918ed7fa6400",
     "cards/.rom2rust/status.json": "cde725b2bf81",
-    "cards/PROGRESS.html": "82dce08430e2",
+    "cards/PROGRESS.html": "6d552686df78",
     "cards/START-HERE.md": "905459611aa8",
     "opencode.json": "fe41b4b6e619",
     "orig/all.h": "87fa755e4bfa",

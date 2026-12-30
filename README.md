@@ -45,7 +45,7 @@ Select the project’s existing file under `rom` in the launcher and choose **Re
 | Evidence | What to inspect |
 |---|---|
 | `regression.json` | Two generated cartridges exercise ARM and Thumb stores before processing project cards. An emulator write or memory failure stops conversion. When Arm GNU tools are installed under `tools/arm-gnu-*/bin`, GCC and objcopy independently assemble the synthetic probes and objdump decodes the store instructions. Optional tool failures are reported separately. |
-| `cards/.rom2rust/probe.json` | Counts for the configured route and two deterministic exploration trials up to 600 frames each. The next input sequence depends on the number of new branch targets reached. |
+| `cards/.rom2rust/probe.json` | Counts for the configured route and five deterministic exploration trials up to 1,800 frames each. The next input sequence depends on the number of new branch targets reached. |
 | `cards/.rom2rust/explore.txt` | The most productive exploratory input, kept separate from parity verification. Empty when no trial gained coverage. |
 | `cards/.rom2rust/entry.bin` | Up to 32 captured entry states, prioritising blocked functions on upgrades. Includes registers, six memory areas and a serialized emulator state. The recorder reuses memory and ABI inputs with its controlled return and stack checks. |
 | `cards/.rom2rust/executed.txt` | Linked destinations for recovery. RAM candidates require a unique 64-byte source match. Ghidra still checks alignment, CPU mode and existing code or data ownership. |
@@ -509,6 +509,8 @@ The first line runs all tests, in ten to fifteen minutes. The second runs only o
 |---|---|
 | `wrong_ports`, `comparing` | A right port passes, and 24 deliberate mistakes are caught |
 | `calls`, `recovered` | The same for a small GBA ROM that it builds itself, and what Ghidra finds in small GBA, DS, 3DS, NES and Genesis ROMs |
+| `nds_cpu` | The DS's main processor: 5,000 random instructions leave the same registers, flags and memory as in melonDS. `ROM2RUST_SEED` picks others |
+| `nds_calls` | The same as `calls` for a small DS cartridge: its functions match the original, twelve deliberate mistakes are caught, also in overlays that take turns at the same addresses. The recorder's DS instructions agree with that processor |
 | `drafts`, `runs` | Ports written without a model, and the automatic run with a made-up one |
 | `around`, `whole` | A small game goes the whole way and shows the pictures of the original; the last report |
 | `projects` | A new game project passes its tests and becomes an APK. It does not touch a connected device |

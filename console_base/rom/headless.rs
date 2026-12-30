@@ -73,6 +73,7 @@ fn main() {
     // Programs call deeper here than on the console, where a call takes a few bytes.
     std::thread::Builder::new().stack_size(256 << 20).spawn(move || {
         let mut m = Gba::new(rom, 0x0800_0000, rom_calls::ported);
+        m.thumb = rom_calls::thumb;
         if writes>0 {
             let mut file=BufWriter::new(std::fs::File::create(format!("{out}/writes.tsv")).unwrap());
             let mut count=0;

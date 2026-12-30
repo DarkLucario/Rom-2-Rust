@@ -144,7 +144,7 @@ pub fn exports(made: &Value) -> IndexMap<String, String> {
     made["exports"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect()
 }
 
-/// The same for a card that was recovered from a GBA ROM: the ROM's own functions are the original.
+/// The same for a card that was recovered from a GBA or DS ROM: the ROM's own functions are the original.
 fn generate_rom(dest: &Path, data: &mut Value, c: &Value, project: &Path, given: Option<Value>) -> Res<Option<String>> {
     let (cid, kept, module) = (id(c), dest.join(DATA).join("compare").join(id(c)), module_of(id(c)));
     std::fs::create_dir_all(&kept).map_err(at(&kept))?;
@@ -162,7 +162,7 @@ fn generate_rom(dest: &Path, data: &mut Value, c: &Value, project: &Path, given:
         return Ok(None);
     }
     modules(project, &["gba", "rom_calls", &module])?;
-    rom_calls::shared_files(project)?;
+    rom_calls::shared_files(project, rom_calls::of_nds(data))?;
     let port = project.join("src").join(module + ".rs");
     if !port.is_file() {
         std::fs::copy(kept.join("stub.rs"), &port).map_err(at(&port))?;
@@ -413,7 +413,7 @@ pub fn original(dest: &Path, cid: &str, project: &Path, extra: &[String], made: 
     let is_apk_jvm = |c: &Value| data["platform"] == "apk" && matches!(text(c, "language"), "java" | "kotlin");
     let Some(c) = card(&data, cid).cloned().filter(|c| from_c(&data, c) || carried(&data, c) || is_apk_jvm(c)) else {
         let gba = [".gba", ".agb"].contains(&common::ending(Path::new(text(&data, "source"))).as_str());
-        return Err(if gba { "This GBA ROM was split by an older version. Run rom2rust split again, then this." } else { "This works for cards from a C source file, a GBA ROM, or an APK/AAB." }.into());
+        return Err(if gba { "This GBA ROM was split by an older version. Run rom2rust split again, then this." } else { "This works for cards from a C source file, a GBA or DS ROM, or an APK/AAB." }.into());
     };
     if carried(&data, &c) {
         return Err(format!("Nothing to write for a data card. The pipeline does them all: rom2rust work \"{}\" data \"{}\"", dest.display(), project.display()));

@@ -1,7 +1,7 @@
 {
   "split @orig @cards": [
     0,
-    "logic     0/1 done (matches the original), about 115 tokens of source\nWork folder: PLACE\\cards\nProgress map for the user (updates itself): PLACE\\cards\\PROGRESS.html\n",
+    "logic     0/1 done (matches the original), about 115 tokens of source\ntotal     0/1 done, 1 left, 0 blocked, 0 partially compared\nWork folder: PLACE\\cards\nProgress map for the user (updates itself): PLACE\\cards\\PROGRESS.html\n",
     ""
   ],
   "history @ on": [
@@ -11,7 +11,7 @@
   ],
   "run @cards @toy --models Quick,Slow": [
     0,
-    "TIME  Run: Quick, then Slow\nTIME  src-rom-c-001 with Quick\nTIME    1 of 4 functions match. Low: error[E0425]: cannot find function `nothing` in this scope; Plus: Return value: original 6 (0x6), port 4 (0x4); Twice: Return value: original 12 (0xc), port 8 (0x8)\nTIME    Done: src-rom-c-001, all of it matches the original.\nTIME    done, N min\nTIME  No cards are left. This run: 1 done, 0 set aside, N hours.\nEvery card had its turn. When none is set aside any more, the last step of the pipeline is to test the whole program: see \"The last step\" in the README.\nlogic     1/1 done (matches the original), about 115 tokens of source\n",
+    "TIME  Run: Quick, then Slow\nTIME  src-rom-c-001 with Quick\nTIME    1 of 4 functions match. Low: error[E0425]: cannot find function `nothing` in this scope; Plus: Return value: original 6 (0x6), port 4 (0x4); Twice: Return value: original 12 (0xc), port 8 (0x8)\nTIME    Done: src-rom-c-001, all of it matches the original.\nTIME    done, N min\nTIME  No cards are left. This run: 1 done, 0 set aside, N hours.\nEvery card had its turn. When none is set aside any more, the last step of the pipeline is to test the whole program: see \"The last step\" in the README.\nlogic     1/1 done (matches the original), about 115 tokens of source\ntotal     1/1 done, 0 left, 0 blocked, 0 partially compared\n",
     ""
   ],
   "questions": [
@@ -35,12 +35,12 @@
     "cards/.rom2rust/lock": "e3b0c44298fc",
     "cards/.rom2rust/log.jsonl": "4f6198024967",
     "cards/.rom2rust/now.js": "4ae13210814f",
-    "cards/.rom2rust/progress.js": "8791211e7b88",
+    "cards/.rom2rust/progress.js": "69db5312f5b9",
     "cards/.rom2rust/run/src-rom-c-001.json": "f905870377a3",
     "cards/.rom2rust/run.lock": "e3b0c44298fc",
     "cards/.rom2rust/run.log": "a1b967cfa5eb",
     "cards/.rom2rust/status.json": "75ef493ec64d",
-    "cards/PROGRESS.html": "82dce08430e2",
+    "cards/PROGRESS.html": "6d552686df78",
     "cards/START-HERE.md": "905459611aa8",
     "opencode.json": "fe41b4b6e619",
     "orig/src/rom.c": "0ebd4badcbcd",
