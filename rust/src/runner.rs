@@ -655,7 +655,7 @@ impl Card {
             if Instant::now() > until {
                 return Ok(false);
             }
-            told.extend(self.write(&|p, l| ask(model, p, l, TEMPERATURE, system), &batch)?);
+            told.extend(self.write(&|p, l| ask(model, p, l, TEMPERATURE, &system), &batch)?);
             for n in batch {
                 self.tries.entry(model.into()).or_default().insert(n, 1);
             }
@@ -899,13 +899,13 @@ fn alone(run: &Run, cid: &str, model: &str, ask: &Ask, tries: i64, minutes: f64)
     let until = Instant::now() + Duration::from_secs_f64(minutes * 60.0);
     for again in 0..3 {
         let mut card = Card::new(dest, cid, project)?;
-        let system = if card.port.rom { rom_calls::SYSTEM } else { SYSTEM };
+        let system = if card.port.rom { rom_calls::system(rom_calls::of_nds(&load(dest)?.0)) } else { SYSTEM.into() };
         let mut go = || -> Fit<End> {
             let whole = again == 0 && card.draft(say)?;
             if !whole && model == NONE {
                 return Ok(End::Rest);
             }
-            if !whole && !card.work(ask, system, model, tries, until, say)? {
+            if !whole && !card.work(ask, &system, model, tries, until, say)? {
                 return Ok(End::Failed);
             }
             write_plain(&card.file, &card.port.text().0)?;
@@ -934,7 +934,7 @@ fn alone(run: &Run, cid: &str, model: &str, ask: &Ask, tries: i64, minutes: f64)
                 }
                 for n in &hit {
                     card.one_more(model, n);
-                    card.repair(&|p, l| ask(model, p, l, TEMPERATURE, system), n, &e, false)?;
+                    card.repair(&|p, l| ask(model, p, l, TEMPERATURE, &system), n, &e, false)?;
                 }
                 card.save()?;
                 if hit.is_empty() {
@@ -957,18 +957,16 @@ struct Options {
     at_once: usize,
 }
 
-/// `rom2rust run`. A run of hours works with a copy of this program: meanwhile the pipeline can be improved and built again.
+/// `rom2rust run`. Workers use the installed executable for the duration of the run.
 pub fn start(root: &Path, args: &[OsString]) -> Res<u32> {
     let given: Vec<String> = args.iter().map(|x| x.to_string_lossy().into_owned()).collect();
     if given.get(1).is_some_and(|x| x == "stop") && given.len() == 2 || std::env::var_os("ROM2RUST_ROOT").is_some_and(|x| !x.is_empty()) {
         println!("{}", run(root, &given, &|model, prompt, limit, temperature, system| ask_local(root, &Question { model, prompt, limit, temperature, system, seconds: 2400 }))?);
         return Ok(0);
     }
-    let tmp = tempfile::Builder::new().prefix("rom2rust-run-").tempdir().map_err(|e| e.to_string())?;
-    let copy = tmp.path().join("rom2rust.exe");
-    std::fs::copy(own_exe(), &copy).map_err(|e| format!("{}: {e}", copy.display()))?;
+    let exe = own_exe();
     leash::step_back();
-    Program::new(&copy).args(cmd!["run"]).args(args).env("ROM2RUST_ROOT", root).out(Out::Shown).run().map(|x| x.code).map_err(|e| format!("The run did not start: {e}"))
+    Program::new(&exe).args(cmd!["run"]).args(args).env("ROM2RUST_ROOT", root).out(Out::Shown).run().map(|x| x.code).map_err(|e| format!("The run did not start: {e}"))
 }
 
 pub fn run(root: &Path, args: &[String], ask: &Ask) -> Res<String> {
@@ -1020,6 +1018,9 @@ pub fn run(root: &Path, args: &[String], ask: &Ask) -> Res<String> {
     // The lock ends with the program, however it ends.
     let _lock = crate::flame::Alone::wait(&here.join("run.lock"), 1, Duration::ZERO, || ()).map_err(|_| "A run is working on this project already.")?;
     let _ = std::fs::remove_file(here.join("stop"));
+    if crate::runner_cpp::is_cpp_project(&data) {
+        return crate::runner_cpp::run_cpp_cards(&dest, &project, o.cards, o.at_once);
+    }
     let entry = args.iter().any(|x| x == "--after-reboot").then(|| after_reboot(root, &dest, args)).transpose()?;
     batch::lower_priority();
     let out = go(&dest, &project, &models, &o, ask)?;

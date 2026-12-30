@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="512" height="512" role="img" aria-label="Rom-2-Rust logo">
+  <rect width="32" height="32" fill="#0D1E35"/>
+  <path fill="#58A6FF" d="M3,3 H25 L29,7 V29 H3 Z"/>
+  <path fill="#0D1E35" d="M7.5,7.5 H24.5 V17.5 H7.5 Z M9.5,22 H12.2 V29 H9.5 Z M14.65,22 H17.35 V29 H14.65 Z M19.8,22 H22.5 V29 H19.8 Z"/>
+  <path fill="none" stroke="#58A6FF" stroke-width="1.6" stroke-linecap="square" stroke-linejoin="miter" d="M11,9.7 L14.5,12.5 L11,15.3 M16.4,14.8 H20.8"/>
+</svg>

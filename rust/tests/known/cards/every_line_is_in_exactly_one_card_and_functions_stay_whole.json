@@ -1,14 +1,14 @@
 {
   "split @src @cards": [
     0,
-    "logic     0/5 done (matches the original), about 21,553 tokens of source\nWork folder: PLACE\\cards\nProgress map for the user (updates itself): PLACE\\cards\\PROGRESS.html\n",
+    "logic     0/5 done (matches the original), about 21,553 tokens of source\ntotal     0/5 done, 5 left, 0 blocked, 0 partially compared\nWork folder: PLACE\\cards\nProgress map for the user (updates itself): PLACE\\cards\\PROGRESS.html\n",
     ""
   ],
   "files cards": {
     ".rom2rust/cards.json": "bb951b32f02f",
-    ".rom2rust/progress.js": "ebc164ca8aaa",
+    ".rom2rust/progress.js": "774c6b9acc53",
     ".rom2rust/status.json": "44136fa355b3",
-    "PROGRESS.html": "82dce08430e2",
+    "PROGRESS.html": "6d552686df78",
     "START-HERE.md": "905459611aa8"
   }
 }

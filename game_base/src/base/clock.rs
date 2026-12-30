@@ -40,6 +40,14 @@ impl Clock {
         // Keep the old value while it is right: a change would be seen. The sound gets the exact one, see `speed`.
         if (hz / self.hz - 1.0).abs() < 0.01 { return }
         self.hz = hz;
+        // Under load a refresh callback measures the work we did, not the
+        // panel. Do not filter subsequent real refreshes against a slow batch.
+        if hz < self.game * 0.75 {
+            self.hz = 0.0;
+            self.fps = self.game;
+            self.rest = 0.0;
+            return;
+        }
         let times = (hz / self.game).round().max(1.0);
         let near = hz / times;
         self.fps = if (near / self.game - 1.0).abs() < 0.015 { near } else { self.game };
@@ -94,6 +102,11 @@ mod tests {
             assert!(looks == 300 && (c.display() - 120.0).abs() < 1.0, "{again}: {} Hz", c.display());
             assert!((2990..=3002).contains(&n), "{again}: {n} instead of 3000");
         }
+    }
+    #[test] fn slow_batches_do_not_suppress_normal_refreshes() {
+        let mut c = Clock::new(60.);
+        for i in 0..=120 { c.frames(i as f64 / 5.); }
+        assert_eq!(c.frames(24. + 1. / 60.), 1);
     }
     #[test] fn a_long_stall_is_not_rushed() {
         let mut c = Clock::new(60.0);

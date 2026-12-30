@@ -70,3 +70,74 @@ fn copy(from: &Path, to: &Path) -> Res<()> {
     }
     Ok(())
 }
+
+/// The Android frontend needs a console with the interpreter fallback.
+fn has_fallback(port: &Path) -> Res<()> {
+    let console = fs::read_to_string(port.join("src/console/interp.rs")).unwrap_or_default();
+    if console.contains("pub fn log_with") { return Ok(()); }
+    Err("The port has an older console. Run `rom2rust console` on it, or repeat convert.".into())
+}
+
+/// Upgrade only unchanged generated files. Older projects have no template
+/// manifest, so recognize the last fixed-width release by its normalized hashes.
+pub fn refresh_android(project: &Path, app: &Path) -> Res<String> {
+    use sha2::{Digest, Sha256};
+    let roms = crate::convert::roms_in(project);
+    let [rom] = roms.as_slice() else { return Err("Expected one GBA ROM".into()) };
+    let literal = serde_json::to_string(rom.to_str().ok_or("Invalid ROM path")?).map_err(|e| e.to_string())?;
+    let mut changed = Vec::new();
+    for (name, legacy, template) in [
+        ("game.rs", "e465a13f2e36ebfd5ae858abf5929fd732d5dce8a028799fd18fa64796ab51a2", include_str!("../texts/android_rom.rs")),
+        ("base/clock.rs", "2133ad41e48e7d70ce6664e077fa387da504f331ef4dfafaed263aeba7ba5efe", include_str!("../../game_base/src/base/clock.rs")),
+        ("base/android.rs", "cb48e0f502a75bebed2488eeaee26cde58fd48c6a16286480b5790c7d41e2bbf", include_str!("../../game_base/src/base/android.rs")),
+        ("base/sound.rs", "4cbd8f50882d9e2dbfe6e64626e2132c52068e390cfe8be586d71b202797c896", include_str!("../../game_base/src/base/sound.rs")),
+    ] {
+        let path = app.join("src").join(name);
+        let current = read_text(&path)?.replace("\r\n", "\n").replace(&literal, "ROM_PATH");
+        if current == template.replace("\r\n", "\n") { continue; }
+        let previous: &[&str] = match name {
+            "base/android.rs" => &["ce205652042b4359ebc277e943bf2d4bb044797dd3fd39bc15fca3c0213d6155"],
+            "base/sound.rs" => &["c54748c0bdd7dfcddf8c677565b65ba5e043baa9bc341e3c467d814b3e813fa4"],
+            "game.rs" => &[
+                "2b5835aaad1e83cf913af94276d3b915fc39690e277bbcaad9c9c9184b29abb8",
+                "ce639553a6b111e6b6ba39bce7d8b189f6441e0825834f34b974c194277c318c", // before the interpreter fallback
+            ],
+            _ => &[],
+        };
+        let hash = crate::bytes::hex(&Sha256::digest(current.as_bytes()));
+        if hash != legacy && !previous.iter().any(|p| hash.eq_ignore_ascii_case(p)) {
+            return Err(format!("Unrecognized Android source {name}. Kept project unchanged."));
+        }
+        if name == "game.rs" { has_fallback(&project.join("port"))?; }
+        changed.push((path, template.replace("ROM_PATH", &literal)));
+    }
+    for (path, source) in &changed { fs::write(path, source).map_err(|e| e.to_string())?; }
+    Ok(format!("Updated {} generated Android files.", changed.len()))
+}
+
+/// Attach an Android frontend to a ROM conversion without editing the port or its cards.
+pub fn android(root: &Path, project: &Path, app: &Path) -> Res<String> {
+    use crate::common::{resolve, toml_text};
+    let project = resolve(project).map_err(|e| e.to_string())?;
+    let port = project.join("port");
+    let roms = crate::convert::roms_in(&project);
+    let [rom] = roms.as_slice() else { return Err("Expected one .gba in the conversion's rom folder.".into()) };
+    if rom.metadata().map_err(|e| e.to_string())?.len() < 4 { return Err("Missing GBA entry point.".into()); }
+    for path in ["src/console/mod.rs", "src/rom_calls.rs", "src/gba.rs", "src/lib.rs"] {
+        if !port.join(path).is_file() { return Err(format!("Missing port/{path}. Finish the console step of convert first.")); }
+    }
+    has_fallback(&port)?;
+    let cargo = read_text(&port.join("Cargo.toml"))?;
+    let package = toml_text(&cargo, "package", "name").ok_or("Missing port package name")?;
+    let quote = |p: &Path| -> Res<String> {
+        serde_json::to_string(p.to_str().ok_or("Android build paths must be Unicode")?).map_err(|e| e.to_string())
+    };
+    let dependency = format!("\n[dependencies.converted]\npackage = {}\npath = {}\n", serde_json::to_string(&package).unwrap(), quote(&port)?);
+    let source = include_str!("../texts/android_rom.rs").replace("ROM_PATH", &quote(rom)?);
+    let app = resolve_new(app).map_err(|e| e.to_string())?;
+    create(root, &app)?;
+    let manifest = app.join("Cargo.toml");
+    fs::write(&manifest, read_text(&manifest)? + &dependency).map_err(|e| e.to_string())?;
+    fs::write(app.join("src/game.rs"), source).map_err(|e| e.to_string())?;
+    Ok(format!("Created {}. Build with its build.ps1 after each port update. The APK contains the local ROM. Missing functions run in the interpreter and are logged as FALLBACK.", app.display()))
+}

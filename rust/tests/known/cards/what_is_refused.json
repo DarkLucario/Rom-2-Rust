@@ -1,14 +1,14 @@
 {
   "split @src @cards": [
     0,
-    "logic     0/2 done (matches the original), about 43 tokens of source\nplatform  0/1 done (matches the original), about 27 tokens of source\ndata      0/1 done (matches the original), about 258 tokens of source\nWork folder: PLACE\\cards\nProgress map for the user (updates itself): PLACE\\cards\\PROGRESS.html\n",
+    "logic     0/2 done (matches the original), about 43 tokens of source\nplatform  0/1 done (matches the original), about 27 tokens of source\ndata      0/1 done (matches the original), about 258 tokens of source\ntotal     0/4 done, 4 left, 0 blocked, 0 partially compared\nWork folder: PLACE\\cards\nProgress map for the user (updates itself): PLACE\\cards\\PROGRESS.html\n",
     ""
   ],
   "files cards": {
     ".rom2rust/cards.json": "d6f5a415d01a",
-    ".rom2rust/progress.js": "a991bf661e00",
+    ".rom2rust/progress.js": "c68793004168",
     ".rom2rust/status.json": "44136fa355b3",
-    "PROGRESS.html": "82dce08430e2",
+    "PROGRESS.html": "6d552686df78",
     "START-HERE.md": "905459611aa8"
   },
   "split @src @src/work": [
@@ -23,7 +23,7 @@
   ],
   "work": [
     1,
-    "Check failed: work FOLDER [show ID | done ID -- CHECK | block ID REASON | data RUST_PROJECT | report | aside | changed | map]\n",
+    "Check failed: work FOLDER [show ID | done ID -- CHECK | block ID REASON | data RUST_PROJECT | report | aside | again | changed | map]\n",
     ""
   ],
   "work @nowhere": [
@@ -33,7 +33,7 @@
   ],
   "work @cards nonsense": [
     1,
-    "Check failed: work FOLDER [show ID | done ID -- CHECK | block ID REASON | report | aside | changed | map]\n",
+    "Check failed: work FOLDER [show ID | done ID -- CHECK | block ID REASON | report | aside | again | changed | map]\n",
     ""
   ],
   "work @cards show no-such-card": [
@@ -43,7 +43,7 @@
   ],
   "work @cards block": [
     1,
-    "Check failed: work FOLDER [show ID | done ID -- CHECK | block ID REASON | report | aside | changed | map]\n",
+    "Check failed: work FOLDER [show ID | done ID -- CHECK | block ID REASON | report | aside | again | changed | map]\n",
     ""
   ]
 }

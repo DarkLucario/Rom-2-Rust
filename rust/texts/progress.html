@@ -1,88 +1,224 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Port progress</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='5' fill='%230D1E35'/%3E%3Cpath fill='%2358A6FF' d='M4,4 H24 L28,8 V28 H4 Z'/%3E%3Cpath fill='%230D1E35' d='M8,8 H24 V17.5 H8 Z M10,21.5 H12.5 V28 H10 Z M14.75,21.5 H17.25 V28 H14.75 Z M19.5,21.5 H22 V28 H19.5 Z'/%3E%3Cpath fill='none' stroke='%2358A6FF' stroke-width='1.7' d='M11.2,10.2 L14.4,12.8 L11.2,15.4 M16.4,14.8 H20.4'/%3E%3C/svg%3E">
 <style>
-:root{color-scheme:light;--page:#f9f9f9;--surface:#fff;--ink:#191919;--ink2:#666;--line:#e7e7e7;--todo:#dcdcdc;--done:#0a8a43;--part:#e8a200;--blocked:#dc3c3d;--mark:#fff}
-@media (prefers-color-scheme:dark){:root{color-scheme:dark;--page:#0b0b0b;--surface:#191919;--ink:#efefef;--ink2:#9c9c9c;--line:#303030;--todo:#3a3a3a;--done:#2fae66;--part:#c98500;--blocked:#e0484a;--mark:#fff}}
-*{box-sizing:border-box}body{margin:0;padding:24px;background:var(--page);color:var(--ink);font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
-main{max-width:1200px;margin:auto}h1{font-size:20px;margin:0 0 16px}h2{font-size:15px;margin:0}
-.top{display:flex;flex-wrap:wrap;gap:12px 40px;align-items:flex-end;margin-bottom:20px}
-.big{font-size:52px;font-weight:600;line-height:1}.tile b{display:block;font-size:22px;font-weight:600}.muted{color:var(--ink2)}
-.legend{display:flex;flex-wrap:wrap;gap:6px 20px;margin-bottom:16px;color:var(--ink2)}.legend span{display:inline-flex;align-items:center;gap:7px}.legend svg{flex:none}
-.bar{height:10px;border-radius:5px;background:var(--todo);overflow:hidden}.bar i{display:block;height:100%;width:0;background:var(--done);border-radius:5px;transition:width .4s}
-section{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:16px;margin-bottom:16px}
-.head{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline;margin-bottom:10px}
-svg.map{display:block;width:100%}svg.map text{fill:var(--ink);font-size:12px}svg.map .n{fill:var(--ink2)}.box{fill:var(--page)}.box:focus{outline:none;stroke:var(--ink);stroke-width:2}
-.todo{fill:var(--todo)}.done{fill:var(--done)}.part{fill:var(--part)}.blocked{fill:var(--blocked)}.x{stroke:var(--mark);stroke-width:1.5;stroke-linecap:round}.next{fill:none;stroke:var(--ink);stroke-width:2}
-#tip{position:fixed;pointer-events:none;max-width:340px;background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:8px 10px;box-shadow:0 4px 16px #0003;display:none;overflow-wrap:anywhere;z-index:2}
-#tip b{display:block}ul{margin:8px 0 0;padding:0;list-style:none}li{padding:6px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}li:first-child{border:0}
-summary{cursor:pointer;font-weight:600}.scroll{overflow-x:auto}table{border-collapse:collapse;margin-top:10px;width:100%;font-variant-numeric:tabular-nums}td,th{text-align:right;padding:5px 10px;border-top:1px solid var(--line);font-weight:400}th{color:var(--ink2)}td:first-child,th:first-child{text-align:left}
+:root{color-scheme:dark;--page:#0A1424;--surface:#122036;--surface2:#0E1A2D;--header:#060E1B;--ink:#E6EFFA;--ink2:#8FAAC9;--line:#243A59;--todo:#253752;--done:#2FAE66;--part:#D99A1E;--blocked:#E0484A;--mark:#FFFFFF;--accent:#58A6FF;--track:#1E324F;--fill:#2E7FF7}
+html[data-theme="light"]{color-scheme:light;--page:#F2F6FB;--surface:#FFFFFF;--surface2:#F4F8FD;--header:#0D1E35;--ink:#0D1E35;--ink2:#4B6480;--line:#C2D2E6;--todo:#CBD6E4;--done:#0A8A43;--part:#D98C00;--blocked:#DC3C3D;--mark:#FFFFFF;--accent:#2B7FFF;--track:#C2D2E6;--fill:#2B7FFF}
+*{box-sizing:border-box}
+body{margin:0;padding:10px 14px 16px;background:var(--page);color:var(--ink);font:12.5px/1.35 system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1680px;margin:auto;display:flex;flex-direction:column;gap:7px}
+section,header.hdr{background:var(--surface);border:1px solid var(--line);border-radius:7px;padding:8px 11px;margin:0}
+header.hdr{background:var(--header);border-color:#1B304D;color:#E6EFFA;padding:9px 12px}
+header.hdr .muted{color:#8FAAC9}
+h1{font-size:15px;font-weight:650;margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#FFFFFF}
+h2{font-size:12.5px;font-weight:650;margin:0}
+.muted{color:var(--ink2)}
+.hdr-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 14px}
+.hdr-left{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;min-width:0}
+.hdr-right{display:flex;align-items:center;gap:8px;flex-shrink:0}
+.brand-mark{width:26px;height:26px;border-radius:4px;flex:none;display:block}
+.stats{display:flex;flex-wrap:wrap;align-items:baseline;gap:3px 12px}
+.hero{display:inline-flex;align-items:baseline;gap:5px}
+.big{font-size:23px;font-weight:750;line-height:1;letter-spacing:-0.02em;color:var(--done)}
+.kpi{display:inline-flex;align-items:baseline;gap:4px;font-size:12px}
+.kpi b{font-size:13.5px;font-weight:650;color:#FFFFFF}
+.kpi.bad b{color:#FF6B6D}
+.kpi.warn b{color:#F2B84B}
+.timer-box{display:inline-flex;align-items:center;gap:7px;padding:4px 10px;border-radius:999px;background:#0F2138;border:1px solid #264166;color:#E6EFFA;font-size:12.5px;font-weight:700;font-family:Consolas,ui-monospace,monospace;white-space:nowrap;flex-shrink:0}
+.dot{width:7px;height:7px;border-radius:50%;background:#6C88AA;flex:none}
+.dot.live{background:#2FAE66;box-shadow:0 0 0 3px rgba(47,174,102,.28);animation:pulse 1.6s ease-in-out infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.4}}
+.theme-btn{background:#183254;border:1px solid #29466D;color:#DCEBFF;border-radius:6px;padding:4px 9px;font-size:11.5px;font-weight:600;cursor:pointer}
+.theme-btn:hover{opacity:.88}
+.meta-strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:6px 12px;margin-top:8px;padding-top:7px;border-top:1px solid #1B304D;font-size:11.5px}
+.meta-item{min-width:0;display:flex;align-items:baseline;gap:6px}
+.meta-item b{color:#7EC0FF;font-size:10.5px;text-transform:uppercase;letter-spacing:.05em;flex:none}
+.meta-item span{color:#D8E6F7;font-family:Consolas,ui-monospace,monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.batch-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;margin-top:7px;padding-top:7px;border-top:1px solid #1B304D}
+.batch-meta{display:flex;align-items:baseline;gap:8px;min-width:0;flex:1 1 280px}
+.batch-meta b{font-size:12px;white-space:nowrap;color:#FFFFFF}
+.batch-meta span{font-size:11.5px;color:#9AB6D8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bar{height:7px;border-radius:4px;background:var(--track);overflow:hidden;flex:1 1 220px;min-width:120px}
+.bar i{display:block;height:100%;width:0;background:var(--fill);border-radius:4px;transition:width .35s}
+.play-top{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:2px 12px;margin-bottom:5px}
+#playSummary{margin:0;font-size:11.5px;color:var(--ink2)}
+#playSteps{display:grid;grid-template-columns:repeat(7,minmax(90px,1fr));gap:5px}
+@media (max-width:760px){#playSteps{grid-template-columns:repeat(auto-fit,minmax(100px,1fr))}}
+.pstep{background:var(--surface2);border:1px solid var(--line);border-top-width:3px;border-radius:4px;padding:3px 6px;display:flex;align-items:baseline;justify-content:space-between;gap:4px;min-width:0}
+.pstep b{font-size:11.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pstep span{font-size:10.5px;color:var(--ink2);white-space:nowrap}
+.legend-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 14px;padding:0 2px;font-size:11.5px;color:var(--ink2)}
+.legend{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center}
+.legend span{display:inline-flex;align-items:center;gap:5px}
+.legend svg{flex:none}
+.head{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline;margin-bottom:5px}
+.maps{display:flex;flex-direction:column;gap:7px}
+svg.map{display:block;width:100%}
+svg.map text{fill:var(--ink);font-size:11px;font-weight:600}
+svg.map .n{fill:var(--ink2);font-weight:500;font-size:10.5px}
+.box{fill:var(--surface2);stroke:var(--line);stroke-width:1}
+.box:focus{outline:none;stroke:var(--accent);stroke-width:1.5}
+.todo{fill:var(--todo)}.done{fill:var(--done)}.part{fill:var(--part)}.blocked{fill:var(--blocked)}
+.x{stroke:var(--mark);stroke-width:1.3;stroke-linecap:round}
+.next{fill:none;stroke:var(--accent);stroke-width:1.6}
+.bottom-grid{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:7px}
+@media (max-width:980px){.bottom-grid{grid-template-columns:1fr}}
+#tip{position:fixed;pointer-events:none;max-width:360px;background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:7px 9px;box-shadow:0 6px 20px #0006;display:none;overflow-wrap:anywhere;z-index:20;font-size:11.5px}
+#tip b{display:block;margin-bottom:2px}
+ul{margin:5px 0 0;padding:0;list-style:none}
+.log-scroll{max-height:220px;overflow-y:auto}
+li{padding:4px 0;border-top:1px solid var(--line);overflow-wrap:anywhere;font-size:11.5px}
+li:first-child{border:0}
+summary{cursor:pointer;font-weight:600;font-size:12px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;margin-top:6px;width:100%;font-size:11.5px}
+td,th{text-align:right;padding:3px 7px;border-top:1px solid var(--line);font-weight:400}
+th{color:var(--ink2);font-weight:600}
+td:first-child,th:first-child{text-align:left}
+#when{font-size:11px;margin:2px 2px 0}
+.blocked-pill{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;background:rgba(224,72,74,.16);color:#FF6B6D;font-weight:600;font-size:11px;cursor:default}
+html[data-theme="light"] .blocked-pill{color:var(--blocked)}
 </style></head><body><main>
-<h1 id="title">Port progress</h1><div class="top" id="top"></div>
-<section id="batch" hidden><div class="head"><h2 id="batchname"></h2><span class="muted" id="batchstep"></span></div><div class="bar" role="progressbar" aria-labelledby="batchname" aria-valuemin="0" aria-valuemax="100" id="batchbar"><i id="batchfill"></i></div></section>
-<div class="legend" id="legend"></div><div id="maps"></div>
+<header class="hdr">
+  <div class="hdr-row">
+    <div class="hdr-left">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="4" fill="#0D1E35"/><path fill="#58A6FF" d="M3.5,3.5 H24.5 L28.5,7.5 V28.5 H3.5 Z"/><path fill="#0D1E35" d="M7.5,7.5 H24.5 V17.5 H7.5 Z M9.5,21.8 H12.2 V28.5 H9.5 Z M14.65,21.8 H17.35 V28.5 H14.65 Z M19.8,21.8 H22.5 V28.5 H19.8 Z"/><path fill="none" stroke="#58A6FF" stroke-width="1.6" stroke-linecap="square" d="M11,9.7 L14.5,12.5 L11,15.3 M16.4,14.8 H20.8"/></svg>
+      <h1 id="title">Port progress</h1>
+      <div class="stats" id="top"></div>
+    </div>
+    <div class="hdr-right">
+      <div class="timer-box" id="timerBox" aria-live="off"><i class="dot" id="timerDot"></i><span id="timerText">00:00</span></div>
+      <button type="button" class="theme-btn" id="themeBtn">Light</button>
+    </div>
+  </div>
+  <div class="meta-strip">
+    <div class="meta-item"><b>Game</b><span id="metaGame">—</span></div>
+    <div class="meta-item"><b>Project</b><span id="metaProject">—</span></div>
+    <div class="meta-item"><b>Status</b><span id="metaTracker">Idle</span></div>
+  </div>
+  <div class="batch-row" id="batch">
+    <div class="batch-meta"><b id="batchname">Conversion tracker</b><span id="batchstep">Waiting for activity</span></div>
+    <div class="bar" role="progressbar" aria-labelledby="batchname" aria-valuemin="0" aria-valuemax="100" id="batchbar"><i id="batchfill"></i></div>
+  </div>
+</header>
+<section id="playback">
+  <div class="play-top"><h2>Gameplay verification</h2><p id="playSummary">Waiting for playback.</p></div>
+  <div id="playSteps"></div>
+  <details id="playDetails" hidden><summary>Replay diagnostics</summary><ul id="playIssues"></ul></details>
+</section>
+<div class="legend-bar"><div class="legend" id="legend"></div><div id="blockedPill"></div></div>
+<div class="maps" id="maps"></div>
 <!--FEATURES-->
 <!--FLAME-->
-<section><h2>Latest</h2><ul id="latest"></ul></section>
-<section><details><summary>Show the numbers as a table</summary><div class="scroll"><table id="table"></table></div></details></section>
+<div class="bottom-grid">
+  <section><div class="head"><h2>Latest</h2><span class="muted" id="latestCount"></span></div><div class="log-scroll"><ul id="latest"></ul></div></section>
+  <section><details open><summary>Numbers by group</summary><div class="scroll"><table id="table"></table></div></details></section>
+</div>
 <p class="muted" id="when"></p></main><div id="tip" role="status"></div>
 <script>
-const $=id=>document.getElementById(id),NS='http://www.w3.org/2000/svg',NAMES={done:'Done, matches the original',part:'Not done yet: not fully compared',blocked:'Blocked',todo:'To do'};
+const $=id=>document.getElementById(id),NS='http://www.w3.org/2000/svg',NAMES={done:'Done, matches the original',part:'Not fully compared',blocked:'Blocked',todo:'To do'};
 const el=(tag,at={},text)=>{const e=tag.startsWith('svg:')?document.createElementNS(NS,tag.slice(4)):document.createElement(tag);for(const k in at)e.setAttribute(k,at[k]);if(text!=null)e.textContent=text;return e};
-const fmt=n=>n.toLocaleString('en-US'),P=12,C=10,GAP=5,PAD=7,LABEL=19;let D,B,stamp,width=0,lit=new Set;
+const fmt=n=>n.toLocaleString('en-US'),P=9,C=7.5,GAP=4,PAD=5,LABEL=15;let D,B,stamp,width=0,lit=new Set,pageStart=Date.now();
 const finished=s=>s=='done';
-function mark(x,y,s,next){const g=el('svg:g');g.append(el('svg:rect',{x,y,width:C,height:C,rx:2,class:s}));
-  if(s=='blocked')for(const d of [`M${x+3} ${y+3}l4 4`,`M${x+7} ${y+3}l-4 4`])g.append(el('svg:path',{d,class:'x'}));
-  if(s=='part')g.append(el('svg:path',{d:`M${x+3} ${y+5}h4`,class:'x'}));
-  if(next)g.append(el('svg:rect',{x:x-1,y:y-1,width:C+2,height:C+2,rx:3,class:'next'}));return g}
-const pen=document.createElement('canvas').getContext('2d');const wide=t=>{pen.font='12px system-ui,"Segoe UI",sans-serif';return pen.measureText(t).width};
-// A treemap in strips: every block in a strip has the same number of rows, so blocks fit their squares. Picks the strips that waste least.
-function strip(gs,W){const need=gs.map(g=>wide(g.name)+wide(g.count)+12+2*PAD);
-  if(gs.length>1&&need.reduce((x,y)=>x+y,GAP*(gs.length-1))>W)return{cost:1/0}; // the labels alone are too wide
-  for(let r=2;;r++){const ws=gs.map((g,i)=>Math.max(Math.ceil(g.cards.length/r)*P-2+2*PAD,need[i])),sum=ws.reduce((a,b)=>a+b,GAP*(gs.length-1));
+function applyTheme(t){document.documentElement.dataset.theme=t;$('themeBtn').textContent=t==='dark'?'Light':'Dark';try{localStorage.setItem('rom2rust-theme',t)}catch{}}
+try{applyTheme(localStorage.getItem('rom2rust-theme')||'dark')}catch{applyTheme('dark')}
+$('themeBtn').onclick=()=>applyTheme(document.documentElement.dataset.theme==='dark'?'light':'dark');
+function mark(x,y,s,next){const g=el('svg:g');g.append(el('svg:rect',{x,y,width:C,height:C,rx:1.5,class:s}));
+  if(s=='blocked')for(const d of [`M${x+2} ${y+2}l3.5 3.5`,`M${x+5.5} ${y+2}l-3.5 3.5`])g.append(el('svg:path',{d,class:'x'}));
+  if(s=='part')g.append(el('svg:path',{d:`M${x+2} ${y+3.75}h3.5`,class:'x'}));
+  if(next)g.append(el('svg:rect',{x:x-.8,y:y-.8,width:C+1.6,height:C+1.6,rx:2.2,class:'next'}));return g}
+const pen=document.createElement('canvas').getContext('2d');const wide=t=>{pen.font='600 11px system-ui,"Segoe UI",sans-serif';return pen.measureText(t).width};
+function strip(gs,W){const need=gs.map(g=>wide(g.name)+wide(g.count)+10+2*PAD);
+  if(gs.length>1&&need.reduce((x,y)=>x+y,GAP*(gs.length-1))>W)return{cost:1/0};
+  for(let r=1;;r++){const ws=gs.map((g,i)=>Math.max(Math.ceil(g.cards.length/r)*P-1.5+2*PAD,need[i])),sum=ws.reduce((a,b)=>a+b,GAP*(gs.length-1));
     if(sum>W&&r<=Math.max(...gs.map(g=>g.cards.length)))continue;
-    const h=LABEL+r*P-2+2*PAD,more=Math.max(0,W-sum)/ws.reduce((a,b)=>a+b,0),w=ws.map(x=>Math.min(W,x*(1+more)));
-    return{h,w,cost:(h+GAP)*(1+.3*w.reduce((a,x)=>a+Math.abs(Math.log(x/h)),0)/w.length)}}}
+    const h=LABEL+r*P-1.5+2*PAD,more=Math.max(0,W-sum)/ws.reduce((a,b)=>a+b,0),w=ws.map(x=>Math.min(W,x*(1+more)));
+    return{h,w,cost:(h+GAP)*(1+.28*w.reduce((a,x)=>a+Math.abs(Math.log(x/h)),0)/w.length)}}}
 function place(groups,W){const best=[{cost:0}];
-  for(let e=1;e<=groups.length;e++){best[e]={cost:1/0};for(let b=Math.max(0,e-14);b<e;b++){const s=strip(groups.slice(b,e),W),cost=best[b].cost+s.cost;if(cost<best[e].cost)best[e]={cost,b,s}}}
+  for(let e=1;e<=groups.length;e++){best[e]={cost:1/0};for(let b=Math.max(0,e-18);b<e;b++){const s=strip(groups.slice(b,e),W),cost=best[b].cost+s.cost;if(cost<best[e].cost)best[e]={cost,b,s}}}
   const strips=[];for(let e=groups.length;e>0;e=best[e].b)strips.unshift([best[e].s,groups.slice(best[e].b,e)]);
-  const out=[];let y=0;for(const [s,gs] of strips){let x=0;gs.forEach((g,i)=>{out.push({g,x,y,w:s.w[i],h:s.h,cols:Math.max(1,Math.floor((s.w[i]-2*PAD+2)/P))});x+=s.w[i]+GAP});y+=s.h+GAP}
-  return[out,y-GAP]}
+  const out=[];let y=0;for(const [s,gs] of strips){let x=0;gs.forEach((g,i)=>{out.push({g,x,y,w:s.w[i],h:s.h,cols:Math.max(1,Math.floor((s.w[i]-2*PAD+1.5)/P))});x+=s.w[i]+GAP});y+=s.h+GAP}
+  return[out,Math.max(1,y-GAP)]}
 function tip(e,b,...lines){const t=$('tip');t.replaceChildren(el('b',{},b),...lines.filter(Boolean).map(l=>el('div',{},l)));t.style.display='block';
-  const r=t.getBoundingClientRect();t.style.left=Math.max(8,Math.min(e.x+14,innerWidth-r.width-8))+'px';t.style.top=(e.y+18+r.height>innerHeight?Math.max(8,e.y-r.height-10):e.y+18)+'px'}
+  const r=t.getBoundingClientRect();t.style.left=Math.max(8,Math.min(e.x+12,innerWidth-r.width-8))+'px';t.style.top=(e.y+16+r.height>innerHeight?Math.max(8,e.y-r.height-8):e.y+16)+'px'}
 const hide=()=>$('tip').style.display='none';
+function fmtDur(ms){const s=Math.max(0,Math.floor(ms/1000)),h=Math.floor(s/3600),m=Math.floor(s%3600/60),ss=s%60;const p=x=>String(x).padStart(2,'0');return h?`${h}:${p(m)}:${p(ss)}`:`${p(m)}:${p(ss)}`}
+function tickTimer(){
+  const dot=$('timerDot'),txt=$('timerText');
+  const active=B&&B.at&&(Date.now()-new Date(B.at)<36e5)&&((B.cards&&B.cards.length)||(B.step&&B.step.length));
+  if(active){
+    const elapsed=fmtDur(Date.now()-new Date(B.at));
+    dot.className='dot live';
+    txt.textContent=`LIVE ${elapsed}`;
+    $('timerBox').title='Running since '+new Date(B.at).toLocaleString();
+  }else if(D&&D.at){
+    dot.className='dot';
+    txt.textContent=`IDLE · ${new Date(D.at).toLocaleString([],{timeStyle:'short'})}`;
+    $('timerBox').title='Last update '+new Date(D.at).toLocaleString();
+  }else{
+    dot.className='dot';
+    txt.textContent=fmtDur(Date.now()-pageStart);
+  }
+}
 function draw(){const cards=D.cards.map(([id,file,kind,group,tokens])=>({id,file,kind,group,tokens,...(D.status[id]||{}),s:(D.status[id]||{}).s||'todo'}));
   const count=(cs,s)=>cs.filter(c=>s?c.s==s:finished(c.s)).length;
   document.title=$('title').textContent=D.name+' port progress';
-  const n=count(cards),tok=cards.reduce((a,c)=>a+c.tokens,0),dt=cards.filter(c=>finished(c.s)).reduce((a,c)=>a+c.tokens,0);
-  const pct=x=>x&&x<.001?'<0.1%':(x*100).toFixed(1)+'%',tile=(v,l)=>{const d=el('div',{class:'tile'});d.append(el('b',{},v),el('span',{class:'muted'},l));return d};
-  const hero=el('div');hero.append(el('div',{class:'big'},fmt(n)),el('span',{class:'muted'},`of ${fmt(cards.length)} cards done`));
-  $('top').replaceChildren(hero,tile(pct(n/cards.length),'of all cards'),tile(pct(dt/tok),'of the original by size'),tile(fmt(cards.length-n),count(cards,'blocked')?`cards left, ${fmt(count(cards,'blocked'))} of them blocked`:'cards left'));
-  $('legend').replaceChildren(...Object.entries({...NAMES,next:'In the current batch'}).map(([s,l])=>{const x=el('span'),v=el('svg:svg',{width:14,height:14});v.append(mark(2,2,s=='next'?'todo':s,s=='next'));x.append(v,document.createTextNode(l));return x}));
+  const n=count(cards),bl=count(cards,'blocked'),pt=count(cards,'part'),tok=cards.reduce((a,c)=>a+c.tokens,0),dt=cards.filter(c=>finished(c.s)).reduce((a,c)=>a+c.tokens,0);
+  const pct=x=>x&&x<.001?'<0.1%':(x*100).toFixed(1)+'%';
+  const kpi=(v,l,cls='')=>{const d=el('span',{class:'kpi'+(cls?' '+cls:'')});d.append(el('b',{},v),el('span',{class:'muted'},l));return d};
+  const hero=el('span',{class:'hero'});hero.append(el('span',{class:'big'},fmt(n)),el('span',{class:'muted'},`/ ${fmt(cards.length)} done`));
+  $('top').replaceChildren(hero,kpi(pct(n/cards.length),'cards'),kpi(pct(dt/tok),'by size'),kpi(fmt(cards.length-n),'left'),...(bl?[kpi(fmt(bl),'blocked','bad')]:[]),...(pt?[kpi(fmt(pt),'partial','warn')]:[]));
+  const proj=D.project||location.pathname.replace(/^\/([A-Za-z]:)/,'$1').replace(/\/cards\/PROGRESS\.html$/i,'');
+  const game=D.source||D.name;
+  $('metaGame').textContent=game;$('metaGame').title=game;
+  $('metaProject').textContent=proj;$('metaProject').title=proj;
+  $('legend').replaceChildren(...Object.entries({...NAMES,next:'In current batch'}).map(([s,l])=>{const x=el('span'),v=el('svg:svg',{width:12,height:12});v.append(mark(2,2,s=='next'?'todo':s,s=='next'));x.append(v,document.createTextNode(l));return x}));
+  const blockedCards=cards.filter(c=>c.s=='blocked');
+  const bp=$('blockedPill');
+  if(blockedCards.length){const pill=el('span',{class:'blocked-pill'},`${fmt(blockedCards.length)} blocked`);pill.onpointermove=e=>tip(e,'Blocked cards',...blockedCards.slice(0,16).map(c=>`${c.id}${c.why?': '+c.why.slice(0,90):''}`),blockedCards.length>16?`…and ${blockedCards.length-16} more`:'');pill.onpointerleave=hide;bp.replaceChildren(pill)}else bp.replaceChildren();
   const maps=[],rows=[];
   for(const [title,kinds] of [['Code',['logic','platform','types']],['Data',['data']]]){const mine=cards.filter(c=>kinds.includes(c.kind));if(!mine.length)continue;
     const by=new Map;for(const c of mine)by.has(c.group)?by.get(c.group).push(c):by.set(c.group,[c]);
     const rank={done:0,part:1,blocked:2,todo:3},other='Other '+title.toLowerCase();
     const groups=[...by].map(([name,cs])=>({name,cards:cs.sort((a,b)=>rank[a.s]-rank[b.s]||lit.has(b.id)-lit.has(a.id)),count:`${fmt(count(cs))} / ${fmt(cs.length)}`})).sort((a,b)=>(a.name==other)-(b.name==other)||b.cards.length-a.cards.length);
     const sec=el('section'),head=el('div',{class:'head'});head.append(el('h2',{},title),el('span',{class:'muted'},`${fmt(count(mine))} of ${fmt(mine.length)} done`));
-    const W=width-34,[boxes,H]=place(groups,W),svg=el('svg:svg',{class:'map',viewBox:`0 0 ${W} ${H}`,height:H,role:'group','aria-label':title+' cards'});
-    for(const b of boxes){const says=`${b.g.name}: ${count(b.g.cards)} of ${b.g.cards.length} done, ${count(b.g.cards,'blocked')} blocked`,box=el('svg:rect',{x:b.x,y:b.y,width:b.w,height:b.h,rx:5,class:'box',tabindex:0,role:'img','aria-label':says});
+    const W=Math.max(240,width-24),[boxes,H]=place(groups,W),svg=el('svg:svg',{class:'map',viewBox:`0 0 ${W} ${H}`,height:H,role:'group','aria-label':title+' cards'});
+    for(const b of boxes){const says=`${b.g.name}: ${count(b.g.cards)} of ${b.g.cards.length} done, ${count(b.g.cards,'blocked')} blocked`,box=el('svg:rect',{x:b.x,y:b.y,width:b.w,height:b.h,rx:4,class:'box',tabindex:0,role:'img','aria-label':says});
       box.onfocus=()=>{const r=box.getBoundingClientRect();tip({x:r.x,y:r.y},b.g.name,says.split(': ')[1])};box.onblur=hide;svg.append(box);
-      svg.append(el('svg:text',{x:b.x+PAD,y:b.y+PAD+10},b.g.name),el('svg:text',{class:'n',x:b.x+b.w-PAD,'text-anchor':'end',y:b.y+PAD+10},b.g.count));
-      b.g.cards.forEach((c,i)=>{const m=mark(b.x+PAD+i%b.cols*P,b.y+PAD+LABEL+Math.floor(i/b.cols)*P,c.s,lit.has(c.id));m.onpointermove=e=>tip(e,c.file,c.id,NAMES[c.s]+(lit.has(c.id)?' (in the current batch)':''),c.why);m.onpointerleave=hide;svg.append(m)});
+      svg.append(el('svg:text',{x:b.x+PAD,y:b.y+PAD+9},b.g.name),el('svg:text',{class:'n',x:b.x+b.w-PAD,'text-anchor':'end',y:b.y+PAD+9},b.g.count));
+      b.g.cards.forEach((c,i)=>{const m=mark(b.x+PAD+i%b.cols*P,b.y+PAD+LABEL+Math.floor(i/b.cols)*P,c.s,lit.has(c.id));m.onpointermove=e=>tip(e,c.file,c.id,NAMES[c.s]+(lit.has(c.id)?' (in current batch)':''),c.why);m.onpointerleave=hide;svg.append(m)});
       rows.push([title+': '+b.g.name,b.g.cards.length,count(b.g.cards,'done'),count(b.g.cards,'part'),count(b.g.cards,'blocked'),count(b.g.cards,'todo')])}
     sec.append(head,svg);maps.push(sec)}
   $('maps').replaceChildren(...maps);drawFeatures(D);
-  $('latest').replaceChildren(...(D.log.length?D.log:[null]).map(l=>{const li=el('li');if(!l)li.textContent='Nothing recorded yet.';else{li.append(el('span',{class:'muted'},new Date(l.at).toLocaleString([],{dateStyle:'medium',timeStyle:'short'})+'  '),document.createTextNode(`${l.id}: ${l.state=='blocked'?'blocked':l.state=='partial'?'passes, but not fully compared':l.again?'checked again, already done':'done'}`));if(l.why)li.append(el('div',{class:'muted'},l.why))}return li}));
+  $('latestCount').textContent=D.log.length?`${D.log.length} recent`:'';
+  $('latest').replaceChildren(...(D.log.length?D.log:[null]).map(l=>{const li=el('li');if(!l)li.textContent='Nothing recorded yet.';else{li.append(el('span',{class:'muted'},new Date(l.at).toLocaleString([],{timeStyle:'short'})+'  '),document.createTextNode(`${l.id}: ${l.state=='blocked'?'blocked':l.state=='partial'?'partial':l.again?'re-checked, done':'done'}`));if(l.why)li.append(el('div',{class:'muted'},l.why))}return li}));
   const t=el('table'),line=(r,k)=>{const tr=el('tr');r.forEach(v=>tr.append(el(k,{},typeof v=='number'?fmt(v):v)));return tr};
-  $('table').replaceChildren(line(['Group','Cards','Done','Not fully compared','Blocked','To do'],'th'),...rows.map(r=>line(r,'td')));
-  $('when').textContent='Last change: '+new Date(D.at).toLocaleString()+'. This page updates itself every 10 seconds.'}
-window.show=d=>{if(d.at==stamp)return;stamp=d.at;D=d;hide();light();draw()};
-// The cards that are in work. Without a run that says so, the one that comes next.
-function light(){const on=B&&B.cards.length&&Date.now()-new Date(B.at)<36e5;lit=new Set(on?B.cards:D&&D.next?[D.next]:[]);$('batch').hidden=!on;
-  if(on){$('batchname').textContent=`Current batch: ${fmt(B.cards.length)} card${B.cards.length==1?'':'s'}`;$('batchstep').textContent=`${B.step}, ${B.percent}%`;$('batchfill').style.width=B.percent+'%';$('batchbar').setAttribute('aria-valuenow',B.percent)}}
+  $('table').replaceChildren(line(['Group','Cards','Done','Partial','Blocked','To do'],'th'),...rows.map(r=>line(r,'td')));
+  $('when').textContent='Last change: '+new Date(D.at).toLocaleString()+'. Live timer ticks every 1s (cards every 10s, batch status every 2s).';
+  if(!B||(!B.step&&!(B.cards&&B.cards.length))){const p=Math.round((n/cards.length)*100);$('batchfill').style.width=p+'%';$('batchbar').setAttribute('aria-valuenow',p);$('batchstep').textContent=`Overall ${p}% complete (${fmt(n)} / ${fmt(cards.length)})`;$('metaTracker').textContent=bl?`${fmt(bl)} blocked · ${fmt(cards.length-n)} left`:(n===cards.length?'All cards done':'Ready')}
+  tickTimer()}
+function gameplay(g){
+  $('playSummary').textContent=g?.summary||'Waiting for playback. Named scenes require a reference route.';
+  $('playSteps').replaceChildren(...['Boot','Title','Main menu','New game','Gameplay','Save','Ending'].map((name,i)=>{
+    const entry=g?.stages?.[i],status=entry?.status||'pending';
+    const color=status==='verified'?'#24835b':status==='failed'?'#c44a31':status==='pending'||status==='unconfigured'?'#7c848c':'#c99223';
+    const cell=el('div',{class:'pstep',style:'border-top-color:'+color});
+    cell.append(el('b',{},name),el('span',{},status+(entry?.frame?' #'+entry.frame:'')));
+    return cell;
+  }));
+  const issues=[...(g?.regressions||[]).map(x=>'Regression — '+x),...(g?.issues||[])];
+  $('playDetails').hidden=!issues.length;
+  $('playIssues').replaceChildren(...issues.map(x=>el('li',{},x)));
+}
+window.show=d=>{if(d.at==stamp)return;stamp=d.at;D=d;hide();light();draw();gameplay(d.gameplay)};
+function light(){const on=B&&B.cards.length&&Date.now()-new Date(B.at)<36e5;lit=new Set(on?B.cards:[]);const step=B&&!B.cards.length&&B.step;
+  if(step){$('batchname').textContent='Running: '+step;$('batchstep').textContent=D?'':'Map appears once cards are cut.';$('metaTracker').textContent=step}
+  if(on){$('batchname').textContent=`Batch: ${fmt(B.cards.length)} card${B.cards.length==1?'':'s'}`;$('batchstep').textContent=`${B.step}, ${B.percent}%`;$('batchfill').style.width=B.percent+'%';$('batchbar').setAttribute('aria-valuenow',B.percent);$('metaTracker').textContent=`${B.step} (${B.percent}%)`}
+  tickTimer()}
 window.now=b=>{const was=[...lit].join();B=b;light();if(D&&was!=[...lit].join()){hide();draw()}};
 function load(name){const s=el('script',{src:`.rom2rust/${name}.js?`+Date.now()});s.onload=s.onerror=()=>s.remove();document.head.append(s)}
 new ResizeObserver(e=>{const w=Math.floor(e[0].contentRect.width);if(w!=width){width=w;if(D)draw()}}).observe(document.querySelector('main'));
 width=document.querySelector('main').clientWidth;for(const [name,each] of [['now',2000],['progress',10000]]){load(name);setInterval(load,each,name)}
+setInterval(tickTimer,1000);
 </script></body></html>

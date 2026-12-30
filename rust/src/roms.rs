@@ -238,7 +238,11 @@ fn starts_in_ram(data: &[u8], parts: &[Part], called: &BTreeSet<Start>) -> BTree
     let pages = pages(called, |at| at >> 24 == 8);
     let mut found = BTreeSet::new();
     for p in parts {
-        for (i, w) in words(&p.body).windows(2).enumerate() {
+        let code = words(&p.body);
+        if code.iter().any(|&w| (w & 0x0FFF_0FFF) == 0x014F_0000) && code.iter().filter(|&&w| (w & 0x0FFF_FFF0) == 0x0129_F000).count() >= 2 {
+            found.insert((p.name.clone(), p.at, 'A'));
+        }
+        for (i, w) in code.windows(2).enumerate() {
             if w[1] >> 16 == 0xE92D && arm_ends(w[0]) {
                 found.insert((p.name.clone(), p.at + i as u32 * 4 + 4, 'A'));
             }
@@ -353,6 +357,31 @@ fn offset_tables(data: &[u8], base: u32, called: &BTreeSet<Start>) -> BTreeSet<S
     found
 }
 
+/// Large non-code gaps between separate code islands (for example graphics, audio, or bundled data ahead of a late-ROM overlay).
+fn data_gaps(starts: &BTreeSet<Start>, base: u32, size: usize) -> Vec<(u32, u32)> {
+    const ROOM: u32 = 0x20000;
+    const MIN_GAP: u32 = 0x40000;
+    let addrs: Vec<u32> = starts.iter().filter(|x| x.0 == "-").map(|x| x.1).collect();
+    let mut out = Vec::new();
+    for pair in addrs.windows(2) {
+        let start = (pair[0] - base + ROOM).next_multiple_of(0x10000);
+        let end = (pair[1] - base).saturating_sub(ROOM) & !0xFFFF;
+        if end > start && end - start >= MIN_GAP && (end as usize) < size {
+            out.push((base + start, base + end));
+        }
+    }
+    out
+}
+
+/// Where the graphics and sound of a cartridge begin: some room after the last function start that is known. Among megabytes of data, thousands of numbers
+/// look like pointers to functions. Ghidra would follow them all, and each piece of data that it takes for code leads to more.
+fn code_end(starts: &BTreeSet<Start>, base: u32, size: usize) -> Option<u32> {
+    const ROOM: u32 = 0x20000;
+    let last = starts.iter().filter(|x| x.0 == "-").map(|x| x.1).max()?;
+    let end = (last - base + ROOM).next_multiple_of(0x10000);
+    ((end as usize) < size).then_some(base + end)
+}
+
 pub fn gba(data: &[u8], memory: &str) -> Res<Rom> {
     if data.len() < 0xC4 {
         return Err("This file is too small for a GBA program.".into());
@@ -399,6 +428,14 @@ pub fn gba(data: &[u8], memory: &str) -> Res<Rom> {
     let own = starts.iter().filter(|x| x.0 == "-").cloned().collect();
     starts.extend(offset_tables(&data, base, &own));
     starts.extend(adapters(&data, base));
+    if !in_ram {
+        for (from, to) in data_gaps(&starts, base, data.len()) {
+            rom.plan.push(format!("data\t{from:x}\t{to:x}"));
+        }
+        if let Some(end) = code_end(&starts, base, data.len()) {
+            rom.plan.push(format!("data\t{end:x}"));
+        }
+    }
     rom.starts(starts);
     Ok(rom)
 }
@@ -474,7 +511,8 @@ pub fn nds(data: &[u8]) -> Res<Rom> {
     if data[0x12] & 2 != 0 && data[0x1C] & 2 != 0 {
         return Err("There is nothing to split: this DSi program is encrypted. The pipeline does not decrypt it.".into());
     }
-    if offset == 0x4000 && entropy(cut(data, 0x4000, 0x4800)) > 7.6 {
+    // Nintendo fills the start with random numbers between the BIOS calls. An encrypted one looks the same, but does not begin with this mark.
+    if offset == 0x4000 && !cut(data, 0x4000, 0x4800).starts_with(b"\xff\xde\xff\xe7\xff\xde\xff\xe7") && entropy(cut(data, 0x4000, 0x4800)) > 7.6 {
         return Err("There is nothing to split: the start of this DS program is encrypted. The pipeline does not decrypt it.".into());
     }
     let mut main = data[from..to].to_vec();
@@ -551,6 +589,37 @@ pub fn nds(data: &[u8]) -> Res<Rom> {
     let starts = arm_functions(&rom.views(), &|n| always.iter().cloned().chain(overlays.get(n).cloned()).collect());
     rom.starts(starts);
     Ok(rom)
+}
+
+/// Overlays of a DS take turns at the same addresses. So that each of their functions is known by a number of its own, that number has the overlay in it:
+/// 64 + overlay in the upper 10 bits, and below it the place in the 4 MB of main memory. No code of the console is at such an address. gba.rs has the same rule.
+const FIRST_NUMBER: u64 = 0x1000_0000;
+/// The fast memory for code is at the end of that range: overlays in the main memory do not reach that far.
+const FAST: u64 = 0x3F_8000;
+
+/// The number of an address in an overlay. None: the recorder has no room for such a part.
+pub fn overlay_number(overlay: u32, at: u64) -> Option<u64> {
+    (overlay < 950 && (0x01FF_8000..0x023F_0000).contains(&at)).then_some((64 + overlay as u64) << 22 | at & 0x3F_FFFF)
+}
+
+/// The overlay in such a number. None: it is an ordinary address.
+pub fn overlay_of(number: u64) -> Option<u32> {
+    (number >= FIRST_NUMBER).then(|| (number >> 22) as u32 - 64)
+}
+
+/// Where that is when the program runs.
+pub fn overlay_place(number: u64) -> u64 {
+    match number & 0x3F_FFFF {
+        _ if number < FIRST_NUMBER => number,
+        low if low >= FAST => 0x01C0_0000 | low,
+        low => 0x0200_0000 | low,
+    }
+}
+
+/// The overlay and the address in `ov005::021d0d80`, as Ghidra writes it.
+pub fn overlay_address(text: &str) -> Option<(u32, u64)> {
+    let (name, at) = text.split_once("::")?;
+    Some((name.strip_prefix("ov")?.parse().ok()?, u64::from_str_radix(at, 16).ok()?))
 }
 
 // ---------------------------------------------------------------- 6502 (NES)

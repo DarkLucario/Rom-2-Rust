@@ -47,6 +47,20 @@ pub fn android_sdk() -> Res<PathBuf> {
     Ok(plain(Path::new(&local)).join("Android").join("Sdk"))
 }
 
+/// The newest version in a folder of the Android SDK that has this file. `needs` is the way to it.
+pub fn newest_sdk_tool(folder: PathBuf, needs: &[&str]) -> PathBuf {
+    let way: PathBuf = needs.iter().collect();
+    let version = |name: &str| -> Vec<u64> { name.split(|c: char| !c.is_ascii_digit()).filter_map(|x| x.parse().ok()).collect() };
+    let mut best: Option<(Vec<u64>, PathBuf)> = None;
+    for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+        let (number, file) = (version(&entry.file_name().to_string_lossy()), entry.path().join(&way));
+        if file.is_file() && best.as_ref().is_none_or(|b| number > b.0) {
+            best = Some((number, file));
+        }
+    }
+    best.map_or_else(|| folder.join("*").join(way), |b| b.1)
+}
+
 /// Only `intake` of a source folder needs it.
 pub fn rust_anything(root: &Path) -> PathBuf {
     if let Some(found) = setting("RUST_ANYTHING").or_else(|| which("rust-anything")) {
@@ -79,6 +93,7 @@ pub fn emulator(root: &Path, ending: &str) -> Option<PathBuf> {
         ".iso" | ".cso" | ".pbp" => "psp",
         ".3ds" | ".cci" | ".cxi" | ".3dsx" => "3ds",
         ".chd" | ".zso" => "ps2",
+        ".xiso" => "xbox",
         _ => return None,
     };
     Some(root.join("headless").join(console).join(format!("{console}-headless.exe")))
@@ -248,6 +263,118 @@ pub fn clang() -> Res<PathBuf> {
     Ok(found.pop().ok_or("No Android NDK clang was found on this PC.")?.join("toolchains/llvm/prebuilt/windows-x86_64/bin/clang.exe"))
 }
 
+/// The newest C++ compiler (`clang++.exe`) of the Android NDK.
+pub fn clang_pp() -> Res<PathBuf> {
+    let exe = clang()?.with_file_name("clang++.exe");
+    if exe.is_file() {
+        Ok(exe)
+    } else {
+        Err(format!("clang++.exe was not found next to {}.", exe.display()))
+    }
+}
+
+/// Visual Studio installation root via `vswhere.exe`, with a filesystem fallback for sandboxed shells.
+pub fn visual_studio_dir() -> Res<PathBuf> {
+    if let Some(pf86) = std::env::var_os("ProgramFiles(x86)") {
+        let vswhere = PathBuf::from(pf86).join("Microsoft Visual Studio/Installer/vswhere.exe");
+        if vswhere.is_file()
+            && let Ok(done) = Program::new(&vswhere)
+                .args([
+                    "-latest", "-products", "*",
+                    "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+                    "-property", "installationPath",
+                ])
+                .out(Out::Kept)
+                .at_most(Duration::from_secs(30))
+                .run()
+        {
+            let path = String::from_utf8_lossy(&done.out).trim().to_owned();
+            if done.code == 0 && !path.is_empty() {
+                return Ok(PathBuf::from(path));
+            }
+        }
+    }
+    if let Some(pf) = std::env::var_os("ProgramFiles") {
+        let base = PathBuf::from(pf).join("Microsoft Visual Studio");
+        let mut candidates = Vec::new();
+        for year in below_all(base) {
+            for edition in below_all(year) {
+                if edition.join("VC/Auxiliary/Build/vcvars64.bat").is_file() {
+                    candidates.push(edition);
+                }
+            }
+        }
+        candidates.sort();
+        if let Some(found) = candidates.pop() {
+            return Ok(found);
+        }
+    }
+    Err("Visual Studio C++ tools were not found.".into())
+}
+
+/// CMake executable from PATH or Visual Studio's bundled CMake.
+pub fn cmake() -> Res<PathBuf> {
+    if let Some(exe) = which("cmake") {
+        return Ok(exe);
+    }
+    let bundled = visual_studio_dir()?.join("Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe");
+    if bundled.is_file() {
+        Ok(bundled)
+    } else {
+        Err("CMake was not found on PATH or inside Visual Studio.".into())
+    }
+}
+
+/// Ninja executable from PATH or Visual Studio's bundled Ninja.
+pub fn ninja() -> Res<PathBuf> {
+    if let Some(exe) = which("ninja") {
+        return Ok(exe);
+    }
+    let bundled = visual_studio_dir()?.join("Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja/ninja.exe");
+    if bundled.is_file() {
+        Ok(bundled)
+    } else {
+        Err("Ninja was not found on PATH or inside Visual Studio.".into())
+    }
+}
+
+/// Environment variables from Visual Studio's `vcvars64.bat`.
+pub fn visual_studio_env() -> Res<Vec<(OsString, OsString)>> {
+    if which("cl").is_some() && std::env::var_os("INCLUDE").is_some() && std::env::var_os("LIB").is_some() {
+        return Ok(std::env::vars_os().collect());
+    }
+    let vcvars = visual_studio_dir()?.join("VC/Auxiliary/Build/vcvars64.bat");
+    if !vcvars.is_file() {
+        return Err(format!("{} was not found.", vcvars.display()));
+    }
+    let cmd_exe = which("cmd").unwrap_or_else(|| PathBuf::from(r"C:\Windows\System32\cmd.exe"));
+    let dir = tempfile::Builder::new().prefix("rom2rust-vs-").tempdir().map_err(|e| e.to_string())?;
+    let bat = dir.path().join("env.cmd");
+    let body = format!("@echo off\r\ncall \"{}\" >nul || exit /b 1\r\nset\r\n", vcvars.display());
+    std::fs::write(&bat, body).map_err(|e| format!("{}: {e}", bat.display()))?;
+    let done = Program::new(&cmd_exe)
+        .args([OsString::from("/d"), OsString::from("/c"), bat.into_os_string()])
+        .out(Out::Kept)
+        .at_most(Duration::from_secs(60))
+        .run()
+        .map_err(|e| format!("Failed to load vcvars64.bat: {e:?}"))?;
+    if done.code != 0 {
+        let err = String::from_utf8_lossy(&done.err).trim().to_owned();
+        let detail = if err.is_empty() { String::new() } else { format!(" {err}") };
+        return Err(format!("vcvars64.bat failed (exit {}).{detail}", done.code));
+    }
+    let mut env = Vec::new();
+    for line in String::from_utf8_lossy(&done.out).lines() {
+        // Skip drive-relative hidden vars like `=C:=...`.
+        if let Some((k, v)) = line.split_once('=')
+            && !k.is_empty()
+        {
+            env.push((OsString::from(k), OsString::from(v)));
+        }
+    }
+    Ok(env)
+}
+
 /// The folders with the headers of C on Windows.
 pub fn c_headers() -> Vec<PathBuf> {
     let deeper = |all: Vec<PathBuf>, more: &str| -> Vec<PathBuf> { all.into_iter().map(|p| p.join(more)).filter(|p| p.is_dir()).collect() };
@@ -261,6 +388,21 @@ pub fn c_headers() -> Vec<PathBuf> {
 pub fn c_flags(root: &Path, extra: &[String]) -> Vec<OsString> {
     let include = root.join("include");
     let mut out = crate::cmd!["-iquote", &include, "-I", &include, "-I", root];
+    // Keep project-local header search paths. Target-specific flags and libraries
+    // from the original build are not suitable for the host comparison compiler.
+    if let Ok(flags) = std::fs::read_to_string(root.join("compile_flags.txt")) {
+        let mut seen = vec![include, root.to_owned()];
+        for line in flags.lines() {
+            let Some(name) = line.trim().strip_prefix("-I") else { continue };
+            let path = Path::new(name.trim().trim_matches('"'));
+            if !path.components().all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir)) { continue; }
+            let path = root.join(path);
+            if path.is_dir() && !seen.contains(&path) {
+                out.extend(crate::cmd!["-I", &path]);
+                seen.push(path);
+            }
+        }
+    }
     for p in c_headers() {
         out.extend(crate::cmd!["-isystem", p]);
     }
@@ -272,6 +414,17 @@ pub fn c_flags(root: &Path, extra: &[String]) -> Vec<OsString> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn project_header_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::create_dir(root.join("gflib")).unwrap();
+        fs::write(root.join("compile_flags.txt"), "-Iinclude\n-Igflib\n-I gflib\n-I../\n-Imissing\n-undef\n").unwrap();
+        let args = c_flags(root, &[]);
+        assert_eq!(args.iter().filter(|a| **a == root.join("gflib").as_os_str()).count(), 1);
+        assert!(!args.iter().any(|a| a == "-undef" || a == root.join("..").as_os_str() || a == root.join("missing").as_os_str()));
+    }
 
     #[test]
     fn paths_print_as_in_python() {
@@ -315,6 +468,7 @@ mod tests {
         assert!(root.join("platforms.json").is_file());
         assert_eq!(emulator(&root, ".gba"), Some(root.join("headless").join("gba").join("gba-headless.exe")));
         assert_eq!(emulator(&root, ".CHD"), emulator(&root, ".zso"));
+        assert_eq!(emulator(&root, ".xiso"), Some(root.join("headless").join("xbox").join("xbox-headless.exe")));
         assert_eq!(emulator(&root, ".sfc"), None);
     }
 
@@ -328,4 +482,22 @@ mod tests {
             assert_eq!(tools(&inside), t.path().join("tools"));
         }
     }
+}
+
+pub(crate) fn copy_tree(a: &Path, b: &Path) -> std::io::Result<()> {
+    let meta = std::fs::symlink_metadata(a)?;
+    if meta.is_symlink() {
+        return Err(std::io::Error::other("Cannot copy symbolic links"));
+    }
+    if meta.is_dir() {
+        std::fs::create_dir_all(b)?;
+        for e in std::fs::read_dir(a)? {
+            let e = e?;
+            copy_tree(&e.path(), &b.join(e.file_name()))?
+        }
+    } else {
+        std::fs::create_dir_all(b.parent().unwrap())?;
+        std::fs::copy(a, b)?;
+    }
+    Ok(())
 }

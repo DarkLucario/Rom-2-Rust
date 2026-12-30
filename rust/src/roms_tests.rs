@@ -64,3 +64,33 @@ fn adapters_of_classes_with_several_parents() {
     put(&mut data, 0x100, &words(&[0xE59FC008, 0xE2400008, 0xE08FC00C, 0xE12FFF1C, 0x200 + 1 - 0x110]));
     assert_eq!(adapters(&data, START), [("-".into(), START + 0x100, 'A'), ("-".into(), START + 0x200, 'T')].into_iter().collect());
 }
+
+#[test]
+fn data_begins_some_way_after_the_last_function() {
+    let mut all = starts(&[0x100, 0x1C342C]);
+    all.insert(("iwram_code".into(), 0x03000100, 'A')); // code in RAM says nothing about the cartridge
+    assert_eq!(code_end(&all, START, 0x1000000), Some(START + 0x1F0000));
+    assert_eq!(code_end(&all, START, 0x1D0000), None); // nothing behind it
+    assert_eq!(code_end(&starts(&[]), START, 0x1000000), None);
+}
+
+#[test]
+fn large_interior_gaps_become_data_without_splitting_small_ones() {
+    let mut all = starts(&[0x1000, 0x80000, 0x756900]);
+    all.insert(("iwram_code".into(), 0x03000100, 'A'));
+    assert_eq!(data_gaps(&all, START, 0x800000), vec![(START + 0x0A0000, START + 0x730000)]);
+    let close = starts(&[0x1000, 0x60000]);
+    assert!(data_gaps(&close, START, 0x800000).is_empty());
+}
+
+#[test]
+fn copied_arm_interrupt_entry_requires_both_status_register_writes() {
+    let mut part = Part {
+        name: "copy".into(), at: 0x0300_4000, shared: false,
+        body: words(&[0xe14f_2000, 0xe129_f001, 0xe129_f002]),
+    };
+    let starts = |p: &Part| starts_in_ram(&[], std::slice::from_ref(p), &BTreeSet::new());
+    assert!(starts(&part).contains(&(part.name.clone(), part.at, 'A')));
+    part.body.truncate(8);
+    assert!(starts(&part).is_empty());
+}

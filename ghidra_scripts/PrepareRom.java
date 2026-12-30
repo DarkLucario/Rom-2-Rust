@@ -17,14 +17,20 @@ public class PrepareRom extends GhidraScript {
 
     @Override
     public void run() throws Exception {
+        // It only guesses, and a wrong guess cuts off the code behind every call of that function. A ROM has no library whose functions are known to end the program.
+        setAnalysisOption(currentProgram, "Non-Returning Functions - Discovered", "false");
         Memory memory = currentProgram.getMemory();
         AddressSpace normal = currentProgram.getAddressFactory().getDefaultAddressSpace();
         spaces.put("-", normal);
         int functions = 0, failed = 0;
         // Graphics and sound are full of numbers that look like pointer tables or the start of a function. On a large ROM these
         // searches take data for code, never finish or run out of memory. roms.rs and FinishRom.java look more carefully.
-        if (currentProgram.getLanguageID().getIdAsString().startsWith("ARM"))
-            for (String search : new String[] { "Create Address Tables", "Function Start Search" }) setAnalysisOption(currentProgram, search, "false");
+        if (currentProgram.getLanguageID().getIdAsString().startsWith("ARM")) {
+            var opts = getCurrentAnalysisOptionsAndValues(currentProgram);
+            for (String search : new String[] { "Create Address Tables", "Function Start Search", "Demangler GNU", "Demangler Microsoft", "Embedded Media", "Apply Data Archives" }) {
+                if (opts.containsKey(search)) setAnalysisOption(currentProgram, search, "false");
+            }
+        }
         for (String line : Files.readAllLines(Path.of(getScriptArgs()[0]), StandardCharsets.UTF_8)) {
             if (monitor.isCancelled()) return;
             String[] p = line.split("\t");
@@ -33,6 +39,25 @@ public class PrepareRom extends GhidraScript {
                     MemoryBlock block = memory.getBlocks()[0];
                     block.setName("PROGRAM");
                     block.setPermissions(true, p[1].equals("ram"), true);
+                }
+                case "data" -> { // from here to the end (or to p[2]) there is no code
+                    Address from = at("-", p[1]);
+                    MemoryBlock owner = memory.getBlock(from);
+                    if (owner == null || !owner.isExecute()) break;
+                    if (from.compareTo(owner.getStart()) > 0) memory.split(owner, from);
+                    MemoryBlock data = memory.getBlock(from);
+                    String name = memory.getBlock("DATA") == null ? "DATA" : "DATA_" + p[1];
+                    data.setName(name);
+                    data.setPermissions(true, false, false);
+                    if (p.length > 2) {
+                        Address to = at("-", p[2]);
+                        if (to.compareTo(data.getStart()) > 0 && to.compareTo(data.getEnd()) <= 0) {
+                            memory.split(data, to);
+                            MemoryBlock rest = memory.getBlock(to);
+                            rest.setName("PROGRAM_" + p[2]);
+                            rest.setPermissions(true, false, true);
+                        }
+                    }
                 }
                 case "part" -> {
                     byte[] bytes = Files.readAllBytes(Path.of(p[3]));

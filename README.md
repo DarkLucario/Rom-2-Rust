@@ -1,4 +1,4 @@
-# Rom-2-Rust
+# <img src="assets/rom2rust-logo.svg" alt="Rom-2-Rust logo" width="32" height="32" align="absmiddle"> Rom-2-Rust
 
 ![Version](https://img.shields.io/badge/version-0.8-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
@@ -7,8 +7,58 @@
 Turns a program into Rust in small pieces, and checks each piece against the original. It never changes the original and never decrypts anything.
 No games are included. Use only games that you may use.
 
+On Windows, double-click **[Rom-2-Rust.cmd](Rom-2-Rust.cmd)** after the release build. Choose a GBA file or ZIP, check the destination and start conversion. **Open existing project** loads the ROM from a project folder. The launcher runs the local pipeline with models off. Closing the window during a run minimizes it. Open the report after the run to check playback.
+
 **New here? [INSTRUCTIONS.md](INSTRUCTIONS.md) goes through everything step by step, with a small game to try.**
 [RESULTS.md](RESULTS.md) shows four finished conversions, Pokemon Emerald and the Goku trilogy, with their maps and times.
+
+## Pipeline priorities
+
+Open **Pipeline map** in the launcher or open [PIPELINE.html](PIPELINE.html) locally. Each square shows a milestone and its evidence or next check. The map works offline and reads [pipeline-goals.js](pipeline-goals.js) on page load. A conversion's **Open progress** button still shows its own card map.
+
+The **Build flame map** on the same page shows the latest profiled pipeline build, totals across profiled builds, or other commands outside individual projects. Click a block to zoom. Switch between elapsed time, I/O and disk space, or expand the ranked table to see costs excluding child processes.
+
+Run `cargo run --manifest-path rust/Cargo.toml --example pipeline_build` to prepare the recorder and measure a debug build. Add `-- --release` to measure a release build. For subsequent builds, run `.\rust\target\debug\examples\pipeline_build.exe` directly with optional `--release` to include all pending Rust changes in the measurement. Rebuild the example when the recorder changes.
+
+Only the inner Cargo build is timed. Plain Cargo commands bypass this recorder. The disk view includes earlier artifacts in the Rust folder. Measurements stay in `output/pipeline-build` and the page refreshes them every ten seconds.
+
+1. **Complete, playable GBA conversions** — Verify that games boot, progress through gameplay, save, reload and reach the ending.
+2. **Automated gameplay parity testing** — Replay the same inputs against the original and the port. Report the first difference in pictures, audio or game state.
+3. **Reliable native Android rebuilds** — Build repeatable ARM64 APKs and verify controls, frame pacing, audio and saves on handhelds such as the AYN Thor.
+4. **Human-readable Rust reconstruction** — Recover meaningful names, types and control flow while preserving verified behaviour.
+5. **Widescreen, enhanced graphics and modernisation** — Keep enhancements optional so original behaviour remains available for comparisons.
+6. **Additional console architectures** — Extend the pipeline to more systems once GBA conversions are reliable.
+
+## Resuming a GBA conversion after an update
+
+Use **Resume conversion** in the launcher or repeat the original `convert` command with the same input and project folder. Keep the original project intact. No new split or separate comparison project is needed.
+
+- The converter fingerprints the packaged Ghidra scripts, loader, data rules, recorder and gameplay route. Legacy projects get a baseline on their first successful upgrade.
+- The first conversion with this version stores a clean Ghidra import under `cards/ghidra-cache`. Older projects build it once on resume. Recovery runs against that database in read-only mode, so removing a recovery rule can remove stale functions. The original ROM, prepared memory blocks, import plan, preparation script and Ghidra installation determine whether the import is compatible.
+- When recovery rules change, Ghidra checks function inputs and follows callers across both dependency graphs. Unchanged functions reuse their exported C, parameter descriptions and memory references. Changed functions and their callers go through decompilation. A change to the export format or a missing or damaged cache causes a conservative rebuild. Ghidra still scans the program for new or removed functions.
+- A route or data-rule change skips Ghidra entirely. When all code, memory, route and region inputs match, the earlier region analysis is reused. Otherwise the data analyser follows cross-region references again. The converter reconciles old card boundaries and keeps unaffected verified results.
+- The configured gameplay input and automated input scripts feed memory reads and branch register samples to the analyser. An address and CPU mode must match a recovered entry before the recorder tries its registers as inputs. The ordinary comparisons still decide verification. Addresses observed in unknown regions are recorded for investigation.
+- During an upgrade, the converter journals generated sources and verification records under `.rom2rust-upgrade`. Allow disk space for a backup and a recovery export. A lost verified function, lower recorded coverage, a gap in verified data or a regression on the same replay route rejects the upgrade. Interrupted upgrades restore the journal on resume. The original ROM and earlier recovery exports stay in place.
+
+The local `cards/.rom2rust/cards.json` records the accepted version under `analysis`. After reanalysis, `last_upgrade` lists affected IDs and observed targets. Its `ghidra` section records whether the import and regions were reused, how many functions needed parameter inference or final decompilation and how many previous exports were reused. Branch targets use bit zero for Thumb mode. Card completion alone cannot prove gameplay parity.
+
+### Gameplay diagnostics on resume (Recorder 31)
+
+Select the project’s existing file under `rom` in the launcher and choose **Resume conversion**. The launcher uses the same `convert` path as the command line. No secondary project, controller recording or device connection is required.
+
+| Evidence | What to inspect |
+|---|---|
+| `regression.json` | Two generated cartridges exercise ARM and Thumb stores before processing project cards. An emulator write or memory failure stops conversion. When Arm GNU tools are installed under `tools/arm-gnu-*/bin`, GCC and objcopy independently assemble the synthetic probes and objdump decodes the store instructions. Optional tool failures are reported separately. |
+| `cards/.rom2rust/probe.json` | Counts for the configured route and five deterministic exploration trials up to 1,800 frames each. The next input sequence depends on the number of new branch targets reached. |
+| `cards/.rom2rust/explore.txt` | The most productive exploratory input, kept separate from parity verification. Empty when no trial gained coverage. |
+| `cards/.rom2rust/entry.bin` | Up to 32 captured entry states, prioritising blocked functions on upgrades. Includes registers, six memory areas and a serialized emulator state. The recorder reuses memory and ABI inputs with its controlled return and stack checks. |
+| `cards/.rom2rust/executed.txt` | Linked destinations for recovery. RAM candidates require a unique 64-byte source match. Ghidra still checks alignment, CPU mode and existing code or data ownership. |
+| Replay folder `picture-comparison.json` | Counts same-frame picture matches, differences and unavailable frames, including the first and last mismatch. Memory, audio and input are checked independently. |
+| Replay folder `write-difference.json` | First observed store difference in the first 65,536 traced writes on each side. Each side identifies the frame, location, address, width and value. The original identifies an instruction and Rust identifies a function. Separate comparisons cover EWRAM and IO/video writes. The EWRAM prefix compares address, width and value independently of frame timing to help diagnose clock drift. On ROM writes with a known instruction mode, GNU objdump decodes the original store site. Stack layout and write ordering can differ. This diagnostic does not change the gameplay verdict. |
+
+If playback reaches a missing function owned by a single blocked card, the converter tries a focused capture, re-records and compares the card, rebuilds the console and repeats playback. The same invocation can follow up to three distinct blocked owners. Existing checks for verified coverage and gameplay regression remain active. Ambiguous branches stay unresolved.
+
+In the [flame map](PIPELINE.html#build), select **Latest GBA recovery** to see phased timings, cache hits, invalidations, entry captures and selected artifact sizes. These aggregate measurements may include an attempt rejected by the regression guard. Project-specific memory, controller inputs, registers and traces stay local. Keep them out of shared logs and source control.
 
 ## Set up
 
@@ -46,6 +96,7 @@ work     run the comparison, mark the card done, show the next one
 run      do all of that by itself with the local models, card after card
 work ... data   carry over every table (graphics, text, maps, statistics) without a model, and prove each byte
 game     make the Android app that the ported game code runs in   -> a new project
+android  create an Android app from an existing GBA conversion   -> a new project
 widescreen  list what to change so the port fills the whole screen   -> WIDESCREEN.md in your Rust project
 qa       the last step: test the whole program against the original, see below
 ```
@@ -91,7 +142,7 @@ Trying out the original's functions takes most of the time. That uses up to thre
 - It waits while you use the model yourself, starts the model server again when that has stopped, and ends when less than 10 GB is free.
   Test programs of finished cards (about 50 MB each) are cleared when they take more than 8 GB. Cargo can always make them again.
 - If someone changed the original source, or a finished card no longer compiles, it takes the last snapshot back. What was there is kept in `refs/tries`.
-- A run works with its own copy of the pipeline. You can change the pipeline during a run: the next run uses the changes.
+- Workers use the installed executable. Finish or stop the run before rebuilding it on Windows. Resume the same project after the update.
 - `rom2rust work WORK_FOLDER aside` lists why cards were set aside, the most common reason first. One repair of the pipeline or one input often helps many cards.
 - When the project's own prepare script (`--prepare=FILE`) changes, the next run opens every finished card that it reads differently now. One card may write what another
   reads, so both must follow the same rules.
@@ -158,7 +209,9 @@ cargo run --release --bin headless -- game.gba --out port --frames 3000 --every 
 ```
 
 Time is an estimate there (`LOOK` and `CALL` in `rom_files/gba.rs`): the program may finish its work a few pictures earlier or later than the original, mostly while it loads. A game that types text by the
-clock then shows other letters in the same picture. `--like original/frames.tsv` gives the port its buttons by how often the game asked for them, not by the picture's number. Not there yet: a link cable, other save chips, and the app.
+clock then shows other letters in the same picture. `--like original/frames.tsv` gives the port its buttons by how often the game asked for them, not by the picture's number. The ROM console still lacks a link cable and save chips other than EEPROM.
+
+The automatic conversion compares ordered replay frames and input, checkpoint memory, saves and stereo samples. The progress page tracks seven [gameplay milestones](INSTRUCTIONS.md#automatic-gameplay-checks). Named scenes require a reference route. Conversion also builds a private ARM64 Android APK containing the local ROM unless you pass `--no-apk`. A successful build can still have playback failures. See [the Android build steps](INSTRUCTIONS.md#android-from-a-gba-conversion).
 
 Most GBA games use Nintendo's own music player (m4a). Its mixer is assembly, so no card has it: the command writes it as `src/music.rs` when the game's C has the rest. In a full game it
 gave the same bytes as the original. To compare the finished sound, let both play and listen to one channel at a time: `gba-headless --hear 1` and `gba::sound::HEAR`. A game with a
@@ -326,6 +379,7 @@ that platform, the checks, and the files and lines of the original where the scr
 | Translating one file: models, attempts, allowed crates, languages | `rust/src/translate.rs` |
 | The setup check | `rust/src/doctor.rs` |
 | The start page | `rust/src/start_page.rs` |
+| Every step from a ROM to a tested port, `rom2rust convert` | `rust/src/convert.rs` |
 
 `output/` holds results only.
 
@@ -458,6 +512,8 @@ The first line runs all tests, in ten to fifteen minutes. The second runs only o
 |---|---|
 | `wrong_ports`, `comparing` | A right port passes, and 24 deliberate mistakes are caught |
 | `calls`, `recovered` | The same for a small GBA ROM that it builds itself, and what Ghidra finds in small GBA, DS, NES and Genesis ROMs |
+| `nds_cpu` | The DS's main processor: 5,000 random instructions leave the same registers, flags and memory as in melonDS. `ROM2RUST_SEED` picks others |
+| `nds_calls` | The same as `calls` for a small DS cartridge: its functions match the original, twelve deliberate mistakes are caught, also in overlays that take turns at the same addresses. The recorder's DS instructions agree with that processor |
 | `drafts`, `runs` | Ports written without a model, and the automatic run with a made-up one |
 | `around`, `whole` | A small game goes the whole way and shows the pictures of the original; the last report |
 | `projects` | A new game project passes its tests and becomes an APK. It does not touch a connected device |

@@ -62,7 +62,7 @@ python tests/test_headless.py
 ```
 
 `build.py` needs CMake, Visual Studio's C++ tools with its CMake part, and an Android NDK: melonDS needs Clang, and the NDK has one. It unpacks
-`../archives/melonDS-1.1.zip` into `melonDS/` when that folder is missing. melonDS itself is not changed.
+`../archives/melonDS-1.1.zip` into `melonDS/` when that folder is missing. It changes one word of melonDS: `EORS` with `LSR` by an odd number ran as `ROR` (`TYPO` in `build.py`).
 The tests build a small cartridge for both processors. `../common` has the code that both emulators share.
 
 melonDS's licence is GPL 3 (`melonDS/LICENSE`). Anyone you give `nds-headless.exe` to must be able to get its source, this folder and `../common`, under the same licence.

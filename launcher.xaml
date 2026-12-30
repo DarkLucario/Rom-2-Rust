@@ -1,0 +1,241 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Title="Rom-2-Rust" Width="820" Height="710" MinWidth="700" MinHeight="650"
+ WindowStartupLocation="CenterScreen" Background="{DynamicResource PageBg}" FontFamily="Segoe UI" Foreground="{DynamicResource TextPrimary}"
+ UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+ <Window.Resources>
+  <SolidColorBrush x:Key="PageBg" Color="#0A1424"/>
+  <SolidColorBrush x:Key="HeaderBg" Color="#060E1B"/>
+  <SolidColorBrush x:Key="HeaderSubFg" Color="#8FAAC9"/>
+  <SolidColorBrush x:Key="HeaderTagFg" Color="#7EC0FF"/>
+  <SolidColorBrush x:Key="CardBg" Color="#122036"/>
+  <SolidColorBrush x:Key="CardBg2" Color="#0E1A2D"/>
+  <SolidColorBrush x:Key="FooterBg" Color="#0E1A2D"/>
+  <SolidColorBrush x:Key="BorderLine" Color="#243A59"/>
+  <SolidColorBrush x:Key="TextPrimary" Color="#E6EFFA"/>
+  <SolidColorBrush x:Key="TextMuted" Color="#8FAAC9"/>
+  <SolidColorBrush x:Key="TextInput" Color="#BFD4EC"/>
+  <SolidColorBrush x:Key="BtnBg" Color="#1B304D"/>
+  <SolidColorBrush x:Key="BtnFg" Color="#E6EFFA"/>
+  <SolidColorBrush x:Key="BtnSurfaceBg" Color="#162842"/>
+  <SolidColorBrush x:Key="BtnAccentBg" Color="#1F4B80"/>
+  <SolidColorBrush x:Key="BtnAccentFg" Color="#FFFFFF"/>
+  <SolidColorBrush x:Key="BtnPrimaryBg" Color="#2E7FF7"/>
+  <SolidColorBrush x:Key="BtnPrimaryFg" Color="#FFFFFF"/>
+  <SolidColorBrush x:Key="BtnToggleBg" Color="#162944"/>
+  <SolidColorBrush x:Key="BtnToggleFg" Color="#B8D8FF"/>
+  <SolidColorBrush x:Key="StateFg" Color="#58A6FF"/>
+  <SolidColorBrush x:Key="DoneFg" Color="#2FAE66"/>
+  <SolidColorBrush x:Key="WarnFg" Color="#D99A1E"/>
+  <SolidColorBrush x:Key="BadFg" Color="#E0484A"/>
+  <SolidColorBrush x:Key="TodoFg" Color="#253752"/>
+  <SolidColorBrush x:Key="TrackBg" Color="#1E324F"/>
+  <SolidColorBrush x:Key="TrackFg" Color="#2E7FF7"/>
+  <Style TargetType="Button">
+   <Setter Property="Foreground" Value="{DynamicResource BtnFg}"/>
+   <Setter Property="Background" Value="{DynamicResource BtnBg}"/>
+   <Setter Property="Padding" Value="16,9"/><Setter Property="FontSize" Value="13.5"/>
+   <Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Cursor" Value="Hand"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+    <Border Name="Face" Background="{TemplateBinding Background}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+     <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+    </Border>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Face" Property="Opacity" Value=".84"/></Trigger>
+     <Trigger Property="IsPressed" Value="True"><Setter TargetName="Face" Property="Opacity" Value=".62"/></Trigger>
+     <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Face" Property="Opacity" Value=".52"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style TargetType="TextBox">
+   <Setter Property="FontFamily" Value="Consolas"/><Setter Property="FontSize" Value="13.5"/>
+   <Setter Property="IsReadOnly" Value="True"/><Setter Property="VerticalContentAlignment" Value="Center"/>
+   <Setter Property="BorderThickness" Value="0"/><Setter Property="Background" Value="Transparent"/>
+   <Setter Property="Foreground" Value="{DynamicResource TextInput}"/><Setter Property="Padding" Value="0,4"/>
+  </Style>
+  <Style TargetType="CheckBox">
+   <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
+   <Setter Property="FontSize" Value="13.5"/>
+   <Setter Property="VerticalContentAlignment" Value="Center"/>
+   <Setter Property="Padding" Value="6,0"/>
+  </Style>
+ </Window.Resources>
+ <Grid Background="{DynamicResource PageBg}">
+  <Grid.RowDefinitions><RowDefinition Height="96"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+  <!-- Shared Header Bar -->
+  <Border Background="{DynamicResource HeaderBg}" BorderBrush="{DynamicResource BorderLine}" BorderThickness="0,0,0,1" Padding="26,0">
+   <Grid VerticalAlignment="Center">
+    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+     <Viewbox Width="46" Height="46">
+      <Canvas Width="32" Height="32">
+       <Path Fill="#58A6FF" Data="M1,1 H26 L31,6 V31 H1 Z"/>
+       <Path Fill="#0D1E35" Data="M6,6 H25 V17 H6 Z M8,23 H11 V31 H8 Z M14,23 H17 V31 H14 Z M20,23 H23 V31 H20 Z"/>
+       <Path Stroke="#58A6FF" StrokeThickness="1.5" Data="M10,8 L14,11.5 L10,15 M16,14 H21"/>
+      </Canvas>
+     </Viewbox>
+     <StackPanel Margin="15,0,0,0" VerticalAlignment="Center">
+      <TextBlock Text="Rom-2-Rust" FontFamily="Bahnschrift" FontSize="29" Foreground="White" FontWeight="SemiBold"/>
+      <TextBlock Text="GAME BOY ADVANCE   /   CONVERSION" FontFamily="Consolas" FontSize="11.5" Foreground="{DynamicResource HeaderSubFg}"/>
+     </StackPanel>
+    </StackPanel>
+    <StackPanel HorizontalAlignment="Right" VerticalAlignment="Center" Orientation="Horizontal">
+     <TextBlock Name="ModeBadge" Text="LOCAL   /   NO AI" FontFamily="Consolas" FontSize="12" Foreground="{DynamicResource HeaderTagFg}" VerticalAlignment="Center" Margin="0,0,12,0"/>
+     <Border Name="HeaderTimerBox" CornerRadius="12" Background="#0F2138" BorderBrush="#264166" BorderThickness="1" Padding="10,4" Margin="0,0,10,0" VerticalAlignment="Center">
+      <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+       <Ellipse Name="HeaderTimerDot" Width="7" Height="7" Fill="#6C88AA" Margin="0,0,7,0" VerticalAlignment="Center"/>
+       <TextBlock Name="HeaderTimer" Text="00:00" FontFamily="Consolas" FontSize="12.5" FontWeight="Bold" Foreground="#E6EFFA" VerticalAlignment="Center"/>
+      </StackPanel>
+     </Border>
+     <Button Name="ThemeToggle" Content="Light" Padding="11,5" FontSize="12" Background="{DynamicResource BtnToggleBg}" Foreground="{DynamicResource BtnToggleFg}" ToolTip="Switch between dark and light blue theme"/>
+    </StackPanel>
+   </Grid>
+  </Border>
+
+  <!-- Main Menu View -->
+  <Grid Name="MenuView" Grid.Row="1">
+   <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="138"/></Grid.RowDefinitions>
+   <Grid Margin="28,20,28,16">
+    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+    <Border Name="DropZone" AllowDrop="True" Background="{DynamicResource CardBg}" CornerRadius="10" BorderBrush="{DynamicResource BorderLine}" BorderThickness="1" Padding="18,15">
+     <DockPanel>
+      <Button Name="PickFile" DockPanel.Dock="Right" Content="Choose file" Margin="16,0,0,0" Background="{DynamicResource BtnAccentBg}" Foreground="{DynamicResource BtnAccentFg}" VerticalAlignment="Center"/>
+      <StackPanel>
+       <TextBlock Text="01    Game file" FontWeight="SemiBold" FontSize="17" Foreground="{DynamicResource TextPrimary}"/>
+       <TextBox Name="SourcePath" Text="Drop one .gba, .agb or .zip file here" AllowDrop="False" IsHitTestVisible="False" Focusable="False"/>
+      </StackPanel>
+     </DockPanel>
+    </Border>
+    <StackPanel Grid.Row="1" Margin="0,18,0,0">
+     <DockPanel>
+      <Button Name="OpenProject" DockPanel.Dock="Right" Content="Open existing project" Padding="12,6"/>
+      <TextBlock Text="02    Project folder" FontWeight="SemiBold" FontSize="17" VerticalAlignment="Center" Foreground="{DynamicResource TextPrimary}"/>
+     </DockPanel>
+     <DockPanel Margin="0,8,0,6">
+      <Button Name="PickFolder" Content="Change" DockPanel.Dock="Right" IsEnabled="False" Margin="10,0,0,0"/>
+      <Border Background="{DynamicResource CardBg}" CornerRadius="6" BorderBrush="{DynamicResource BorderLine}" BorderThickness="1" Padding="10,0">
+       <TextBox Name="OutputPath" Text="Choose a game to suggest a folder"/>
+      </Border>
+     </DockPanel>
+     <TextBlock Text="Use a new folder or resume an existing project. Completed cards stay in place." Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" FontSize="13"/>
+    </StackPanel>
+    <Border Grid.Row="2" Margin="0,16,0,0" Background="{DynamicResource CardBg}" CornerRadius="8" BorderBrush="{DynamicResource BorderLine}" BorderThickness="1" Padding="16,12">
+     <StackPanel>
+      <DockPanel>
+       <ComboBox Name="ModelMode" DockPanel.Dock="Right" Width="195" FontSize="13" VerticalContentAlignment="Center" Padding="8,4" SelectedIndex="0">
+        <ComboBoxItem Content="No AI (default)"/>
+        <ComboBoxItem Content="Local model"/>
+        <ComboBoxItem Content="Cloud model"/>
+       </ComboBox>
+       <StackPanel VerticalAlignment="Center" Margin="0,0,14,0">
+        <TextBlock Text="03    Troubleshooting model (optional)" FontWeight="SemiBold" FontSize="15.5" Foreground="{DynamicResource TextPrimary}"/>
+        <TextBlock Text="Optional LLM for blocked cards. No AI stays the default." Foreground="{DynamicResource TextMuted}" FontSize="12" TextWrapping="Wrap"/>
+       </StackPanel>
+      </DockPanel>
+      <DockPanel Name="ModelRow" Visibility="Collapsed" Margin="0,9,0,0">
+       <TextBlock Name="ModelLabel" Text="Model ID:" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,10,0" FontSize="12.5"/>
+       <Border Background="{DynamicResource CardBg2}" CornerRadius="5" BorderBrush="{DynamicResource BorderLine}" BorderThickness="1" Padding="8,2">
+        <TextBox Name="ModelId" IsReadOnly="False" FontFamily="Consolas" FontSize="13" Text="" Foreground="{DynamicResource TextPrimary}"/>
+       </Border>
+      </DockPanel>
+     </StackPanel>
+    </Border>
+    <DockPanel Grid.Row="4" Margin="0,10,0,0">
+     <Button Name="StartJob" DockPanel.Dock="Right" Content="Start conversion" Width="215" Height="48" Background="{DynamicResource BtnPrimaryBg}" Foreground="{DynamicResource BtnPrimaryFg}" FontSize="15.5" IsEnabled="False"/>
+     <StackPanel VerticalAlignment="Center">
+      <CheckBox Name="AutoOpen" IsChecked="True" Content="Open progress inside this window"/>
+      <CheckBox Name="BuildApk" IsChecked="True" Content="Build private Android APK (ARM64)" ToolTip="Includes the local ROM. Builds on this PC without installing on a device." Margin="0,5,0,0"/>
+     </StackPanel>
+    </DockPanel>
+   </Grid>
+   <Border Grid.Row="1" Background="{DynamicResource FooterBg}" BorderBrush="{DynamicResource BorderLine}" BorderThickness="0,1,0,0" Padding="28,12,28,12">
+    <Grid>
+     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+     <DockPanel>
+      <TextBlock Name="JobState" DockPanel.Dock="Right" Text="IDLE" Foreground="{DynamicResource StateFg}" FontFamily="Consolas" VerticalAlignment="Center" FontSize="13.5"/>
+      <TextBlock Name="Summary" Text="Waiting for a game" TextTrimming="CharacterEllipsis" FontSize="16.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}"/>
+     </DockPanel>
+     <TextBlock Name="Detail" Grid.Row="1" Text="The pipeline checks the ROM, converts cards and tests playback." FontSize="13.5" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" Margin="0,2,0,4" Foreground="{DynamicResource TextMuted}"/>
+     <StackPanel Orientation="Horizontal" Grid.Row="2">
+      <Button Name="ProgressPage" Content="Open progress" Background="{DynamicResource BtnSurfaceBg}" Foreground="{DynamicResource BtnFg}" IsEnabled="False"/>
+      <Button Name="Report" Content="View report" Background="{DynamicResource BtnSurfaceBg}" Foreground="{DynamicResource BtnFg}" Margin="8,0" IsEnabled="False"/>
+      <Button Name="RunLog" Content="Run log" Background="{DynamicResource BtnSurfaceBg}" Foreground="{DynamicResource BtnFg}" IsEnabled="False"/>
+      <Button Name="PipelineMap" Content="Pipeline map" Background="{DynamicResource BtnAccentBg}" Foreground="{DynamicResource BtnAccentFg}" Margin="8,0,0,0"/>
+     </StackPanel>
+    </Grid>
+   </Border>
+   <ProgressBar Grid.Row="1" Name="Activity" Height="3" VerticalAlignment="Top" BorderThickness="0" Background="{DynamicResource TrackBg}" Foreground="{DynamicResource TrackFg}"/>
+  </Grid>
+
+  <!-- In-Window Progress View -->
+  <Grid Name="ProgressView" Grid.Row="1" Visibility="Collapsed" Margin="18,10,18,12">
+   <Grid.RowDefinitions>
+    <RowDefinition Height="Auto"/>
+    <RowDefinition Height="Auto"/>
+    <RowDefinition Height="Auto"/>
+    <RowDefinition Height="*"/>
+    <RowDefinition Height="Auto"/>
+   </Grid.RowDefinitions>
+   <!-- Summary + Game/Project/Tracker Card -->
+   <Border Grid.Row="0" Background="{DynamicResource CardBg}" BorderBrush="{DynamicResource BorderLine}" BorderThickness="1" CornerRadius="8" Padding="14,10">
+    <StackPanel>
+     <DockPanel>
+      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+       <Button Name="BackToMenu" Content="← Menu" Padding="11,5" FontSize="12" Margin="0,0,6,0"/>
+       <Button Name="OpenBrowser" Content="Browser" Padding="11,5" FontSize="12" Margin="0,0,6,0" ToolTip="Open PROGRESS.html in your web browser"/>
+       <Button Name="ProgressReport" Content="Report" Padding="11,5" FontSize="12" Background="{DynamicResource BtnAccentBg}" Foreground="{DynamicResource BtnAccentFg}"/>
+      </StackPanel>
+      <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+       <TextBlock Name="PvDone" Text="0" FontSize="26" FontWeight="Bold" Foreground="{DynamicResource DoneFg}" VerticalAlignment="Bottom" Margin="0,0,6,0"/>
+       <TextBlock Name="PvTotal" Text="/ 0 done" FontSize="13" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Bottom" Margin="0,0,14,4"/>
+       <TextBlock Name="PvPct" Text="0.0%" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}" VerticalAlignment="Bottom" Margin="0,0,12,4"/>
+       <TextBlock Name="PvSize" Text="" FontSize="12.5" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Bottom" Margin="0,0,12,4"/>
+       <TextBlock Name="PvBlocked" Text="" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource BadFg}" VerticalAlignment="Bottom" Margin="0,0,0,4"/>
+      </StackPanel>
+     </DockPanel>
+     <Grid Margin="0,8,0,0">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="1.2*"/><ColumnDefinition Width="1.2*"/><ColumnDefinition Width="1*"/></Grid.ColumnDefinitions>
+      <StackPanel Grid.Column="0" Margin="0,0,12,0">
+       <TextBlock Text="GAME FILE" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource HeaderTagFg}"/>
+       <TextBlock Name="PvGame" Text="—" FontFamily="Consolas" FontSize="12" Foreground="{DynamicResource TextPrimary}" TextTrimming="CharacterEllipsis"/>
+      </StackPanel>
+      <StackPanel Grid.Column="1" Margin="0,0,12,0">
+       <TextBlock Text="PROJECT FOLDER" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource HeaderTagFg}"/>
+       <TextBlock Name="PvProject" Text="—" FontFamily="Consolas" FontSize="12" Foreground="{DynamicResource TextPrimary}" TextTrimming="CharacterEllipsis"/>
+      </StackPanel>
+      <StackPanel Grid.Column="2">
+       <TextBlock Text="CONVERSION TRACKER" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource HeaderTagFg}"/>
+       <TextBlock Name="PvTracker" Text="Idle" FontFamily="Consolas" FontSize="12" Foreground="{DynamicResource TextPrimary}" TextTrimming="CharacterEllipsis"/>
+      </StackPanel>
+     </Grid>
+     <ProgressBar Name="PvBar" Height="6" Margin="0,7,0,0" Minimum="0" Maximum="100" Value="0" BorderThickness="0" Background="{DynamicResource TrackBg}" Foreground="{DynamicResource TrackFg}"/>
+    </StackPanel>
+   </Border>
+   <!-- Gameplay Milestones Strip -->
+   <Border Grid.Row="1" Background="{DynamicResource CardBg}" BorderBrush="{DynamicResource BorderLine}" BorderThickness="1" CornerRadius="8" Padding="12,7" Margin="0,7,0,0">
+    <StackPanel>
+     <DockPanel Margin="0,0,0,5">
+      <TextBlock Name="PvPlaySummary" DockPanel.Dock="Right" Text="Waiting for playback." FontSize="11.5" Foreground="{DynamicResource TextMuted}"/>
+      <TextBlock Text="Gameplay verification" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}"/>
+     </DockPanel>
+     <UniformGrid Name="PvPlaySteps" Columns="7"/>
+    </StackPanel>
+   </Border>
+   <!-- Legend -->
+   <DockPanel Grid.Row="2" Margin="4,6,4,3">
+    <TextBlock Name="PvUpdated" DockPanel.Dock="Right" Text="" FontSize="11" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+     <Border Width="9" Height="9" CornerRadius="2" Background="{DynamicResource DoneFg}" Margin="0,0,4,0"/><TextBlock Text="Done" FontSize="11" Foreground="{DynamicResource TextMuted}" Margin="0,0,12,0"/>
+     <Border Width="9" Height="9" CornerRadius="2" Background="{DynamicResource WarnFg}" Margin="0,0,4,0"/><TextBlock Text="Partial" FontSize="11" Foreground="{DynamicResource TextMuted}" Margin="0,0,12,0"/>
+     <Border Width="9" Height="9" CornerRadius="2" Background="{DynamicResource BadFg}" Margin="0,0,4,0"/><TextBlock Text="Blocked" FontSize="11" Foreground="{DynamicResource TextMuted}" Margin="0,0,12,0"/>
+     <Border Width="9" Height="9" CornerRadius="2" Background="{DynamicResource TodoFg}" Margin="0,0,4,0"/><TextBlock Text="To do" FontSize="11" Foreground="{DynamicResource TextMuted}" Margin="0,0,12,0"/>
+     <Border Width="9" Height="9" CornerRadius="2" BorderBrush="{DynamicResource StateFg}" BorderThickness="1.5" Margin="0,0,4,0"/><TextBlock Text="Active batch" FontSize="11" Foreground="{DynamicResource TextMuted}"/>
+    </StackPanel>
+   </DockPanel>
+   <!-- Native Compact Card Maps -->
+   <ScrollViewer Grid.Row="3" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+    <StackPanel Name="PvMaps"/>
+   </ScrollViewer>
+   <TextBlock Grid.Row="4" Name="PvFoot" Text="Live timer updates every 1s. Card map refreshes every 10s (batch status every 2s)." FontSize="11" Foreground="{DynamicResource TextMuted}" Margin="2,4,0,0"/>
+  </Grid>
+ </Grid>
+</Window>

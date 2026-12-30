@@ -6,7 +6,7 @@
   ],
   "split @game @work": [
     0,
-    "types     0/1 done (matches the original), about 327 tokens of source\nplatform  0/1 done (matches the original), about 699 tokens of source\nWork folder: PLACE\\work\nProgress map for the user (updates itself): PLACE\\work\\PROGRESS.html\n",
+    "types     0/1 done (matches the original), about 327 tokens of source\nplatform  0/1 done (matches the original), about 699 tokens of source\ntotal     0/2 done, 2 left, 0 blocked, 0 partially compared\nWork folder: PLACE\\work\nProgress map for the user (updates itself): PLACE\\work\\PROGRESS.html\n",
     ""
   ],
   "console @Small Game": [
@@ -16,7 +16,7 @@
   ],
   "run @work @Small Game --models none": [
     0,
-    "TIME  Run: without a model\nTIME  include-gba-io-reg-h-001\nTIME    This works for cards from a C source file or a GBA ROM.\nTIME    blocked, N min\nTIME  game-c-001\nTIME    Written without a model: 5 of 5 functions. 5 of the card's 5 match now\nTIME    Done: game-c-001, all of it matches the original.\nTIME    done, N min\nTIME  No cards are left. This run: 1 done, 1 set aside, N hours.\nEvery card had its turn. When none is set aside any more, the last step of the pipeline is to test the whole program: see \"The last step\" in the README.\ntypes     0/1 done (matches the original), 1 blocked, about 327 tokens of source\nplatform  1/1 done (matches the original), about 699 tokens of source\n",
+    "TIME  Run: without a model\nTIME  include-gba-io-reg-h-001\nTIME    This works for cards from a C source file, a GBA or DS ROM, or an APK/AAB.\nTIME    blocked, N min\nTIME  game-c-001\nTIME    Written without a model: 5 of 5 functions. 5 of the card's 5 match now\nTIME    Done: game-c-001, all of it matches the original.\nTIME    done, N min\nTIME  No cards are left. This run: 1 done, 1 set aside, N hours.\nEvery card had its turn. When none is set aside any more, the last step of the pipeline is to test the whole program: see \"The last step\" in the README.\ntypes     0/1 done (matches the original), 1 blocked, about 327 tokens of source\nplatform  1/1 done (matches the original), about 699 tokens of source\ntotal     1/2 done, 1 left, 1 blocked, 0 partially compared\n",
     ""
   ],
   "console @Small Game (2)": [
@@ -26,7 +26,7 @@
   ],
   "work @work data @Small Game": [
     0,
-    "Data: 0 cards done, all their bytes and pointers match the original. 0 are not in this version of the program. 0 not done. (N s)\nThe tables are in src/c_data.rs. Call c_data::connect() once when the program starts.\ntypes     0/1 done (matches the original), 1 blocked, about 327 tokens of source\nplatform  1/1 done (matches the original), about 699 tokens of source\n",
+    "Data: 0 cards done, all their bytes and pointers match the original. 0 are not in this version of the program. 0 not done. (N s)\nThe tables are in src/c_data.rs. Call c_data::connect() once when the program starts.\ntypes     0/1 done (matches the original), 1 blocked, about 327 tokens of source\nplatform  1/1 done (matches the original), about 699 tokens of source\ntotal     1/2 done, 1 left, 1 blocked, 0 partially compared\n",
     ""
   ],
   "console @Small Game (3)": [
@@ -47,15 +47,15 @@
     "examples/swarm.rs": "fddb0ccbebf7",
     "original/game_c.proof": "0f4ce5453d6c",
     "src/base/aaudio.rs": "9cc92d44acb6",
-    "src/base/android.rs": "cb48e0f502a7",
-    "src/base/clock.rs": "2133ad41e48e",
+    "src/base/android.rs": "88591ab0b344",
+    "src/base/clock.rs": "1b3bb26949be",
     "src/base/font.rs": "59408f6a73f3",
     "src/base/gl.rs": "9cf48d5e7c7e",
     "src/base/menu.rs": "768a90e92eda",
     "src/base/mod.rs": "d0278a8c4c86",
     "src/base/saves.rs": "561b50cff376",
     "src/base/screen.rs": "0c865ecfbc4c",
-    "src/base/sound.rs": "4cbd8f50882d",
+    "src/base/sound.rs": "719f0f885ddb",
     "src/base/touch.rs": "166bec14e301",
     "src/c_calls.rs": "f8c0b127a138",
     "src/c_data.rs": "5aafbe9c8d6f",

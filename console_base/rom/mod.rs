@@ -2,9 +2,17 @@
 //! `rom2rust console` puts this folder into the project. Do not edit it there: it is copied again each time.
 //! The program itself keeps all memory at the original's addresses (`gba.rs`), so nothing has to be led here. Tests of single functions have no console.
 #![allow(static_mut_refs, unsafe_op_in_unsafe_fn, clippy::all)]
+pub mod armv4t;
+pub mod backup;
+pub mod cpu;
+pub mod exec;
+pub mod hostclock;
+pub mod interp;
 pub mod picture;
+pub mod rtc;
+pub mod screen;
 pub mod sound;
-use crate::gba::{Beside, Gba};
+use crate::gba::{Beside, Fallback, Gba};
 use std::collections::VecDeque;
 use std::panic::resume_unwind;
 
@@ -18,6 +26,16 @@ static mut MEMORY: [usize; 4] = [0; 4];
 const LINE: u64 = 1232;
 const DRAWN: u64 = 1006; // the part of a line in which it is drawn
 const LINES: u64 = 228;
+// The reference player skips the BIOS on scanline 126, 117 cycles before HBlank.
+const START_CLOCK: u64 = 126 * LINE + DRAWN - 117;
+
+/// The reference mixer runs at cycle zero and every 1,024 cycles, releasing
+/// complete blocks of four stereo samples. The first picture is a partial frame.
+pub fn samples_through(frame: u32) -> u64 {
+    if frame == 0 { return 0; }
+    let elapsed = (160 + (frame as u64 - 1) * LINES) * LINE - START_CLOCK;
+    (elapsed / 1024 + 1) / 2 * 4
+}
 const IO: u32 = 0x0400_0000;
 
 #[derive(Clone, Copy, Default)]
@@ -48,6 +66,7 @@ impl Seen {
 }
 
 struct Console {
+    keys: u16,
     each: Each,
     seen: Seen,
     edge: u64, // when the line is drawn, or the next one starts
@@ -60,8 +79,33 @@ struct Console {
     queue: [VecDeque<i8>; 2],
     now: [i8; 2],
     bits: VecDeque<u8>, // what the save chip answers
+    backup_kind: backup::BackupKind,
+    flash: Option<backup::Flash>,
+    rtc: Option<rtc::Rtc>,
 }
 struct Quit;
+
+/// Count complete words before shifting out this tick's byte. The trailing
+/// one to three bytes of the open word live in the playback shifter.
+fn fifo_tick(queue: &mut VecDeque<i8>) -> (i8, bool) {
+    let refill = queue.len() / 4 < 4;
+    (queue.pop_front().unwrap_or(0), refill)
+}
+
+#[cfg(test)]
+#[test]
+fn fifo_refill_is_requested_before_consuming_the_next_word() {
+    let mut queue = VecDeque::new();
+    let mut requests = vec![];
+    for tick in 1..=51 {
+        let (_, refill) = fifo_tick(&mut queue);
+        if refill {
+            requests.push(tick);
+            queue.extend([1; 16]);
+        }
+    }
+    assert_eq!(requests, [1, 3, 19, 35, 51]);
+}
 
 /// Where a ROM's program starts: its first word jumps there.
 pub fn start(rom: &[u8]) -> u32 {
@@ -71,12 +115,18 @@ pub fn start(rom: &[u8]) -> u32 {
 
 /// Run the program from its start-up code, until `each` says stop. The save is what an emulator has in its file.
 pub fn run(m: &mut Gba, start: u32, save: &[u8], each: Each) {
+    run_with_keys(m, start, save, 0, each)
+}
+
+pub fn run_with_keys(m: &mut Gba, start: u32, save: &[u8], keys: u16, each: Each) {
     let mut chip = vec![0xFF; 0x2000];
     let n = save.len().min(chip.len());
     chip[..n].copy_from_slice(&save[..n]);
     let console = Console {
+        keys,
         each, seen: Seen { save: chip, ..Seen::default() }, edge: 0, line: 0, drawn: false, raised: 0, serving: Vec::new(), timers: Default::default(),
         copies: Default::default(), queue: Default::default(), now: [0; 2], bits: VecDeque::new(),
+        backup_kind: backup::BackupKind::None, flash: None, rtc: None,
     };
     let end = m.play(start, Box::new(console));
     if !end.is::<Quit>() { resume_unwind(end); }
@@ -113,10 +163,11 @@ impl Console {
         if m.raw(IO + 0x84) & 0x80 == 0 { return; }
         for c in 0..2 {
             if how >> (10 + c * 4) & 1 != timer { continue; }
-            if let Some(v) = self.queue[c].pop_front() { self.now[c] = v; }
+            let (value, refill) = fifo_tick(&mut self.queue[c]);
+            self.now[c] = value;
             if self.seen.samples[c].len() < 0x1000 { self.seen.samples[c].push(self.now[c]); }
             let copy = m.raw(IO + 0xC6 + c as u32 * 12);
-            if self.queue[c].len() > 16 || !self.copies[c + 1].on || copy >> 12 & 3 != 3 { continue; }
+            if !refill || !self.copies[c + 1].on || copy >> 12 & 3 != 3 { continue; }
             for _ in 0..4 {
                 let v = m.u32(self.copies[c + 1].from);
                 self.queue[c].extend(v.to_le_bytes().map(|b| b as i8));
@@ -147,6 +198,7 @@ impl Console {
         let how = m.raw(IO + 4);
         self.drawn = !self.drawn;
         if self.drawn {
+            m.set_raw(IO + 4, how | 2);
             self.edge += LINE - DRAWN;
             if self.line < 160 {
                 // The game runs between the lines here and may change the video memory at any time, so no line may be kept from the last picture.
@@ -158,12 +210,19 @@ impl Console {
         }
         self.edge += DRAWN;
         self.line = (self.line + 1) % LINES;
-        if how & 0x20 != 0 && how >> 8 == self.line as u32 { self.raise(2); }
+        // Keep the backing register file in step with the live LCD. DMA
+        // and snapshot readers also see these values without a CPU read.
+        let equal = how >> 8 == self.line as u32;
+        m.set_raw(IO + 6, self.line as u32);
+        m.set_raw(IO + 4, (how & !7) | (160..227).contains(&self.line) as u32 | ((equal as u32) << 2));
+        if how & 0x20 != 0 && equal { self.raise(2); }
         if self.line != 160 { return; }
         if how & 8 != 0 { self.raise(0); }
         self.copies(m, 1);
         self.seen.frame += 1;
+        m.trace_frame = self.seen.frame + 1;
         let Some(keys) = (self.each)(m, &mut self.seen) else { resume_unwind(Box::new(Quit)) };
+        self.keys = keys;
         self.seen.asked.set(false);
         m.set_raw(IO + 0x130, !keys as u32 & 0x3FF);
         unsafe { picture::next(); }
@@ -173,19 +232,54 @@ impl Console {
 impl Beside for Console {
     fn begin(&mut self, m: &mut Gba) {
         for (a, v) in [(0, 0x80), (0x20, 0x100), (0x26, 0x100), (0x30, 0x100), (0x36, 0x100), (0x88, 0x200), (0x130, 0x3FF), (0x134, 0x8000)] { m.set_raw(IO + a, v); }
+        // mGBA stores the out-of-range EXWAITCNT pair in this unused slot.
+        m.set_raw(IO + 0x210, 0x20);
+        m.set_raw(IO + 0x212, 0x0d00);
+        m.set_raw(IO + 0x130, !self.keys as u32 & 0x3ff);
         unsafe {
             MEMORY = [IO, 0x0500_0000, 0x0600_0000, 0x0700_0000].map(|a| m.from(a) as usize);
             sound::quiet();
             picture::next();
         }
         // The console's own ROM comes first. A program starts in this line, or in the one where it asked to start again.
-        if m.clock.get() == 0 { m.clock.set(126 * LINE); self.line = 126; self.edge = 126 * LINE + DRAWN; }
+        if m.clock.get() == 0 {
+            self.backup_kind = backup::detect(m.rom_bytes());
+            match self.backup_kind {
+                backup::BackupKind::Flash64 | backup::BackupKind::Flash128 => {
+                    let two = self.backup_kind == backup::BackupKind::Flash128;
+                    let flash = backup::Flash::new(two, &self.seen.save);
+                    self.seen.save = flash.data.clone();
+                    self.flash = Some(flash);
+                }
+                backup::BackupKind::Sram => {
+                    self.seen.save.resize(0x1_0000, 0xFF);
+                }
+                _ => {}
+            }
+            self.rtc = rtc::detect(m.rom_bytes()).then(rtc::Rtc::new);
+            m.clock.set(START_CLOCK);
+            self.line = START_CLOCK / LINE;
+            m.set_raw(IO + 6, self.line as u32);
+            self.edge = self.line * LINE + DRAWN;
+            // BIOS skip starts partway through the first display. Earlier rows
+            // were drawn under forced blank. Render the live row at HBlank.
+            unsafe {
+                for y in 0..self.line as usize { picture::line(y); picture::loose(); }
+            }
+            m.set_raw(IO + 0x300, 1); // POSTFLG after the boot ROM
+        }
         (self.raised, self.timers, self.copies, self.queue) = (0, Default::default(), Default::default(), Default::default());
         self.serving.clear();
         self.bits.clear();
     }
 
     fn read(&self, m: &Gba, a: u32) -> Option<u32> {
+        // Under instruction-boundary timing, LCD status updates run in turn()
+        // between instructions just like mGBA's processEvents; a load must not
+        // observe its own fetch/data transfer advancing VCOUNT or DISPSTAT.
+        if m.timed() && matches!(a - IO, 4 | 6) {
+            return Some(m.raw(a));
+        }
         let now = m.clock.get();
         let (line, within) = ((now / LINE % LINES) as u32, now % LINE);
         Some(match a - IO {
@@ -270,4 +364,39 @@ impl Beside for Console {
         }
     }
     fn save_out(&mut self) -> u32 { self.bits.pop_front().unwrap_or(1) as u32 }
+    fn save_read(&self, a: u32) -> Option<u32> {
+        self.flash.as_ref().map(|f| f.read(a) as u32 * 0x0101_0101)
+    }
+    fn save_write(&mut self, a: u32, v: u8) -> bool {
+        if let Some(flash) = &mut self.flash {
+            if flash.write(a, v) {
+                self.seen.save.copy_from_slice(&flash.data);
+                self.seen.saved = true;
+            }
+            return true;
+        }
+        if self.backup_kind == backup::BackupKind::Sram {
+            let off = (a & 0xFFFF) as usize;
+            if off < self.seen.save.len() {
+                self.seen.save[off] = v;
+                self.seen.saved = true;
+            }
+        }
+        false
+    }
+    fn ram_irq(&self) -> Option<fn(&mut Gba, u32, u32)> { Some(interp::ram_irq) }
+    fn thumb_case(&self) -> Option<Fallback> { Some(interp::thumb_case) }
+    fn fallback(&mut self, _entry: u32) -> Option<Fallback> {
+        interp::is_enabled().then_some(interp::run)
+    }
+    fn gpio_read(&self, off: u32) -> Option<u8> {
+        self.rtc.as_ref().map(|r| r.read(off))
+    }
+    fn gpio_write(&mut self, off: u32, v: u8) -> bool {
+        if let Some(rtc) = &mut self.rtc {
+            rtc.write(off, v);
+            return true;
+        }
+        false
+    }
 }

@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pipeline map · Rom-2-Rust</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='5' fill='%230D1E35'/%3E%3Cpath fill='%2358A6FF' d='M4,4 H24 L28,8 V28 H4 Z'/%3E%3Cpath fill='%230D1E35' d='M8,8 H24 V17.5 H8 Z M10,21.5 H12.5 V28 H10 Z M14.75,21.5 H17.25 V28 H14.75 Z M19.5,21.5 H22 V28 H19.5 Z'/%3E%3Cpath fill='none' stroke='%2358A6FF' stroke-width='1.7' d='M11.2,10.2 L14.4,12.8 L11.2,15.4 M16.4,14.8 H20.4'/%3E%3C/svg%3E">
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f4f4eb;color:#173a32;font:16px/1.48 "Segoe UI",sans-serif}
+main{max-width:1320px;margin:auto;padding:32px 4%}
+header,.line,.legend,.goalRow,.metric,footer{display:flex;align-items:center}
+header,footer,.line{justify-content:space-between;gap:16px}
+header{border-bottom:1px solid #becac0;padding-bottom:19px}
+.brand{font-size:19px;font-weight:700;display:flex;align-items:center;gap:12px}
+.logo{width:32px;height:32px;border-radius:5px;flex:none;display:block}
+small,.mono,footer{font:13px/1.4 Consolas,monospace}
+small{letter-spacing:1.4px;text-transform:uppercase}
+h1,h2,p{margin:0}h1{font-size:clamp(38px,5vw,68px);letter-spacing:-.055em;line-height:1.1}
+.hero{margin:36px 0 25px}.hero p,footer,header small{color:#536961}.hero p{margin-top:10px}
+.metric{gap:10px;align-items:baseline}.metric b{font-size:48px;letter-spacing:-3px}.metric span{color:#536961}
+.layout{display:grid;grid-template-columns:1.55fr 1fr;gap:24px;align-items:start}
+.legend{gap:18px;flex-wrap:wrap;padding:14px 0 20px;font-size:14px}
+.legend>span,.item{display:flex;align-items:center;gap:8px}
+button{border:0;background:none;color:inherit;font:inherit;cursor:pointer;padding:0;text-align:left}
+button:focus-visible,a:focus-visible{outline:3px solid #4986ec;outline-offset:3px}
+.goalRow{gap:12px;padding:13px 10px;border-top:1px solid #c6cfc3}
+.goalRow:last-child{border-bottom:1px solid #c6cfc3}
+.goalRow.current{background:#dfe7d9;box-shadow:inset 4px 0 #1b5143}
+.goal{flex:1;display:flex;gap:13px;align-items:center;font-weight:600;line-height:1.2}
+.goal:hover{text-decoration:underline}.goal small{color:#577266}
+.tiles{display:grid;grid-template-columns:repeat(6,1fr);width:49%;gap:5px}
+.tile,.swatch{display:grid;place-items:center;border-radius:5px;aspect-ratio:1;font:bold 18px Consolas,monospace}
+.swatch{width:18px;font-size:12px;border-radius:3px;flex-shrink:0}
+.verified{background:#23765c;color:white}.partial{background:#f8c260;color:#583900}
+.blocked{background:#bb4632;color:white}.open{background:#e2e6df;color:#73857b;border:1px solid #c8d0c6}
+.tile:hover,.tile[aria-pressed=true]{outline:2px solid #163a32;outline-offset:1px}
+.tile:focus-visible{outline:3px solid #4986ec}
+aside{background:#123c32;color:#f6f8ea;padding:26px;border-radius:16px}
+aside small,aside a{color:#c0ee83}h2{font-size:26px;letter-spacing:-.7px;line-height:1.15;margin:10px 0 22px}
+.item{width:100%;border-top:1px solid #396056;padding:10px 0;font-size:15px}
+.item:hover,.item[aria-expanded=true]{color:#c0ee83}
+.item b{margin-left:auto;font-weight:400}.detail{font-size:14px;color:#d6e4dc;padding:0 4px 16px 26px}
+.detail strong{color:white;display:block;margin-bottom:4px}.detail a{display:inline-block;margin-top:8px}
+footer{border-top:1px solid #becac0;margin-top:28px;padding-top:16px}a{color:inherit}
+@media(max-width:1040px){.layout{grid-template-columns:1.35fr 1fr;gap:16px}.goalRow,.goal{gap:7px}.goal{font-size:14px}.tiles{gap:4px}aside{padding:20px}}
+@media(max-width:850px){.layout{display:block}aside{margin-top:20px}.goalRow{padding:8px 10px}.tiles{max-width:310px}.hero{margin:22px 0 8px}.metric b{font-size:34px}.metric{gap:6px}.legend{gap:12px}}
+@media(max-width:560px){main{padding:18px 4%}.hero,footer{display:block}.hero p{font-size:14px}.metric b{font-size:26px;letter-spacing:-1px}.metric{margin-top:6px}header small{font-size:10px;letter-spacing:0}.goalRow{flex-wrap:wrap;padding:9px 12px}.tiles{order:3;width:100%;max-width:none;grid-template-columns:repeat(6,minmax(0,42px));justify-content:space-between}.legend{font-size:12px;gap:8px}.legend span{gap:4px}footer a{display:block;margin-top:10px}}
+.jump{font-weight:600;text-underline-offset:4px}
+#build{margin:36px 0 0;border-top:1px solid #becac0;padding-top:22px}
+#build h2{font-size:30px;margin:0}
+#build p{color:#536961;margin:8px 0}
+#build select{font:inherit;padding:8px;border:1px solid #94aaa0;border-radius:6px;background:white;color:inherit}
+#build #flame{--f:#fff;--fi:#173a32;--fi2:#52665d;--fl:#c6cfc3;--fb:#e88624;--fp:#23765c;--fr:#5086bf;--fw:#aaa;margin-top:14px}
+#build #flame h2{display:none}
+#build #flame fieldset{min-width:0;max-width:100%}
+#build #flame button{padding:6px 9px}
+#hot{font-weight:600}
+code{overflow-wrap:anywhere}
+@media(max-width:620px){#date{display:none}#build .line{display:block}#build select{margin-top:10px}#build #flame button{font-size:12px;padding:5px}}
+</style>
+<main>
+<header><div class="brand"><img class="logo" src="assets/rom2rust-logo.svg" alt="">Rom-2-Rust</div><a href="#build" class="jump">Build flame map ↓</a><small id="date"></small></header>
+<div class="line hero"><div><h1>Pipeline map</h1><p>Each square tracks one milestone. Select a square to see what was tested or what comes next.</p></div><div class="metric"><b id="count"></b><span>verified</span></div></div>
+<div class="layout">
+<section aria-label="Milestones by priority"><div class="legend"></div><div id="map"></div></section>
+<aside aria-live="polite" id="panel"></aside>
+</div>
+<p class="mono">Manually reviewed milestones · Counts show checks passed, not estimated effort.</p>
+<section id="build">
+<div class="line"><h2>Build flame map</h2>
+<select id="scope" aria-label="Measurement history">
+<option value="pipeline-build/latest">Latest pipeline build</option>
+<option value="pipeline-build/flame">All profiled pipeline builds</option>
+<option value="recovery/latest">Latest GBA recovery</option>
+<option value="flame/flame">Other pipeline commands</option>
+</select></div>
+<p id="scopeNote"></p>
+<div id="hot" role="status"></div>
+<section id="flame" data-from="page"></section>
+<details><summary>How to record a build</summary>
+<p>From the repository root, run <code>cargo run --manifest-path rust/Cargo.toml --example pipeline_build</code>. Append <code>-- --release</code> for a release build when no conversion is running. The recorder starts after Cargo prepares the profiling tool.</p>
+<p>Time and I/O accumulate across profiled builds. Disk usage is a snapshot of the Rust folder, including existing build artifacts. Each block includes its children. The table ranks costs excluding children.</p></details>
+</section>
+<footer><a href="#">↑ Back to milestones</a><a href="README.md#pipeline-priorities">Pipeline priorities ↗</a></footer>
+</main>
+<script src="pipeline-goals.js"></script>
+<script>
+const labels={verified:'Verified',partial:'Partial',blocked:'Blocked',open:'Open'};
+const marks={verified:'✓',partial:'◐',blocked:'!',open:'·'};
+const all=goals.flatMap(g=>g[2]);
+const $=s=>document.querySelector(s);
+function add(parent,tag,cls,text=''){
+  const el=document.createElement(tag);
+  el.className=cls; el.textContent=text; parent.append(el); return el;
+}
+function badge(parent,status){
+  const icon=add(parent,'span','swatch '+status,marks[status]);
+  icon.setAttribute('aria-hidden','true');
+}
+const passed=items=>items.filter(m=>m[0]==='verified').length+'/'+items.length;
+$('#date').textContent='Reviewed '+reviewed;
+$('#count').textContent=passed(all);
+for(const [key,name] of Object.entries(labels)){
+  const tag=add($('.legend'),'span','');
+  badge(tag,key);tag.append(name+' '+all.filter(m=>m[0]===key).length);
+}
+goals.forEach(([short,title,items],i)=>{
+  const row=add($('#map'),'div','goalRow');
+  const heading=add(row,'button','goal');
+  add(heading,'small','',String(i+1).padStart(2,'0'));heading.append(short);
+  heading.title=title;
+  heading.onclick=()=>select(i,Math.max(0,items.findIndex(m=>m[0]!=='verified')),true);
+  const tiles=add(row,'div','tiles');
+  items.forEach(([status,name],j)=>{
+    const tile=add(tiles,'button','tile '+status,marks[status]);
+    tile.title=short+' · '+name+' · '+labels[status];
+    tile.setAttribute('aria-label',tile.title);
+    tile.onclick=()=>select(i,j,true);
+  });
+  add(row,'span','mono',passed(items));
+});
+function select(i,j,scroll=false){
+  const [,title,items]=goals[i],panel=$('#panel');
+  document.querySelectorAll('.goalRow').forEach((row,k)=>{
+    row.classList.toggle('current',i===k);
+    row.querySelectorAll('.tile').forEach((t,n)=>t.setAttribute('aria-pressed',i===k&&j===n));
+  });
+  panel.replaceChildren();
+  add(panel,'small','','Priority 0'+(i+1)+'  /  '+passed(items)+' verified');
+  add(panel,'h2','',title);
+  items.forEach(([status,name,note,source],n)=>{
+    const button=add(panel,'button','item');
+    badge(button,status);button.append(name);add(button,'b','',n===j?'−':'+');
+    button.setAttribute('aria-label',name+', '+labels[status]);
+    button.setAttribute('aria-expanded',n===j);
+    button.onclick=()=>{select(i,n===j?-1:n);panel.querySelectorAll('.item')[n].focus({preventScroll:true})};
+    if(n!==j)return;
+    const detail=add(panel,'div','detail');
+    add(detail,'strong','',labels[status]);add(detail,'p','',note);
+    if(source)add(detail,'a','','View source ↗').href=source;
+  });
+  if(scroll&&matchMedia('(max-width:850px)').matches)panel.scrollIntoView({block:'nearest'});
+}
+const focusGoal=Math.max(0,goals.findIndex(g=>g[2].some(m=>m[0]!=='verified')));
+const first=goals[focusGoal][2];
+const blocked=first.findIndex(m=>m[0]==='blocked');
+select(focusGoal,blocked>=0?blocked:Math.max(0,first.findIndex(m=>m[0]!=='verified')));
+</script>
+<script src="rust/texts/flame_draw.js"></script>
+<script>
+const drawProfile=window.flame, scope=$('#scope');
+let generation=0,stamp='';
+window.flame=data=>{
+  if(document.currentScript.dataset.generation!==String(generation))return;
+  const key=scope.value+data.at;
+  if(stamp===key)return;
+  stamp=key;
+  const costs=new Map();
+  function visit([name,,time,children]){
+    const own=time-children.reduce((sum,c)=>sum+c[2],0);
+    if(own>0.0001&&name)costs.set(name,(costs.get(name)||0)+own);
+    children.forEach(visit);
+  }
+  visit(data.time);
+  const slow=[...costs].sort((a,b)=>b[1]-a[1])[0];
+  $('#hot').textContent=(slow?'Largest time cost excluding children · '+slow[0]+' · '+slow[1].toFixed(2)+' s · '+Math.round(100*slow[1]/data.time[2])+'%':'No time samples yet')+'  /  Updated '+new Date(data.at).toLocaleString();
+  if(data.recovery){
+    const r=data.recovery;
+    const info=r.skipped?'Ghidra skipped':(r.import?'Import reused':'New import')+' · '+r.hits+' cache hits · '+r.invalidated+' invalidated · '+r.decompiled+' decompiled';
+    $('#hot').textContent=info+' · '+r.states+' entry states · '+r.novel+' new targets on the best trial. '+$('#hot').textContent;
+  }
+  $('#flame').hidden=false;
+  drawProfile({...data,at:key});
+};
+function refresh(){
+  const script=document.createElement('script'),id=++generation;
+  script.dataset.generation=id;
+  script.src='output/'+scope.value+'.js?'+Date.now();
+  script.onload=()=>script.remove();
+  script.onerror=()=>{
+    script.remove();
+    if(id!==generation)return;
+    $('#hot').textContent='No profile available here yet. '+(scope.value==='recovery/latest'?'Start a conversion or resume after an analysis change.':scope.value==='flame/flame'?'Run a pipeline command without a project.':'See “How to record a build” below.');
+    $('#flame').hidden=true;
+    stamp='';
+  };
+  document.head.append(script);
+}
+scope.onchange=()=>{
+  $('#scopeNote').textContent=[
+    'The most recent profiled Cargo build of Rom-2-Rust. Updates every 10 seconds while recording.',
+    'Combined measurements from the pipeline build recorder. Disk usage reflects the last scan.',
+    'Latest measured analysis attempt, including rejected upgrades. Time covers the measured phases. Selected file sizes cover the main exports, excluding the Ghidra database.',
+    'Commands recorded outside individual conversion projects. Each conversion keeps its own measurements.'
+  ][scope.selectedIndex];
+  $('#flame').hidden=true;
+  $('#hot').textContent='Reading measurements…';
+  refresh();
+};
+scope.onchange();
+setInterval(()=>{if(!document.hidden)refresh()},10000);
+</script>
+</html>

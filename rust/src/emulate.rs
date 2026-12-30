@@ -1,4 +1,5 @@
 //! Plays the original GBA, DS, 3DS, PSP or PlayStation 2 game without a window: the same buttons give the same pictures, sound and save every time.
+//! Original Xbox games too, but there two runs are not equal (headless/xbox/README.md).
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
@@ -9,7 +10,7 @@ use crate::flame;
 use crate::leash::{Problem, Program};
 use crate::record;
 
-const ENDINGS: &str = ".gba .nds .iso .cso .pbp .3ds .cci .cxi .3dsx .chd .zso";
+const ENDINGS: &str = ".gba .nds .iso .cso .pbp .3ds .cci .cxi .3dsx .chd .zso .xiso";
 
 /// The console that a disc says it is for: "PSP GAME" or "PLAYSTATION". An .iso has that at 0x8008, a .cso in its compressed block 16.
 pub fn disc_system(path: &Path) -> Vec<u8> {
@@ -18,6 +19,15 @@ pub fn disc_system(path: &Path) -> Vec<u8> {
         return vec![];
     }
     data[8.min(data.len())..40.min(data.len())].trim_ascii().to_vec()
+}
+
+/// An .iso of an original Xbox game: the whole disc, or only the game's part of it.
+pub fn is_xbox_disc(path: &Path) -> bool {
+    let Ok(mut f) = File::open(path) else { return false };
+    [0x10000, 0x18310000, 0x2090000, 0xFDA0000].into_iter().any(|place| {
+        let mut magic = [0; 20];
+        f.seek(SeekFrom::Start(place)).is_ok() && f.read_exact(&mut magic).is_ok() && &magic == b"MICROSOFT*XBOX*MEDIA"
+    })
 }
 
 fn header(path: &Path) -> Option<Vec<u8>> {
@@ -49,7 +59,11 @@ fn header(path: &Path) -> Option<Vec<u8>> {
 
 pub fn emulator_for(root: &Path, game: &Path) -> Option<PathBuf> {
     let ending = game.extension().map(|e| format!(".{}", e.to_string_lossy().to_lowercase())).unwrap_or_default();
-    let ending = if matches!(ending.as_str(), ".iso" | ".cso") && disc_system(game) == b"PLAYSTATION" { ".chd" } else { &ending };
+    let ending = match ending.as_str() {
+        ".iso" if is_xbox_disc(game) => ".xiso",
+        ".iso" | ".cso" if disc_system(game) == b"PLAYSTATION" => ".chd",
+        other => other,
+    };
     emulator(root, ending)
 }
 

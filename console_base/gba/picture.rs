@@ -67,7 +67,7 @@ pub enum Way {
 }
 /// How each background goes on, and whether sprites are drawn there.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Around { pub ways: [Way; 4], pub sprites: bool, /** From this line on down it is these ways. */ pub below: Option<(u16, [Way; 4])> }
+pub struct Around { pub ways: [Way; 4], pub sprites: bool, /** From this line on down it is these ways. */ pub below: Option<(u16, [Way; 4])>, /** And from this one on, further down, `ways` again. */ pub end: u16 }
 /// Used where `BESIDE` is not. Neither: the sides stay black.
 pub static mut AROUND: Option<Around> = None;
 /// How far each of the 128 sprites is moved to the right and down, in pixels. For what belongs to an edge of the screen, such as a counter in a corner:
@@ -598,7 +598,7 @@ unsafe fn draw<const FINE: i32>(v: &View, things: &[Thing; 128], y: i32, out: &m
                 layer[to..].fill(right);
             } else { go_on(Way::Mirror, layer, from, FINE as usize); }
         }
-        if let (true, false, Some(around)) = (side > 0, BESIDE.is_some_and(|m| m.which >> b & 1 != 0), AROUND) { go_on(around.below.filter(|l| y >> FINE >= l.0 as i32).map_or(around.ways, |l| l.1)[b], layer, side as usize, FINE as usize); }
+        if let (true, false, Some(around)) = (side > 0, BESIDE.is_some_and(|m| m.which >> b & 1 != 0), AROUND) { go_on(around.below.filter(|l| (l.0 as i32..around.end as i32).contains(&(y >> FINE))).map_or(around.ways, |l| l.1)[b], layer, side as usize, FINE as usize); }
     }
     let has_sprites = screen & 0x1000 != 0;
     if has_sprites || screen & 0x8000 != 0 { hole.fill(0); }

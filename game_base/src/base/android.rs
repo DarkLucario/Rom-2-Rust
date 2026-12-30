@@ -34,7 +34,7 @@ impl Speaker {
         let output = Output::open().map_err(|e| log(&format!("no sound output: {e}"))).ok()?;
         let music = G::music();
         // The device takes `burst` at once, and after that there must be enough until the thread has made more.
-        let ready = if music.is_some() { (output.burst as f64 / output.rate as f64 + 0.025).max(0.04) } else { 0.06 };
+        let ready = if music.is_some() { (output.burst as f64 / output.rate as f64 + 0.025).max(0.04) } else { (output.burst as f64 * 2.0 / output.rate as f64 + 0.045).max(0.125) };
         let sound = Sound::new(m.setup.sample_rate, output.rate, ready);
         let queue = sound.queue();
         if !output.start(queue.clone()) { return None }
@@ -104,7 +104,7 @@ pub fn run<G: Game>(app: AndroidApp) {
             report.between += m.halfway as u32;
             report.longest = report.longest.max(start.elapsed());
             report.frames += 1;
-            if let Some(Speaker { source: Source::Frames(s), .. }) = &mut speaker { s.speed = clock.speed(); s.push(&m.sound) }
+            if let Some(Speaker { source: Source::Frames(s), .. }) = &mut speaker { s.speed = clock.speed(); s.push_frame(&m.sound) }
         }
         match gl.as_mut().map(|w| w.draw(m.picture(clock.part()), m.place, &m.touch, m.filter)) {
             Some(Drawn::New) => report.drawn += 1,

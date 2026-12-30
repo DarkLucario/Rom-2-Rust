@@ -125,7 +125,7 @@ fn the_disc_says_which_playstation() {
         out
     };
     let (ps2, psp) = (image(b"PLAYSTATION"), image(b"PSP GAME"));
-    let files = [("a.iso", ps2.clone(), "ps2"), ("b.iso", psp.clone(), "psp"), ("c.cso", packed(&ps2, false), "ps2"), ("d.CSO", packed(&psp, true), "psp"), ("e.iso", vec![1; 10], "psp"), ("f.cso", b"CISO".to_vec(), "psp"), ("g.PBP", vec![], "psp"), ("h.zso", vec![], "ps2")];
+    let files = [("a.iso", ps2.clone(), "ps2"), ("b.iso", psp.clone(), "psp"), ("c.cso", packed(&ps2, false), "ps2"), ("d.CSO", packed(&psp, true), "psp"), ("e.iso", vec![1; 10], "psp"), ("f.cso", b"CISO".to_vec(), "psp"), ("g.PBP", vec![], "psp"), ("h.zso", vec![], "ps2"), ("i.iso", [vec![0; 0x10000], b"MICROSOFT*XBOX*MEDIA".to_vec()].concat(), "xbox"), ("j.xiso", vec![], "xbox")];
     for (name, data, console) in files {
         let file = t.path().join(name);
         fs::write(&file, data).unwrap();

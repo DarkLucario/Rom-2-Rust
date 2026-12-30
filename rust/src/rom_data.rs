@@ -273,15 +273,22 @@ fn folder(name: &str) -> Res<tempfile::TempDir> {
 }
 
 /// What several games that are played at the same time do with the data.
-fn watch(rom: &Path, runs: u32, frames: usize) -> Res<Vec<Seen>> {
+fn watch(rom: &Path, dest: &Path, runs: u32, frames: usize) -> Res<Vec<Seen>> {
     let tmp = folder("rom2rust-watch-")?;
+    let route = dest.join(crate::cards::DATA).join("analysis-route.json");
+    let route = if route.exists() { Some(crate::cards::read_json(&route)?) } else { None };
     let one = |seed: usize| -> Res<String> {
         let (keys, out) = (tmp.path().join(format!("{seed}.txt")), tmp.path().join(seed.to_string()));
-        write_text(&keys, &buttons(seed as u32))?;
+        let (script, frames) = match &route {
+            Some(r) if seed == 0 => (crate::cards::text(r,"keys").to_owned(), r["frames"].as_u64().ok_or("Missing analysis route length")? as usize),
+            _ => (buttons((seed - usize::from(route.is_some())) as u32), frames),
+        };
+        write_text(&keys, &script)?;
         play(rom, &out, frames, &cmd!["--input", &keys, "--watch"], 300.0)?;
         any_text(&out.join("watch.tsv"))
     };
     let mut uses: BTreeMap<u32, (u32, BTreeSet<u32>)> = BTreeMap::new();
+    let runs = runs + u32::from(route.is_some());
     for rows in compare::each(3, runs as usize, one) {
         for row in rows?.lines() {
             let [a, b, now, reader] = row.split('\t').map(hex).collect::<Res<Vec<_>>>()?[..] else { return Err("The emulator wrote something odd.".into()) };
@@ -291,6 +298,14 @@ fn watch(rom: &Path, runs: u32, frames: usize) -> Res<Vec<Seen>> {
                 x.1.insert(reader);
             }
         }
+    }
+    let prefix = rom_calls::snapshot_of(dest);
+    if !prefix.is_empty() {
+        let evidence=dest.join(crate::cards::DATA);
+        let entry=evidence.join("entry.bin");
+        if entry.is_file(){std::fs::copy(entry,format!("{prefix}.entry.bin")).map_err(|e|e.to_string())?;}
+        let samples = std::fs::read_to_string(evidence.join("probe.tsv")).unwrap_or_default() + &(0..runs).filter_map(|i| std::fs::read_to_string(tmp.path().join(i.to_string()).join("entries.tsv")).ok()).collect::<String>();
+        if !samples.is_empty() { write_text(Path::new(&format!("{prefix}.entries.tsv")), &samples)?; }
     }
     let mut out: Vec<Seen> = vec![];
     for (a, (now, who)) in uses {
@@ -1088,7 +1103,7 @@ fn back(ending: &str, f: &[u8]) -> Option<Vec<u8>> {
 /// The snapshot beside the recovered program, made now when there is none: its files without their endings. Empty when the game cannot be played.
 pub fn memory(rom: &Path, folder: &Path) -> Res<String> {
     let dest = folder.parent().unwrap_or(folder);
-    if file_name(folder) == "recovered" && emulator()?.is_file() {
+    if (file_name(folder) == "recovered" || file_name(folder).starts_with("analysis-")) && emulator()?.is_file() {
         let _ = snapshot(rom, &dest.join("snapshot")); // `scan` says it
     }
     Ok(rom_calls::snapshot_of(dest))
@@ -1101,10 +1116,10 @@ pub fn scan(folder: &Path, rom: &Path, say: &dyn Fn(&str)) -> Res<Vec<(u32, u32,
     let (mut pieces, mut seen, mut how, mut packed) = (follow(&r, &All::new())?, vec![], vec![], All::new());
     if emulator()?.is_file() {
         let mut look = || -> Res<()> {
-            if file_name(folder) == "recovered" { // the work folder of `split`
+            if file_name(folder) == "recovered" || file_name(folder).starts_with("analysis-") { // the work folder of `split`
                 snapshot(rom, &folder.parent().unwrap_or(folder).join("snapshot"))?;
             }
-            seen = watch(rom, RUNS, FRAMES)?;
+            seen = watch(rom, folder.parent().unwrap_or(folder), RUNS, FRAMES)?;
             how = unpackers(&r, rom, &pieces, &seen, &known)?;
             how.extend(formats(&r));
             packed = unpack_all(&r, rom, &pieces, &how)?;
@@ -1155,6 +1170,368 @@ pub fn from_rom(data: &Value) -> bool {
     Path::new(crate::cards::text(data, "root")).join("pieces.tsv").is_file()
 }
 
+/// The data trace misses instructions that are fetched but never read as data.
+/// Only count instruction bytes present in both exports, leaving gaps untouched.
+fn instruction_ranges(r: &Rom) -> Res<Vec<(u32, u32)>> {
+    let file = r.folder.join("pcode.tsv");
+    if !file.is_file() { return Ok(vec![]) }
+    let mut modes = HashMap::new();
+    for line in any_text(&r.folder.join("functions.tsv"))?.lines() {
+        let mut fields = line.split('\t').skip(1);
+        if let (Some(address), Some(mode @ ("T" | "A"))) = (fields.next(), fields.next()) {
+            modes.insert(hex(address)?, mode == "T");
+        }
+    }
+    let mut thumb = None;
+    let mut spans = vec![];
+    for line in any_text(&file)?.lines() {
+        if let Some(row) = line.strip_prefix("F\t") {
+            thumb = modes.get(&hex(row.split('\t').next().unwrap())?).copied();
+        }
+        let (Some(short), Some(row)) = (thumb, line.strip_prefix("I\t")) else { continue };
+        let at = hex(row.split('\t').next().unwrap())?;
+        if !r.inside(at) || !r.is_code(at) { continue }
+        let width = if short && r.bytes(at, at + 2).get(1).is_none_or(|b| b & 0xf8 != 0xf0) { 2 } else { 4 };
+        if at + width <= r.end && r.is_code(at + width - 1) { spans.push((at, at + width)); }
+    }
+    spans.sort_unstable();
+    let mut merged: Vec<(u32, u32)> = vec![];
+    for (start, end) in spans {
+        if let Some(last) = merged.last_mut().filter(|last| last.1 >= start) {
+            last.1 = last.1.max(end);
+        } else {
+            merged.push((start, end));
+        }
+    }
+    Ok(merged)
+}
+
+// Validate a BIOS LZ10 block, including every back-reference and the
+// declared output boundary. No allocation based on untrusted lengths.
+fn lz10_span(input: &[u8]) -> Option<usize> {
+    let header = u32::from_le_bytes(input.get(..4)?.try_into().ok()?);
+    let size = (header >> 8) as usize;
+    if header & 255 != 0x10 || !(32..=0x40000).contains(&size) { return None; }
+    let (mut at, mut decoded, mut references) = (4, 0usize, 0);
+    while decoded < size {
+        let flags = *input.get(at)?;
+        at += 1;
+        for bit in (0..8).rev() {
+            if flags >> bit & 1 == 0 {
+                input.get(at)?;
+                decoded += 1;
+                at += 1;
+            } else {
+                let pair = u16::from_be_bytes(input.get(at..at+2)?.try_into().ok()?);
+                if (pair & 0xfff) as usize >= decoded { return None; }
+                decoded += 3 + (pair >> 12) as usize;
+                references += 1;
+                at += 2;
+            }
+            if decoded >= size {
+                return (decoded == size && references >= 2).then_some(at);
+            }
+        }
+    }
+    None
+}
+
+// Validate one or more contiguous, 4-byte-aligned BIOS LZ10 blocks filling
+// an input span. Between blocks only 0x00/0xFF alignment bytes are accepted.
+fn lz10_sequence(input: &[u8]) -> Option<usize> {
+    let (mut at, mut count) = (0usize, 0usize);
+    while at < input.len() {
+        let used = lz10_span(&input[at..])?;
+        let end = at + used;
+        let next = (end + 3) & !3;
+        let pad = &input[end..next.min(input.len())];
+        if !pad.iter().all(|&x| x == 0 || x == 255) { return None; }
+        count += 1;
+        if next >= input.len() || input[next..].iter().all(|&x| x == 255) {
+            return Some(if count == 1 { end } else { next.min(input.len()) });
+        }
+        at = next;
+    }
+    None
+}
+
+// Follow short, straight-line Thumb setups (including a shared tail) that
+// explicitly initialise DMA3 source, destination and count. Giving up on
+// any unknown instruction prevents stale register values becoming evidence.
+fn palette_dma(image: &[u8], base: u32, mut pc: u32) -> Option<(u32,u32)> {
+    let mut regs = [None; 8];
+    let mut source = None;
+    let mut dest = None;
+    for _ in 0..16 {
+        let at = pc.checked_sub(base)? as usize;
+        let op = u16::from_le_bytes(image.get(at..at+2)?.try_into().ok()?);
+        let rd = (op & 7) as usize;
+        let rn = ((op >> 3) & 7) as usize;
+        let rt = ((op >> 8) & 7) as usize;
+        match op & 0xf800 {
+            0x4800 => {
+                let pool = ((pc + 4) & !3) + u32::from(op & 255)*4;
+                let start = pool.checked_sub(base)? as usize;
+                regs[rt] = Some(u32::from_le_bytes(image.get(start..start+4)?.try_into().ok()?));
+            }
+            0x2000 => regs[rt] = Some(u32::from(op & 255)),
+            0 => regs[rd] = Some(regs[rn]? << ((op >> 6) & 31)),
+            0xe000 => {
+                pc = (pc+4).wrapping_add_signed(((op as i16) << 5 >> 4) as i32);
+                continue;
+            }
+            0x6000 => {
+                let value = regs[rd]?;
+                match regs[rn]?.checked_add(u32::from((op >> 6) & 31)*4)? {
+                    0x040000d4 => source = Some(value),
+                    0x040000d8 => dest = Some(value),
+                    0x040000dc if value & 0xfbff0000 == 0x80000000 => {
+                        let width = if value & (1<<26) == 0 {2} else {4};
+                        let len = (value & 0xffff)*width;
+                        let (lo,to) = (source?, dest?);
+                        if len == 0 || lo%width != 0 || to%width != 0 || to < 0x05000000 ||
+                            to.checked_add(len)? > 0x05000400 || lo < base ||
+                            lo.checked_add(len)? - base > image.len() as u32 { return None; }
+                        return Some((lo,lo+len));
+                    }
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        }
+        pc += 2;
+    }
+    None
+}
+
+// A pointer-like pattern in the middle of a 16-bit colour is not a
+// record boundary. Require a known palette start and whole 256-colour
+// banks, ending at the first bank that is not entirely BGR555.
+fn palette_banks(bytes: &[u8]) -> usize {
+    bytes.chunks_exact(512).take(16).take_while(|bank| {
+        bank.chunks_exact(2).all(|v| v[1] < 128)
+            && bank.chunks_exact(2).collect::<HashSet<_>>().len() >= 16
+    }).count() * 512
+}
+
+// Validate ordered, bounded track spans from a multi-track sound header.
+// The first command and terminator of each independent track must agree.
+fn sound_spans(image: &[u8], base: u32, at: usize) -> Option<Vec<(u32,u32)>> {
+    let count = *image.get(at)? as usize;
+    let rev = *image.get(at+3)?;
+    if !(2..=16).contains(&count) || !matches!(rev, 0x00 | 0x80) { return None; }
+    let offset = |i| {
+        let ptr = u32::from_le_bytes(image.get(i..i+4)?.try_into().ok()?);
+        Some(ptr.checked_sub(base)? as usize)
+    };
+    let bank = offset(at+4)?;
+    if bank%4 != 0 || bank >= at { return None; }
+    // A nonzero second byte occurs in extended headers. Validate
+    // these with at least four independently bounded track pointers.
+    if *image.get(at+1)? != 0 && count < 4 { return None; }
+    let mut limits = (0..count).map(|i|offset(at+8+4*i)).collect::<Option<Vec<_>>>()?;
+    limits.push(at);
+    let mut spans = vec![];
+    for pair in limits.windows(2) {
+        let (a,b) = (pair[0], pair[1]);
+        let track = image.get(a..b)?;
+        if track.len()<4 || !track.starts_with(&[0xbc,0]) ||
+            track.iter().rev().skip_while(|&&v| v==0).next() != Some(&0xb1) { return None; }
+        spans.push((base+a as u32,base+b as u32));
+    }
+    Some(spans)
+}
+
+// Detect an embedded GBA ROM / multiboot header using the main ROM's exact
+// 156-byte Nintendo logo, fixed byte 0x96, ARM branch vector, and header complement checksum.
+fn embedded_gba_header(r: &Rom, at: u32) -> bool {
+    if at < r.base + 0x100 || at % 4 != 0 || at + 0xc0 > r.end { return false; }
+    let hdr = r.bytes(at, at + 0xc0);
+    if hdr.len() < 0xc0 || hdr[3] != 0xea || hdr[0xb2] != 0x96 { return false; }
+    if &hdr[4..0xa0] != r.bytes(r.base + 4, r.base + 0xa0) { return false; }
+    let sum = hdr[0xa0..0xbd].iter().fold(0x19u8, |a, &b| a.wrapping_add(b));
+    0u8.wrapping_sub(sum) == hdr[0xbd]
+}
+
+// Validate a small, smooth signed 16-bit curve ending at a 0x7fff sentinel
+// (with an optional trailing 0x0000 alignment halfword at the end of a piece).
+fn sentinel_i16_curve(input: &[u8]) -> Option<usize> {
+    if input.len() < 34 || input.len() % 2 != 0 { return None; }
+    let mut prev: Option<i16> = None;
+    let mut count = 0usize;
+    for (i, pair) in input.chunks_exact(2).enumerate() {
+        let v = i16::from_le_bytes([pair[0], pair[1]]);
+        if v == 0x7fff {
+            if count < 16 { return None; }
+            let end = (i + 1) * 2;
+            return (end == input.len() || input[end..] == [0, 0]).then_some(input.len());
+        }
+        if v.abs() > 64 { return None; }
+        if let Some(p) = prev && (v as i32 - p as i32).abs() > 8 { return None; }
+        prev = Some(v);
+        count += 1;
+    }
+    None
+}
+
+// Validate a null-terminated table of (ROM data pointer, small count) 8-byte pairs.
+fn ptr_count_table(r: &Rom, start: u32, end: u32) -> Option<usize> {
+    if start % 4 != 0 || end < start + 40 { return None; }
+    let mut cur = start;
+    let mut count = 0usize;
+    while cur + 8 <= end {
+        let (ptr, n) = (r.word(cur), r.word(cur + 4));
+        if ptr == 0 && n == 0 {
+            return (count >= 4).then_some((cur + 8 - start) as usize);
+        }
+        if !r.inside(ptr) || ptr % 4 != 0 || r.is_code(ptr) || n > 0xff { return None; }
+        cur += 8;
+        count += 1;
+    }
+    None
+}
+
+// Follow a Thumb `mov rCount,#N; ...; ldr rTbl,[pc,#imm]; ...; lsl rOff,rCount,#shift`
+// loop to prove the exact byte span (N + 1) * (1 << shift) of a record table.
+fn bounded_thumb_table(r: &Rom, a: u32, b: u32) -> Vec<(u32, u32, u32)> {
+    let mut out = vec![];
+    if a < r.base || b > r.end || b < a + 10 { return out; }
+    let mut movs: [(u32, usize); 8] = [(0, 0); 8];
+    let mut has_mov = [false; 8];
+    for pc in (a..b.saturating_sub(2)).step_by(2) {
+        let op = u16::from_le_bytes(r.bytes(pc, pc + 2).try_into().unwrap());
+        if op & 0xf800 == 0x2000 {
+            let rd = ((op >> 8) & 7) as usize;
+            let val = (op & 0xff) as usize;
+            if val >= 4 { movs[rd] = (pc, val); has_mov[rd] = true; }
+            else { has_mov[rd] = false; }
+        } else if op & 0xf800 == 0x4800 {
+            let pool = ((pc + 4) & !3) + u32::from(op & 255) * 4;
+            let tbl = r.word(pool);
+            if !r.inside(tbl) || tbl % 4 != 0 || r.is_code(tbl) { continue; }
+            // Look ahead up to 16 bytes for `lsl rOff, rCount, #shift` where mov rCount,#N was recent.
+            for off in (2..=16).step_by(2) {
+                if pc + off + 2 > b { break; }
+                let next = u16::from_le_bytes(r.bytes(pc + off, pc + off + 2).try_into().unwrap());
+                let shift = (next >> 6) & 31;
+                if next & 0xf800 != 0 || !(1..=4).contains(&shift) { continue; }
+                let rcnt = ((next >> 3) & 7) as usize;
+                if !has_mov[rcnt] || pc.saturating_sub(movs[rcnt].0) > 16 { continue; }
+                let stride = 1u32 << shift;
+                let len = (movs[rcnt].1 as u32 + 1) * stride;
+                if tbl.checked_add(len).is_some_and(|hi| hi <= r.end && !r.code.iter().any(|&(x, y)| x < hi && y > tbl)) {
+                    out.push((tbl, tbl + len, pc));
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A bounded record can span several pieces, even several cards. Retain the
+/// source of both boundaries so that the classification can be audited.
+fn bounded_records(r: &Rom) -> BTreeMap<u32, (u32, &'static str, u32)> {
+    let mut records = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    for &(a, b) in &r.code {
+        // Thumb: ldr base,[pc,#imm]; lsl r0,r0,#2; ldr r0,[base,r0]; bx lr.
+        // Require a real indexed lookup, not a coincidental pair of pointers.
+        if b < a + 8 || b > r.end { continue }
+        let first = u16::from_le_bytes(r.bytes(a,a+2).try_into().unwrap());
+        let reg = (first >> 8) & 7;
+        if first & 0xf800 != 0x4800 || reg == 0
+            || r.bytes(a+2,a+4) != 0x0080u16.to_le_bytes()
+            || r.bytes(a+4,a+6) != (0x5800u16 | reg << 3).to_le_bytes()
+            || r.bytes(a+6,a+8) != 0x4770u16.to_le_bytes() { continue }
+        let table = r.word(((a+4)&!3) + u32::from(first & 255)*4);
+        if !r.inside(table) || table % 4 != 0 || !seen.insert(table) { continue }
+        let (_, words) = r.numbers(table, r.end);
+        let n = words.iter().take_while(|&&v| r.inside(v) && v % 4 == 0).count();
+        let mut i = 0;
+        while i < n {
+            let first = i;
+            while i+1 < n && words[i] < words[i+1] { i += 1; }
+            if i-first >= 16 && words[first] >= table + n as u32*4 {
+                for j in first..i {
+                    let (lo, hi) = (words[j], words[j+1]);
+                    if hi-lo <= 0x20000 && !r.code.iter().any(|&(x,y)| x < hi && y > lo) {
+                        records.insert(lo, (hi, "indexed", table + j as u32*4));
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+    for &(a,b) in &r.code {
+        if a < r.base || b > r.end { continue; }
+        for pc in (a..b).step_by(2) {
+            if r.bytes(pc,pc+2).get(1).is_some_and(|op| op & 0xf8 == 0x48)
+                && let Some((lo,hi)) = palette_dma(&r.rom,r.base,pc)
+                && !r.code.iter().any(|&(x,y)| x < hi && y > lo) {
+                records.insert(lo,(hi,"palette DMA",pc));
+            }
+        }
+    }
+    for (index, &header) in r.words.iter().enumerate() {
+        if !matches!(header & 0xff000000, 0x00000000 | 0x80000000) { continue; }
+        if let Some(spans) = sound_spans(&r.rom,r.base,index*4) {
+            for (lo,hi) in spans {
+                if !r.code.iter().any(|&(x,y)| x < hi && y > lo) {
+                    records.insert(lo,(hi,"sound track",r.address(index)));
+                }
+            }
+        }
+    }
+    // DirectSound voice descriptor pointing at a PCM header with a valid loop and size.
+    for (i, voice) in r.words.windows(3).enumerate() {
+        let [kind, ptr, envelope] = [voice[0],voice[1],voice[2]];
+        // Bit 3 selects fixed-rate DirectSound. It has the same wave header.
+        if !matches!(kind & 0xff, 0 | 8) || (kind >> 8 & 255) > 127 || envelope == 0 ||
+            !r.inside(ptr) || ptr % 4 != 0 || ptr+16 > r.end { continue }
+        let (flags, rate, repeat, size) = (r.word(ptr),r.word(ptr+4),r.word(ptr+8),r.word(ptr+12));
+        if !matches!(flags, 0 | 0x40000000) || !(1024*1000..=1024*96000).contains(&rate)
+            || repeat >= size || (flags == 0 && repeat != 0) || size < 16 || size > r.end-ptr-16 { continue }
+        let end = ptr+16+size;
+        if !r.code.iter().any(|&(x,y)| x < end && y > ptr) {
+            records.insert(ptr, (end, "pcm", r.address(i)));
+        }
+    }
+    // Embedded GBA ROM / multiboot images bounded by an adjacent literal-pool {start, end} pair
+    // (or the next embedded header in the same pool), capped at the 256 KB EWRAM multiboot limit.
+    let headers: Vec<u32> = (0..r.words.len()).map(|i| r.address(i)).filter(|&a| embedded_gba_header(r, a)).collect();
+    if !headers.is_empty() {
+        let header_set: HashSet<u32> = headers.iter().copied().collect();
+        for &a in &headers {
+            let mut best: Option<(u32, u32)> = None;
+            for (i, &w) in r.words.iter().enumerate() {
+                if w != a { continue; }
+                let lo = i.saturating_sub(4);
+                let hi = (i + 5).min(r.words.len());
+                for &other in &r.words[lo..hi] {
+                    if other > a + 0xc0 && other <= r.end && other % 4 == 0 && other - a <= 0x40000
+                        && (header_set.contains(&other) || (i > 0 && other == r.words[i - 1]) || (i + 1 < r.words.len() && other == r.words[i + 1]))
+                        && best.is_none_or(|(b, _)| other < b) {
+                        best = Some((other, r.address(i)));
+                    }
+                }
+            }
+            if let Some((end, src)) = best {
+                records.insert(a, (end, "embedded GBA ROM", src));
+            }
+        }
+    }
+    for &(a, b) in &r.code {
+        for (lo, hi, pc) in bounded_thumb_table(r, a, b) {
+            // Only keep if lo is a known ROM pointer boundary and not already classified.
+            if !records.contains_key(&lo) {
+                records.insert(lo, (hi, "bounded table", pc));
+            }
+        }
+    }
+    records
+}
+
 /// Does all data cards of a ROM: a file for every piece in assets/, and proof that each stands for exactly the bytes of the game. Returns the state of each card.
 pub fn carry(data: &Value, project: &Path) -> Res<IndexMap<String, Value>> {
     re!(FILE, r"\Adata/(\w+)/data_(\w{8})\.c\z");
@@ -1162,6 +1539,8 @@ pub fn carry(data: &Value, project: &Path) -> Res<IndexMap<String, Value>> {
     let (folder, rom) = (Path::new(crate::cards::text(data, "root")), Path::new(crate::cards::text(data, "source")));
     let r = Rom::new(folder, std::fs::read(rom).map_err(|e| format!("{}: {e}", rom.display()))?)?;
     let how: Vec<Way> = crate::cards::read_json(&folder.join("unpackers.json"))?.as_array().into_iter().flatten().map(Way::of).collect();
+    let instructions = instruction_ranges(&r)?;
+    let mut records = bounded_records(&r);
     let (mut pieces, mut open): (Vec<(u32, u32, String, u32)>, BTreeMap<u32, u32>) = Default::default();
     for row in any_text(&folder.join("pieces.tsv"))?.lines() {
         let [a, b, kind, n, way, _] = row.split('\t').collect::<Vec<_>>()[..] else { return Err("pieces.tsv is not complete.".into()) };
@@ -1169,7 +1548,55 @@ pub fn carry(data: &Value, project: &Path) -> Res<IndexMap<String, Value>> {
         if way.parse::<usize>().ok().and_then(|i| how.get(i)).is_some_and(|u| u.size.is_none() && u.format.is_none()) {
             open.insert(hex(a)?, n);
         }
-        pieces.push((hex(a)?, hex(b)?, kind.into(), n));
+        let (mut start, end) = (hex(a)?, hex(b)?);
+        if matches!(kind, "colours" | "unknown") && start%4 == 0 && (kind == "colours" && end%2 != 0 || kind == "unknown" && end-start >= 512 && (end-start)%512 == 0) {
+            let span = if kind == "colours" { r.bytes(start, r.end) } else { r.bytes(start, end) };
+            let len = palette_banks(span) as u32;
+            let valid = if kind == "colours" {
+                len >= 512 && start+len > end
+            } else {
+                len == end-start && span.chunks_exact(512).all(|b| b[0] == 0 && b[1] == 0)
+            };
+            if valid && !r.code.iter().any(|&(x,y)| x < start+len && y > start) {
+                records.insert(start,(start+len,"BGR555 banks",start));
+            }
+        }
+        if kind == "unknown" {
+            if start % 4 == 0 && !instructions.iter().any(|&(lo,hi)| lo < end && hi > start) {
+                let input = r.bytes(start,end);
+                if let Some(used) = lz10_sequence(input) {
+                    records.insert(start, (start + used as u32, "lz10", start));
+                }
+            }
+            if !records.range(..=start).next_back().is_some_and(|(_,v)| v.0 >= end) {
+                let mut cur = start;
+                if let Some(used) = ptr_count_table(&r, cur, end) {
+                    records.insert(cur, (cur + used as u32, "pointer-count table", cur));
+                    cur += used as u32;
+                }
+                if cur % 2 == 0 && cur < end && let Some(used) = sentinel_i16_curve(r.bytes(cur, end)) {
+                    records.insert(cur, (cur + used as u32, "i16 curve", cur));
+                } else if cur < end && cur % 2 == 0 {
+                    // Check if a 0x7fff-terminated i16 curve occupies a prefix of the remaining unknown span.
+                    let slice = r.bytes(cur, end);
+                    if let Some(pos) = slice.chunks_exact(2).position(|p| p == [0xff, 0x7f]) {
+                        let cend = (pos + 1) * 2;
+                        if sentinel_i16_curve(&slice[..cend]).is_some() {
+                            records.insert(cur, (cur + cend as u32, "i16 curve", cur));
+                        }
+                    }
+                }
+            }
+            if n == 0 {
+                for &(lo, hi) in &instructions[instructions.partition_point(|x| x.1 <= start)..] {
+                    if lo >= end { break }
+                    if start < lo { pieces.push((start, lo, kind.into(), 0)); }
+                    pieces.push((start.max(lo), hi.min(end), "code".into(), 0));
+                    start = hi.min(end);
+                }
+            }
+        }
+        if start < end { pieces.push((start, end, kind.into(), n)); }
     }
     let known: Vec<u32> = pieces.iter().filter(|x| x.3 > 0 && !open.contains_key(&x.0)).map(|x| x.0).collect();
     let mut packed = unpack(&r, rom, &known, &how, None)?;
@@ -1191,6 +1618,7 @@ pub fn carry(data: &Value, project: &Path) -> Res<IndexMap<String, Value>> {
                 _ => whole.push((*p, *end, kind, *size)),
             }
         }
+        let mut evidence = vec![];
         for (p, end, kind, size) in whole {
             if p != at {
                 wrong.push(format!("{at:08x} to {p:08x} is in no piece"));
@@ -1209,10 +1637,26 @@ pub fn carry(data: &Value, project: &Path) -> Res<IndexMap<String, Value>> {
             if back(ending, &std::fs::read(&file).map_err(said)?).as_deref() != Some(want) {
                 wrong.push(format!("{} is not the same as the ROM", file_name(&file)));
             }
-            unknown += if kind == "unknown" { end - p } else { 0 };
+            if kind == "unknown" {
+                let mut cursor = p;
+                while cursor < end {
+                    let Some((&lo,&(hi,format,source))) = records.range(..=cursor).next_back().filter(|(_,v)| v.0 > cursor) else {
+                        let next = records.range(cursor+1..).next().map_or(end, |(&a,_)| a.min(end));
+                        unknown += next-cursor;
+                        cursor = next;
+                        continue;
+                    };
+                    let stop = hi.min(end);
+                    evidence.push(format!("{cursor:08x}-{stop:08x} {format} record {lo:08x}-{hi:08x} from {source:08x}"));
+                    cursor = stop;
+                }
+            }
         }
         if at != b {
             wrong.push(format!("{at:08x} to {b:08x} is in no piece"));
+        }
+        if !evidence.is_empty() {
+            std::fs::write(to.join("records.txt"), evidence.join("\n") + "\n").map_err(said)?;
         }
         let bytes = commas((b - a) as usize);
         out.insert(crate::cards::id(c).to_owned(), if !wrong.is_empty() {

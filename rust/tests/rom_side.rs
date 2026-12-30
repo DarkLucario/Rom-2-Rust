@@ -54,6 +54,117 @@ fn write(text: &str, at: u64, tell: bool) -> lift::Fit<String> {
     lift::lift(&p, &known[&at], &known, &|_, _| None)
 }
 
+#[test]
+fn direct_thumb_call_through_unlisted_stub() {
+    let p = program(&rows("F|08000100|caller
+        I|08000100|08000104|bl 0x08000202
+        P|CALL|-|m:8000202:4
+        I|08000104|-|bx lr
+        BACK
+        T|03000100|03000104
+        F|03000104|callee
+        I|03000104|-|bx lr
+        BACK")).unwrap();
+    let known = simple(&p, &["r0:4"], 4);
+    // An unaligned Thumb stub loads its pointer from the aligned literal pool.
+    for (jump, pointer, expected) in [(0x18, 0x100u32, "0x03000104"), (0x10, 0x100, "0x08000202"), (0x18, 0x200, "0x08000202")] {
+        let mut bytes = vec![0; 0x202];
+        bytes.extend([1, 0x4b, jump, 0x47, 0, 0]);
+        bytes.extend((0x03000000 + pointer).to_le_bytes());
+        let code = lift::lift(&p, &known[&0x08000100], &known, &lift::reader(&bytes, 0x08000000)).unwrap();
+        assert!(code.contains(&format!("m.reach(sp, {expected},")), "{code}");
+    }
+}
+
+#[test]
+fn computed_arm_transfer_has_a_checked_end() {
+    let mut p = program(&rows("F|03000100|fill
+        I|03000100|-|add pc,pc,r3,lsr #1
+        P|BRANCHIND|-|r:2c:4")).unwrap();
+    let t = tempfile::tempdir().unwrap();
+    let prefix = t.path().join("test");
+    let mut bytes = vec![0; 0xf8];
+    // ands r3,r1,#8; rsb r3,r3,#8; add pc,pc,r3,lsr #1; three stmia; bx lr
+    for op in [0xe2113008u32,0xe2633008,0xe08ff0a3,0xe8a00004,0xe8a00004,0xe8a00004,0xe12fff1e] {
+        bytes.extend(op.to_le_bytes());
+    }
+    std::fs::write(prefix.with_extension("iwram.bin"), &bytes[..bytes.len()-4]).unwrap();
+    p.recover_ram(prefix.to_str().unwrap());
+    assert!(p.transfer_ends.is_empty());
+    std::fs::write(prefix.with_extension("iwram.bin"), &bytes).unwrap();
+    p.recover_ram(prefix.to_str().unwrap());
+    let known = simple(&p, &["r0:4"], 4);
+    let code = lift::lift(&p, &known[&0x03000100], &known, &|_, _| None).unwrap();
+    assert!(code.contains("m.store32") && code.contains("0x0300010c"), "{code}");
+}
+
+#[test]
+fn falling_into_a_shared_epilogue_is_not_a_call() {
+    let text = "F|08000100|caller
+        I|08000100|08000102|add r0,#1
+        P|INT_ADD|r:20:4|r:20:4|c:1:4
+        I|08000104|-|bx lr
+        BACK
+        F|08000102|other_entry
+        I|08000102|08000104|add r0,#2
+        P|INT_ADD|r:20:4|r:20:4|c:2:4
+        I|08000104|-|bx lr
+        BACK";
+    let code = write(text, 0x08000100, false).unwrap();
+    assert!(!code.contains("m.reach") && code.contains("2u32"), "{code}");
+    assert!(write(text, 0x08000102, false).unwrap().contains("2u32"));
+}
+
+#[test]
+fn a_direct_tail_jump_passes_extra_registers() {
+    let code = write("F|08000100|caller
+        I|08000100|08000102|mov r6,#73
+        P|COPY|r:38:4|c:49:4
+        I|08000102|-|b 0x08000200
+        P|BRANCH|-|m:8000200:4
+        F|08000200|callee
+        I|08000200|08000202|ldr r0,[r6]
+        P|LOAD|r:20:4|c:1a1:8|r:38:4
+        I|08000202|-|bx lr
+        BACK", 0x08000100, false).unwrap();
+    assert!(code.contains("m.kept[6] = 0x49u32;"), "{code}");
+}
+
+#[test]
+fn a_thumb_stub_leaves_the_loaded_pointer_in_r4() {
+    let p = program(&rows("F|08000100|caller
+        I|08000100|08000104|bl 0x08000200
+        P|CALL|-|m:8000200:4
+        I|08000104|08000106|mov r0,r4
+        P|COPY|r:20:4|r:30:4
+        I|08000106|-|bx lr
+        BACK
+        T|08000200|08000300
+        F|08000300|callee
+        I|08000300|-|bx lr
+        BACK")).unwrap();
+    let known = simple(&p, &[], 4);
+    let mut bytes = vec![0; 0x200];
+    bytes.extend([0, 0x4c, 0x20, 0x47, 1, 3, 0, 8]);
+    let code = lift::lift(&p, &known[&0x08000100], &known, &lift::reader(&bytes, 0x08000000)).unwrap();
+    assert!(code.contains("0x8000301u32"), "{code}");
+}
+
+#[test]
+fn thumb_bl_lr_continues_after_indirect_call() {
+    let code = write("F|08000100|caller
+        I|08000100|-|bl lr
+        P|COPY|u:10:4|r:58:4
+        P|INT_OR|r:58:4|c:8000102:4|c:1:4
+        P|BRANCHIND|-|u:10:4
+        J|03000100
+        I|08000102|08000104|mov r0,#73
+        P|COPY|r:20:4|c:49:4
+        I|08000104|-|bx lr
+        BACK", 0x08000100, false).unwrap();
+    assert!(code.contains("m.reach(") && code.contains("0x49"), "{code}");
+}
+
 fn samples() -> Vec<(&'static str, String)> {
     let f = "F|08000100|f\n";
     let answer = format!("{f}I|08000100|08000104|bl 0x08000200\nP|CALL|-|m:8000200:4\nI|08000104|08000106|adc\nP|INT_ZEXT|{R0}|{CY}\nP|INT_ADD|{R0}|{R0}|{R3}\nI|08000106|-|bx lr\nBACK\nF|08000200|g\nI|08000200|08000202|cmp\nP|INT_LESSEQUAL|{CY}|c:5:4|{R0}\nP|COPY|{R3}|{R1}\nI|08000202|-|bx lr\nBACK");
@@ -160,4 +271,152 @@ fn every_operation_calculates_what_the_processor_does() {
     let got: Vec<u64> = String::from_utf8(said).unwrap().split_whitespace().map(|x| x.parse().unwrap()).collect();
     assert_eq!(got.len(), want.len());
     for (i, (g, w)) in got.iter().zip(&want).enumerate() { assert_eq!(g, w, "{}", lines[i]); }
+}
+
+#[test]
+fn argument_copy_is_not_a_register_save() {
+    let code = write("F|08000100|field
+        I|08000100|08000102|mov r1,r9
+        P|COPY|r:24:4|r:44:4
+        I|08000102|08000104|ldr r0,[r1]
+        P|LOAD|r:20:4|c:1a1:8|r:24:4
+        I|08000104|-|bx lr
+        BACK", 0x08000100, false).unwrap();
+    assert!(code.contains("r9: u32 = m.kept[9]"), "{code}");
+}
+
+#[test]
+fn thumb_mov_ip_pc_bx_is_a_call_not_a_tail_jump() {
+    let code = write("F|08000100|caller
+        I|08000100|08000102|mov r12,pc
+        P|COPY|r:50:4|c:08000104:4
+        I|08000102|-|bx r6
+        P|BRANCHIND|-|r:38:4
+        I|08000104|08000106|add r0,#5
+        P|INT_ADD|r:20:4|r:20:4|c:5:4
+        I|08000106|-|bx lr
+        BACK", 0x08000100, false).unwrap();
+    assert!(code.contains("m.reach(sp,") && code.contains("5u32"), "{code}");
+}
+
+#[test]
+fn falling_into_split_tail_without_shared_return_joins_body() {
+    let text = "F|08000100|caller
+        I|08000100|08000102|push {lr}
+        P|STORE|-|c:1a1:8|r:54:4|r:58:4
+        I|08000102|08000104|add r0,#1
+        P|INT_ADD|r:20:4|r:20:4|c:1:4
+        F|08000104|split_tail
+        I|08000104|08000106|add r0,#2
+        P|INT_ADD|r:20:4|r:20:4|c:2:4
+        I|08000106|-|bx lr
+        BACK";
+    let code = write(text, 0x08000100, false).unwrap();
+    assert!(!code.contains("m.reach") && code.contains("2u32"), "{code}");
+}
+
+#[test]
+fn extra_argument_tracks_changes_across_an_intervening_call() {
+    let code = write("F|08000100|caller
+        I|08000100|08000102|mov r6,#73
+        P|COPY|r:38:4|c:49:4
+        I|08000102|08000106|bl middle
+        P|CALL|-|m:8000300:4
+        I|08000106|0800010a|bl callee
+        P|CALL|-|m:8000200:4
+        I|0800010a|-|bx lr
+        BACK
+        F|08000300|middle
+        I|08000300|-|bx r3
+        P|BRANCHIND|-|r:2c:4
+        F|08000200|callee
+        I|08000200|08000202|ldr r0,[r6]
+        P|LOAD|r:20:4|c:1a1:8|r:38:4
+        I|08000202|-|bx lr
+        BACK", 0x08000100, false).unwrap();
+    let (before, after) = code.split_once("m.reach(sp, 0x08000300").unwrap();
+    assert!(before.contains("m.kept[6] = 0x49u32;"), "{code}");
+    assert!(after.contains("r6 = m.kept[6];") && after.contains("m.kept[6] = r6;"), "{code}");
+}
+
+#[test]
+fn forward_kept_register_is_initialized_from_caller_not_zero() {
+    let code = write("F|08000100|caller
+        I|08000100|08000104|bl callee
+        P|CALL|-|m:8000200:4
+        I|08000104|-|bx lr
+        BACK
+        F|08000200|callee
+        I|08000200|08000202|ldr r0,[r11]
+        P|LOAD|r:20:4|c:1a1:8|r:4c:4
+        I|08000202|-|bx lr
+        BACK", 0x08000100, false).unwrap();
+    assert!(code.contains("r11: u32 = m.kept[11];"), "{code}");
+    assert!(!code.contains("r11: u32 = 0;"), "{code}");
+}
+
+#[test]
+fn post_call_copy_of_kept_register_into_scratch_is_wanted() {
+    let code = write("F|08000100|caller
+        I|08000100|08000104|bl helper
+        P|CALL|-|m:8000200:4
+        I|08000104|08000106|mov r2,r11
+        P|COPY|r:28:4|r:4c:4
+        I|08000106|08000108|and r0,r2
+        P|INT_AND|r:20:4|r:20:4|r:28:4
+        I|08000108|-|bx lr
+        BACK
+        F|08000200|helper
+        I|08000200|-|bx lr
+        BACK", 0x08000100, false).unwrap();
+    assert!(code.contains("r11: u32 = m.kept[11];"), "{code}");
+    assert!(!code.contains("r11: u32 = 0;"), "{code}");
+}
+
+#[test]
+fn conditional_write_does_not_block_forwarded_kept_register() {
+    let code = write("F|08000100|caller
+        I|08000100|08000102|cmp r0,#0
+        P|INT_EQUAL|u:100:1|r:20:4|c:0:4
+        I|08000102|08000104|beq 0x08000106
+        P|CBRANCH|-|m:8000106:4|u:100:1
+        I|08000104|08000106|mov r9,r0
+        P|COPY|r:44:4|r:20:4
+        I|08000106|0800010a|bl callee
+        P|CALL|-|m:8000200:4
+        I|0800010a|-|bx lr
+        BACK
+        F|08000200|callee
+        I|08000200|08000202|ldr r0,[r9]
+        P|LOAD|r:20:4|c:1a1:8|r:44:4
+        I|08000202|-|bx lr
+        BACK", 0x08000100, false).unwrap();
+    assert!(code.contains("r9: u32 = m.kept[9];"), "{code}");
+}
+
+#[test]
+fn arm_add_r12_bx_r12_initializes_r12_from_lr() {
+    let code = write("F|03000118|helper
+        I|03000118|0300011c|add r12,r12,#1
+        P|INT_ADD|r:50:4|r:50:4|c:1:4
+        I|0300011c|-|bx r12
+        P|BRANCHIND|-|r:50:4", 0x03000118, false).unwrap();
+    assert!(code.contains("r12: u32 = in_lr & !1u32;"), "{code}");
+}
+
+#[test]
+fn a_jump_into_a_row_of_steps_can_arrive_at_each() {
+    let code = write("F|03000100|divide
+        I|03000100|-|add pc,pc,r2, lsl #0x2
+        P|INT_LEFT|u:100:4|r:28:4|c:2:4
+        P|INT_ADD|u:200:4|c:3000108:4|u:100:4
+        P|BRANCHIND|-|u:200:4
+        J|03000108|03000110
+        I|03000108|0300010c|add r0,r0,#1
+        P|INT_ADD|r:20:4|r:20:4|c:1:4
+        I|0300010c|03000110|add r0,r0,#2
+        P|INT_ADD|r:20:4|r:20:4|c:2:4
+        I|03000110|-|bx lr
+        BACK", 0x03000100, false).unwrap();
+    assert!(["0x03000108 =>", "0x0300010c =>", "0x03000110 =>"].iter().all(|x| code.contains(x)), "{code}");
 }

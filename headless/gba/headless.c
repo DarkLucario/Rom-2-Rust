@@ -33,11 +33,11 @@ static const char USAGE[] =
 /* The console's own button bits. The pipeline's game base uses the same ones. */
 static const char* const BUTTONS[] = { "A", "B", "SELECT", "START", "RIGHT", "LEFT", "UP", "DOWN", "R", "L" };
 
+static uint32_t frame;
 static bool crashed, asked; /* asked: the game has looked at the buttons in this frame */
 #include "watch.h"
 
 static FILE* logFile;
-static uint32_t frame;
 
 /* A copy in memory, so that nothing the game does can reach the file on disk. An extra ENDING of that many bytes is left out. */
 static struct VFile* loadCopy(const wchar_t* path, size_t limit, size_t ending) {
@@ -156,10 +156,16 @@ int wmain(int argc, wchar_t** argv) {
 	program = "gba-headless";
 	bool watch = false; /* only this console has it, so it is taken out before the common options are read */
 	const wchar_t* tries = NULL;
+	const wchar_t* targets = NULL;
 	const wchar_t* hear = NULL;
 	int kept = 1;
 	for (int i = 1; i < argc; ++i) {
-		if (!wcscmp(argv[i], L"--watch")) {
+		if (!wcscmp(argv[i], L"--writes") && i + 1 < argc) {
+            writeFrame = wcstoul(argv[++i], NULL, 10);
+        } else if (!wcscmp(argv[i], L"--probe") && i + 1 < argc) {
+            targets = argv[++i];
+            watch = true;
+        } else if (!wcscmp(argv[i], L"--watch")) {
 			watch = true;
 		} else if (!wcscmp(argv[i], L"--try") && i + 1 < argc) {
 			watch = true;
@@ -218,8 +224,10 @@ int wmain(int argc, wchar_t** argv) {
 	for (size_t i = 0; hear && i < 6; ++i) {
 		core->enableAudioChannel(core, i, wcschr(hear, L"1234AB"[i]) != NULL);
 	}
-	if (watch) {
+	if (watch || writeFrame) {
 		watchStart(core);
+		if (writeFrame) writes = create(L"writes.tsv");
+		if (targets) probeStart(core, targets);
 	}
 	for (int side = 0; side < 2; ++side) {
 		blip_set_rates(core->getAudioChannel(core, side), core->frequency(core), SOUND_RATE);
@@ -251,6 +259,9 @@ int wmain(int argc, wchar_t** argv) {
 		}
 	}
 	--frame; /* the last one that ran */
+	if (writes) finish(writes);
+	if (branches) finish(branches);
+	if (states) finish(states);
 	if (watch) {
 		watchEnd();
 		if (tries) {

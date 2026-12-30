@@ -117,7 +117,7 @@ fn a_new_game_passes_its_tests_and_builds() {
     };
     std::thread::scope(|s| {
         s.spawn(|| run("cargo", &["test", "--locked"]));
-        s.spawn(|| run("powershell", &["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "build.ps1"]));
+        s.spawn(|| run("powershell", &["-NoProfile", "-File", "build.ps1"]));
     });
     let mut apk = zip::ZipArchive::new(fs::File::open(new.folder.join("out/my_test_game.apk")).unwrap()).unwrap();
     assert_eq!(apk.by_name("lib/arm64-v8a/libmy_test_game.so").unwrap().compression(), zip::CompressionMethod::Stored, "Android refuses a compressed library");

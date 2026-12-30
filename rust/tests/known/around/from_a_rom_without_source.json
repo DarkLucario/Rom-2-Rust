@@ -1,12 +1,12 @@
 {
   "split @game.gba @work": [
     0,
-    "\nData: 49 pieces, 0 of them packed (0 bytes, 0 unpacked).  bytes.\nlogic     0/1 done (matches the original), about 1,928 tokens of source\nWork folder: PLACE\\work\nProgress map for the user (updates itself): PLACE\\work\\PROGRESS.html\n",
+    "\nData: 49 pieces, 0 of them packed (0 bytes, 0 unpacked).  bytes.\nlogic     0/1 done (matches the original), about 1,932 tokens of source\ntotal     0/1 done, 1 left, 0 blocked, 0 partially compared\nWork folder: PLACE\\work\nProgress map for the user (updates itself): PLACE\\work\\PROGRESS.html\n",
     ""
   ],
   "run @work @port --models none": [
     0,
-    "TIME  Run: without a model\nTIME  recovered-c-001\nTIME    Written without a model: 12 of 12 functions. 12 of the card's 12 match now\nTIME    Done: recovered-c-001, all of it matches the original.\nTIME    done, N min\nTIME  No cards are left. This run: 1 done, 0 set aside, N hours.\nEvery card had its turn. When none is set aside any more, the last step of the pipeline is to test the whole program: see \"The last step\" in the README.\nlogic     1/1 done (matches the original), about 1,928 tokens of source\n",
+    "TIME  Run: without a model\nTIME  recovered-c-001\nTIME    Written without a model: 12 of 12 functions. 12 of the card's 12 match now\nTIME    Done: recovered-c-001, all of it matches the original.\nTIME    done, N min\nTIME  No cards are left. This run: 1 done, 0 set aside, N hours.\nEvery card had its turn. When none is set aside any more, the last step of the pipeline is to test the whole program: see \"The last step\" in the README.\nlogic     1/1 done (matches the original), about 1,932 tokens of source\ntotal     1/1 done, 0 left, 0 blocked, 0 partially compared\n",
     ""
   ],
   "console @port": [
@@ -16,14 +16,29 @@
   ],
   "files port/src": {
     "GUIDE.md": "d6ffcbdfa84e",
-    "bin/headless.rs": "e339c77f64c6",
-    "console/mod.rs": "259e07990479",
+    "bin/headless.rs": "e2074c17d4e2",
+    "console/armv4t/arm.rs": "4a754b9ad65d",
+    "console/armv4t/disasm.rs": "27548d3ece63",
+    "console/armv4t/mod.rs": "e9ce8a9ac6e4",
+    "console/armv4t/thumb.rs": "38820e444c40",
+    "console/backup.rs": "dbd3dd534652",
+    "console/cpu.rs": "9e994a4de7d6",
+    "console/exec.rs": "afa89414778e",
+    "console/hostclock.rs": "2926532022b4",
+    "console/interp.rs": "331780d6eb60",
+    "console/mod.rs": "b810c050e806",
     "console/picture.rs": "a packed file as it is",
+    "console/rtc.rs": "93f1c79472e0",
+    "console/screen/blend.rs": "c699cf3a4287",
+    "console/screen/color.rs": "3671757943e0",
+    "console/screen/lut.rs": "e8ceecd0f1c9",
+    "console/screen/mod.rs": "d737e9b51169",
+    "console/screen/profile.rs": "b33bb85ff8b3",
     "console/sound.rs": "a packed file as it is",
-    "gba.rs": "f3e0a08d3231",
+    "gba.rs": "e4a702472efc",
     "lib.rs": "7cb33137f265",
-    "port_recovered_c_001.rs": "52582bbe4d1d",
-    "rom_calls.rs": "ec5fc63c87d9"
+    "port_recovered_c_001.rs": "a5b043e94f3d",
+    "rom_calls.rs": "8b0eb16e3d76"
   },
   "console @port (2)": [
     0,

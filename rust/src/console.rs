@@ -204,7 +204,28 @@ fn around_rom(root: &Path, project: &Path) -> Res<String> {
     let (src, base) = (project.join("src"), files.join("console_base"));
     let cargo = any_text(&project.join("Cargo.toml"))?;
     let name = toml_text(&cargo, "lib", "name").or_else(|| Some(toml_text(&cargo, "package", "name")?.replace('-', "_"))).ok_or("The project has no name in its Cargo.toml.")?;
-    for (to, from) in [("gba.rs", files.join("rom_files").join("gba.rs")), ("console/mod.rs", base.join("rom").join("mod.rs")), ("console/picture.rs", base.join("gba").join("picture.rs")), ("console/sound.rs", base.join("gba").join("sound.rs")), ("bin/headless.rs", base.join("rom").join("headless.rs"))] {
+    for (to, from) in [
+        ("gba.rs", files.join("rom_files").join("gba.rs")),
+        ("console/mod.rs", base.join("rom").join("mod.rs")),
+        ("console/backup.rs", base.join("rom").join("backup.rs")),
+        ("console/cpu.rs", base.join("rom").join("cpu.rs")),
+        ("console/exec.rs", base.join("rom").join("exec.rs")),
+        ("console/hostclock.rs", base.join("rom").join("hostclock.rs")),
+        ("console/interp.rs", base.join("rom").join("interp.rs")),
+        ("console/rtc.rs", base.join("rom").join("rtc.rs")),
+        ("console/armv4t/mod.rs", base.join("rom").join("armv4t").join("mod.rs")),
+        ("console/armv4t/arm.rs", base.join("rom").join("armv4t").join("arm.rs")),
+        ("console/armv4t/thumb.rs", base.join("rom").join("armv4t").join("thumb.rs")),
+        ("console/armv4t/disasm.rs", base.join("rom").join("armv4t").join("disasm.rs")),
+        ("console/screen/mod.rs", base.join("rom").join("screen").join("mod.rs")),
+        ("console/screen/blend.rs", base.join("rom").join("screen").join("blend.rs")),
+        ("console/screen/color.rs", base.join("rom").join("screen").join("color.rs")),
+        ("console/screen/lut.rs", base.join("rom").join("screen").join("lut.rs")),
+        ("console/screen/profile.rs", base.join("rom").join("screen").join("profile.rs")),
+        ("console/picture.rs", base.join("gba").join("picture.rs")),
+        ("console/sound.rs", base.join("gba").join("sound.rs")),
+        ("bin/headless.rs", base.join("rom").join("headless.rs")),
+    ] {
         let (to, mut text) = (src.join(to), any_text(&from)?);
         if file_name(&from) == "headless.rs" {
             text = text.replace("use port::", &format!("use {name}::"));
@@ -216,6 +237,12 @@ fn around_rom(root: &Path, project: &Path) -> Res<String> {
     let text = any_text(&lib)?;
     if !has_module(&text, "console") {
         write_plain(&lib, &(text.trim_end_matches('\n').to_owned() + "\npub mod console;\n"))?;
+    }
+    // A table from before the interpreter fallback names no modes. The next conversion writes it anew.
+    let calls = src.join("rom_calls.rs");
+    let text = any_text(&calls)?;
+    if !text.contains("pub fn thumb(") {
+        write_plain(&calls, &(text.trim_end_matches('\n').to_owned() + "\n\npub fn thumb(_: u32) -> Option<bool> { None }\n"))?;
     }
     let mut said = vec!["Written: src/console/, the GBA around the port, and src/bin/headless.rs, which plays it without a window.".to_owned(),
         format!("Play: cargo run --release --bin headless -- game.gba --out port --frames 3000 --input keys.txt   (in \"{}\")", project.display()),
@@ -384,3 +411,11 @@ mod tests {
         assert!(Regex::new(r"picture::line\([^;]*\); picture::loose\(\);").unwrap().is_match(include_str!("../../console_base/rom/mod.rs")));
     }
 }
+
+#[cfg(test)]
+#[path = "../../console_base/rom/backup.rs"]
+mod backup_tests;
+#[cfg(test)]
+#[allow(unused_imports, dead_code)]
+#[path = "../../console_base/rom/screen/mod.rs"]
+mod screen_tests;

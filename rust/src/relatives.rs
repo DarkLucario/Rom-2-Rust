@@ -211,7 +211,7 @@ pub fn symbols_of(rom: &Path) -> Option<PathBuf> {
 }
 
 /// The ROM's name, content and platform. It may be the only ROM in a .zip.
-fn open(path: &Path) -> Res<(String, Vec<u8>, &'static str)> {
+pub(crate) fn open(path: &Path) -> Res<(String, Vec<u8>, &'static str)> {
     let failed = |e: String| format!("{}: {e}", path.display());
     let (mut name, mut data) = (file_name(path), None);
     if ending(path) == ".zip" {
