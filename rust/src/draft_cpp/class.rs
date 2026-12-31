@@ -1702,7 +1702,9 @@ fn shown<'a>(node: N<'a>, ctx: &Ctx<'a>) -> Option<String> {
         return None;
     }
     let ty = types::map_cpp_type(&types::strip_cv(it.plain_type().trim_end_matches(['&', ' '])), ctx);
-    super::keys::place(&ty).map(str::to_owned)
+    // An iterator that is only a pointer here says what is there where the call itself does not.
+    let plain = || expr::pointee(&ty).map(|p| p.0).filter(|p| *p != "_" && types::map_cpp_type(&types::strip_cv(call.plain_type().trim_end_matches(['&', '*', ' '])), ctx) == "_");
+    super::keys::place(&ty).or_else(plain).map(str::to_owned)
 }
 
 /// The object of the library of which `node` is only a part.

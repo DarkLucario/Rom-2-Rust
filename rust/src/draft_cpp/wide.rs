@@ -50,8 +50,8 @@ fn from<'a>(of: &str, view: bool, given: &[N<'a>], ctx: &mut Ctx<'a>) -> Result<
             let (x, y) = (kind(*one, ctx), kind(*two, ctx));
             if super::keys::walks(&x) && super::keys::walks(&y) && !view {
                 // One of the two places may be of the kind that changes nothing.
-                if let (Some((p, _)), Some((q, _))) = (expr::pointee(&x), expr::pointee(&y)) && p == q {
-                    return Ok(format!("{}(({a}) as *const {p}, ({b}) as *const {p}).map(|c| c as {of}).collect::<{list}>()", ctx.own("cpp_between")));
+                if x.starts_with('*') && y.starts_with('*') {
+                    return Ok(format!("{}(({a}) as *const _, ({b}) as *const _).map(|c| c as {of}).collect::<{list}>()", ctx.own("cpp_between")));
                 }
                 Ok(format!("{}(({a}) as {y}, {b}).map(|c| c as {of}).collect::<{list}>()", ctx.own("cpp_between")))
             } else if x.starts_with('*') && number(&y) {

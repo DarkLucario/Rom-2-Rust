@@ -147,4 +147,3 @@ pub fn constructs<'a>(root: N<'a>, own: &dyn Fn(&str) -> bool) -> Vec<(&'a str, 
             Some((f.name(), types::strip_cv(at.plain_type().trim_end_matches(['*', ' '])), f.id))
         }).collect()
 }
-

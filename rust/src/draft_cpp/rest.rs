@@ -72,7 +72,7 @@ pub fn free(name: &str, given: &[String], result: &str) -> Option<String> {
         ("clamp", 3) if ty(0) == ty(1) && ty(1) == ty(2) && e.contains("CppTime<") => "if *p0 < *p1 { p1 } else if *p2 < *p0 { p2 } else { p0 }".into(),
         ("operator<=>", 2) if e.strip_prefix("Option<").and_then(|t| t.strip_suffix('>')) == at(ty(1)) && result == "f32" => "(*p0).partial_cmp(&Some((*p1).clone())).map_or(f32::NAN, |o| o as i8 as f32)".into(),
         // `ar & x` where the saving and the loading stand apart.
-        ("split_free", 3) | ("save_collection", 2) if e.ends_with("CppSaver") && at(ty(1)).is_some() => "CppSaved::save(p1.cast_mut(), &mut *p0);".into(),
+        ("split_free", 3) | ("save_collection", 2) if e.ends_with("CppSaver") && at(ty(1)).is_some() => format!("CppSaved::save(p1{}, &mut *p0);", if ty(1).starts_with("*const ") { ".cast_mut()" } else { "" }),
         ("split_free", 3) | ("load_collection", 2) if e.ends_with("CppLoader") && ty(1).starts_with("*mut ") => "CppSaved::load(p1, &mut *p0);".into(),
         ("make_format_args", _) if n > 0 && given.iter().all(|g| matches!(at(g), Some("Vec<i8>" | "String"))) => format!("CppArgs(vec![{}])", (0..n).map(|i| if at(ty(i)) == Some("String") { format!("(*p{i}).cpp_arg()") } else { format!("std::ffi::CStr::from_ptr((*p{i}).as_ptr().cast()).to_string_lossy().into_owned().cpp_arg()") }).collect::<Vec<_>>().join(", ")),
         // `std::ranges::any_of(list, test)`
@@ -101,7 +101,7 @@ pub fn method(owner: &str, name: &str, given: &[String], result: &str) -> Option
         (_, "release", 1) if own == Some("CppHeld") => "(*p0).release()".into(),
         (_, "reset", _) if own == Some("CppHeld") => format!("(*p0).reset({});", if n == 2 { "p1" } else { "std::ptr::null_mut()" }),
         (_, "operator-", 1) if own == Some("CppTime") => "CppTime(-(*p0).0)".into(),
-        (_, "operator->", 1) if matches!(own, Some("CppShared" | "CppUnique")) => "(*p0).get()".into(),
+        (_, "operator->" | "get", 1) if matches!(own, Some("CppShared" | "CppUnique")) => "(*p0).get()".into(),
         (_, "operator=", 2) if own == Some("CppUnique") && ty(1) == owner => "*p0 = p1; p0".into(),
         (_, "reset_object_address", 3) if own == Some("CppLoader") => "let _ = (p1, p2);".into(),
         _ => return None,

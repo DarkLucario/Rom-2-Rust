@@ -388,7 +388,8 @@ pub fn draft_try<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<(), String> {
             continue;
         };
         let ty = types::strip_cv(var.plain_type().trim_end_matches(['&', ' ']));
-        let mapped = types::map_cpp_type(&ty, ctx);
+        // `const char *`: what it points to stays as it is.
+        let mapped = types::map_cpp_type(if ty.ends_with('*') { var.plain_type() } else { &ty }, ctx);
         ctx.push(format!("Err(__cpp_err) if {thrown}::is(&__cpp_err, {ty:?}) => {{"));
         ctx.indent += 1;
         if !var.name().is_empty() {
