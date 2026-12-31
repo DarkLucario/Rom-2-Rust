@@ -79,7 +79,7 @@ pub struct Psp {
 pub struct Base {
     pub ram: std::sync::Arc<Vec<u8>>,
     /// From here to there are the variables of the program: a run may find other values in them.
-    pub variables: (u32, u32),
+    pub variables: Vec<(u32, u32)>,
     /// Numbers that the code compares with.
     pub numbers: Vec<u32>,
     pub takes: Takes,
@@ -137,10 +137,10 @@ impl Psp {
                 let from = (start - RAM) as usize;
                 let n = (base.ram.len() - from).min(PAGE as usize);
                 new[..n].copy_from_slice(&base.ram[from..from + n]);
-                if seed % 4 != 0 && start < base.variables.1 && start + PAGE > base.variables.0 {
+                for v in base.variables.iter().filter(|v| seed % 4 != 0 && start < v.1 && start + PAGE > v.0) {
                     for w in 0..PAGE / 4 {
                         let (a, i) = inside(w);
-                        if a >= base.variables.0 as u64 && a + 4 <= base.variables.1 as u64 && mix(seed ^ a << 20) % 4 < seed % 4 { new[i..i + 4].copy_from_slice(&invent(base, seed, a).to_le_bytes()); }
+                        if a >= v.0 as u64 && a + 4 <= v.1 as u64 && mix(seed ^ a << 20) % 4 < seed % 4 { new[i..i + 4].copy_from_slice(&invent(base, seed, a).to_le_bytes()); }
                     }
                 }
             } else {
@@ -984,12 +984,12 @@ pub struct Plan { pub address: u32, pub takes: (u8, u8), pub gives: Gives, pub n
 
 /// The plans of a card, and what they share: the file with the memory, the variables in it, the other functions and what these take.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Plans { pub ram: String, pub variables: (u32, u32), pub takes: Takes, pub vectors: Vectors, pub plans: Vec<Plan> }
+pub struct Plans { pub ram: String, pub variables: Vec<(u32, u32)>, pub takes: Takes, pub vectors: Vectors, pub plans: Vec<Plan> }
 
 impl Plans {
     pub fn text(&self) -> String {
         let list = |x: Vec<String>| x.join(" ");
-        let mut out = format!("ram\t{}\nvariables\t{} {}\n", self.ram, self.variables.0, self.variables.1);
+        let mut out = format!("ram\t{}\nvariables\t{}\n", self.ram, list(self.variables.iter().map(|v| format!("{} {}", v.0, v.1)).collect()));
         out += &format!("takes\t{}\n", list(self.takes.iter().map(|(a, t)| format!("{a} {} {}", t.0, t.1)).collect()));
         out += &format!("vectors\t{}\n", list(self.vectors.iter().map(|(a, v)| format!("{a} {} {}", v.0, v.1)).collect()));
         for p in &self.plans {
@@ -1005,7 +1005,7 @@ impl Plans {
             let n: Vec<u128> = if kind == "ram" { vec![] } else { rest.split_whitespace().map(|x| x.parse().unwrap()).collect() };
             match kind {
                 "ram" => all.ram = rest.into(),
-                "variables" => all.variables = (n[0] as u32, n[1] as u32),
+                "variables" => all.variables = n.chunks(2).map(|x| (x[0] as u32, x[1] as u32)).collect(),
                 "takes" => all.takes = n.chunks(3).map(|x| (x[0] as u32, (x[1] as u8, x[2] as u8))).collect(),
                 "vectors" => all.vectors = n.chunks(3).map(|x| (x[0] as u32, (x[1], x[2]))).collect(),
                 "function" => all.plans.push(Plan { address: n[0] as u32, takes: (n[1] as u8, n[2] as u8), gives: (n[3] & 1 != 0, n[3] & 2 != 0, n[3] & 4 != 0, n[4]), ..Plan::default() }),

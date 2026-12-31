@@ -19,6 +19,8 @@ pub(crate) struct Program {
     pub places: Vec<String>,
     pub data: Vec<u8>,
     pub main: bool,
+    /// It is made for the main program and uses its functions and variables.
+    pub joined: bool,
 }
 
 pub(crate) struct Found {
@@ -40,11 +42,11 @@ pub(crate) fn programs(path: &Path, tmp: &Path) -> Res<Found> {
         let at = |i: usize| crate::bytes::u32_at(&head, i).map(u64::from).ok_or("This .pbp is cut off.");
         let (from, to) = (at(0x20)?, at(0x24)?);
         let data = intake::read_at(path, from, to.checked_sub(from).ok_or("This .pbp is damaged.")?)?;
-        add(&mut found, "EBOOT.PBP", data, true);
+        add(&mut found, "EBOOT.PBP", data, true, false);
         return Ok(found);
     }
     let plain = if head.starts_with(b"CISO") { unpack_cso(path, &tmp.join("disc.iso"))? } else { path.to_path_buf() };
-    let mut files: Vec<_> = intake::iso_files(&plain, 6)?.into_iter().filter(|x| intake::is_psp_program(&x.0)).collect();
+    let (mut files, others): (Vec<_>, Vec<_>) = intake::iso_files(&plain, 6)?.into_iter().partition(|x| intake::is_psp_program(&x.0));
     files.sort();
     let place = |name: &str| files.iter().find(|x| x.0.to_uppercase().ends_with(name));
     let mut main = None;
@@ -55,12 +57,18 @@ pub(crate) fn programs(path: &Path, tmp: &Path) -> Res<Found> {
         }
     }
     for f in main.iter().chain(files.iter().filter(|x| !x.0.to_uppercase().ends_with("BOOT.BIN"))) {
-        add(&mut found, &f.0, intake::read_at(&plain, f.1 * SECTOR, f.2)?, main.as_ref() == Some(f));
+        let mut data = intake::read_at(&plain, f.1 * SECTOR, f.2)?;
+        let is_main = main.as_ref() == Some(f);
+        let first = found.programs.first().filter(|p| p.main && !is_main);
+        let folder = |x: &str| x.rsplit_once('/').map_or(String::new(), |x| x.0.to_owned());
+        let mut beside = others.iter().filter(|x| x.2 < 64 << 20 && folder(&x.0) == folder(&f.0)).filter_map(|x| intake::read_at(&plain, x.1 * SECTOR, x.2).ok());
+        let joined = first.is_some_and(|p| crate::psp_calls::join(&mut data, &p.data, &mut beside));
+        add(&mut found, &f.0, data, is_main, joined);
     }
     Ok(found)
 }
 
-fn add(found: &mut Found, place: &str, data: Vec<u8>, main: bool) {
+fn add(found: &mut Found, place: &str, data: Vec<u8>, main: bool, joined: bool) {
     if data.starts_with(b"~PSP") || data.starts_with(b"~SCE") {
         found.encrypted += 1;
     }
@@ -81,7 +89,7 @@ fn add(found: &mut Found, place: &str, data: Vec<u8>, main: bool) {
     while taken(&name) {
         name.push('_');
     }
-    found.programs.push(Program { name, places: vec![place.into()], data, main });
+    found.programs.push(Program { name, places: vec![place.into()], data, main, joined });
 }
 
 /// A .cso is an .iso in blocks that are packed one by one.
@@ -327,7 +335,7 @@ mod tests {
 
     fn found(list: &[(&str, Vec<u8>)]) -> Found {
         let mut f = Found { programs: vec![], encrypted: 0 };
-        list.iter().for_each(|(name, data)| add(&mut f, name, data.clone(), false));
+        list.iter().for_each(|(name, data)| add(&mut f, name, data.clone(), false, false));
         f
     }
 
