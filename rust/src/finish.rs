@@ -144,7 +144,7 @@ pub fn exports(made: &Value) -> IndexMap<String, String> {
     made["exports"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect()
 }
 
-/// The same for a card that was recovered from a GBA or DS ROM: the ROM's own functions are the original.
+/// The same for a card that was recovered from a GBA, DS or PSP program: the ROM's own functions are the original.
 fn generate_rom(dest: &Path, data: &mut Value, c: &Value, project: &Path, given: Option<Value>) -> Res<Option<String>> {
     let (cid, kept, module) = (id(c), dest.join(DATA).join("compare").join(id(c)), module_of(id(c)));
     std::fs::create_dir_all(&kept).map_err(at(&kept))?;
@@ -161,8 +161,13 @@ fn generate_rom(dest: &Path, data: &mut Value, c: &Value, project: &Path, given:
     if list(&made, "compared").is_empty() {
         return Ok(None);
     }
-    modules(project, &["gba", "rom_calls", &module])?;
-    rom_calls::shared_files(project, rom_calls::of_nds(data))?;
+    if crate::psp_calls::is_psp(data) {
+        modules(project, &["psp", &module])?;
+        crate::psp_calls::shared_files(project)?;
+    } else {
+        modules(project, &["gba", "rom_calls", &module])?;
+        rom_calls::shared_files(project, rom_calls::of_nds(data))?;
+    }
     let port = project.join("src").join(module + ".rs");
     if !port.is_file() {
         std::fs::copy(kept.join("stub.rs"), &port).map_err(at(&port))?;
@@ -387,6 +392,7 @@ pub fn protect(dest: &Path, project: &Path) -> Res<()> {
     }
     let mut never = vec![format!("{source}/*"), format!("{cards}/*"), format!("{port}/tests/original_*"), format!("{port}/original/*")];
     never.extend(["c_types.rs", "c_globals.rs", "c_calls.rs", "gba.rs", "rom_calls.rs"].map(|x| format!("{port}/src/{x}")));
+    never.extend(crate::psp_calls::is_psp(&data).then(|| format!("{port}/src/psp.rs")));
     let rules: Vec<Value> = never.iter().flat_map(|n| [n.clone(), format!("{}/{n}", slashes(&top))]).map(|x| json!({"action": "edit", "resource": x, "effect": "deny"})).collect();
     write_plain(&top.join("opencode.json"), &(python::indented(&json!({"$schema": "https://opencode.ai/config.json", "permissions": rules}), 2, true) + "\n"))
 }
@@ -993,7 +999,7 @@ fn divide(dest: &Path, cid: &str, left: &IndexMap<String, String>) -> Res<Vec<(S
     remove(&mut status, cid);
     for (new, _) in parts.iter().filter(|x| x.1) {
         let names = card(&data, new).map_or(vec![], |c| strs(c, "defines"));
-        blocked(&mut status, new, &why_not(&left.iter().filter(|(k, _)| names.contains(k)).map(|(k, v)| (k.clone(), v.clone())).collect()));
+        blocked(&data, &mut status, new, &why_not(&left.iter().filter(|(k, _)| names.contains(k)).map(|(k, v)| (k.clone(), v.clone())).collect()));
         note(dest, new, &status[new], &json!({}))?;
     }
     save_cards(dest, &data)?;
@@ -1002,14 +1008,14 @@ fn divide(dest: &Path, cid: &str, left: &IndexMap<String, String>) -> Res<Vec<(S
     Ok(parts)
 }
 
-fn blocked(status: &mut Value, cid: &str, reason: &str) {
+fn blocked(data: &Value, status: &mut Value, cid: &str, reason: &str) {
     let mut entry = json!({"state": "blocked", "reason": head(reason.trim(), 300)});
     if reason.starts_with(BETTER) {
         entry["kit"] = KIT.into();
     } else if [STUCK, WAITING, REST].iter().any(|x| reason.starts_with(x)) {
         entry["ask"] = ASK.into();
     }
-    entry["recorder"] = rom_calls::RECORDER.into();
+    entry["recorder"] = rom_calls::recorder(data).into();
     status[cid] = entry;
 }
 
@@ -1023,7 +1029,7 @@ pub fn block(dest: &Path, cid: &str, reason: &str) -> Res<String> {
     if before["state"] == "done" {
         return Err(format!("{cid} is done already. Go on with the next card."));
     }
-    blocked(&mut status, cid, reason);
+    blocked(&data, &mut status, cid, reason);
     if let Some(project) = data["generated"][cid]["project"].as_str().map(PathBuf::from) {
         set_aside(dest, &mut data, cid, &project)?;
     }

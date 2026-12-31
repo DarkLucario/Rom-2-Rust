@@ -899,7 +899,8 @@ fn alone(run: &Run, cid: &str, model: &str, ask: &Ask, tries: i64, minutes: f64)
     let until = Instant::now() + Duration::from_secs_f64(minutes * 60.0);
     for again in 0..3 {
         let mut card = Card::new(dest, cid, project)?;
-        let system = if card.port.rom { rom_calls::system(rom_calls::of_nds(&load(dest)?.0)) } else { SYSTEM.into() };
+        let data = load(dest)?.0;
+        let system = if crate::psp_calls::is_psp(&data) { crate::psp_calls::SYSTEM.into() } else if card.port.rom { rom_calls::system(rom_calls::of_nds(&data)) } else { SYSTEM.into() };
         let mut go = || -> Fit<End> {
             let whole = again == 0 && card.draft(say)?;
             if !whole && model == NONE {

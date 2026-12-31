@@ -320,6 +320,21 @@ functions start; two Ghidra scripts carry that out. Things to know:
 - `NOT CODE` in the result marks data that looked like a function. Notes about the ROM are at the top of `recovered.c`.
 - Functions that are only reached through a computed address can be missing. Without the original C there is no automatic comparison: check against an emulator.
 
+`rom2rust split game.iso` opens a PSP disc (`.iso`, `.cso`) or a homebrew's `EBOOT.PBP`. `rust/src/split/psp.rs` takes the main program and all modules off it, and Ghidra
+recovers each one, about a minute for a module. A stopped run goes on where it was. The main program gets the addresses that it has on the console, so they fit a memory dump of `emulate --ram`.
+Modules all get the same made-up address, 09000000. Many modules carry copies of the same library: `recovered/shared.tsv` names the copies, and only the first gets a card.
+"The same" is about the code. The tables that it reads can still differ between modules. Encrypted programs are left out, never decrypted.
+
+PSP cards are compared with the original machine code, and `rom2rust run` and `work` handle them like GBA cards. `rom_files/psp.rs` runs one original function at a time and then the port, with the same
+invented memory and arguments. Both must make the same calls, give the same answer and leave the same memory. `rust/src/psp_calls.rs` loads the program, finds out from the instructions what each
+function takes and gives, writes a first port of it, and looks for inputs that reach all of its code. What it cannot do yet:
+- The vector processor (VFPU) is part of the comparison. `vrcp`, `vrsq`, `vsqrt`, `vsin`, `vcos`, `vasin`, `vexp2`, `vlog2` and `vrot` are calculated, where the PSP has tables: the last bits can differ from the console.
+  Random numbers (`vrnd`) and a few combinations that no compiler makes are not known, and functions with them are set aside.
+- For some functions no input is found that runs to its end, mostly because they follow long chains of pointers. These are set aside too, with the reason.
+- A function can count as done although some of its code was never reached. Those below 90% are under `low` in `.rom2rust/cards.json`.
+- Only single functions are compared. A call gets an invented answer, and nothing runs the whole port yet.
+- What a function gives on the stack to another one, behind the first eight arguments, is not looked at.
+
 ## Widescreen
 
 ```powershell
@@ -358,6 +373,7 @@ that platform, the checks, and the files and lines of the original where the scr
 | The random inputs, and how results are compared | `compare_engine/engine.c` |
 | The same for a GBA ROM: what is tried and written down | `rom_engine/record.c`, `rust/src/rom_calls.rs` |
 | The GBA's memory and the check in the Rust project | `rom_files/gba.rs` |
+| The same for PSP programs | `rust/src/psp_calls.rs`, `rom_files/psp.rs`, the guide for models: `rust/texts/psp_system.txt` |
 | The Android game base that `rom2rust game` copies | `game_base/` (its README explains each file) |
 | The GBA around a ported game, and its app | `console_base/`, `rust/src/console.rs` |
 | The search for crashes in the whole game | `rust/src/swarm.rs`, and what one game does: `game_base/examples/swarm.rs` |
@@ -510,6 +526,8 @@ The first line runs all tests, in ten to fifteen minutes. The second runs only o
 | `calls`, `recovered` | The same for a small GBA ROM that it builds itself, and what Ghidra finds in small GBA, DS, NES and Genesis ROMs |
 | `nds_cpu` | The DS's main processor: 5,000 random instructions leave the same registers, flags and memory as in melonDS. `ROM2RUST_SEED` picks others |
 | `nds_calls` | The same as `calls` for a small DS cartridge: its functions match the original, twelve deliberate mistakes are caught, also in overlays that take turns at the same addresses. The recorder's DS instructions agree with that processor |
+| `psp_cpu` | The PSP's processor in `rom_files/psp.rs`: 6,000 random cases leave the same registers and memory as in PPSSPP, and so do 6,000 of its vector processor. Needs `psp-headless.exe` |
+| `psp_calls` | A small PSP program the whole way without Ghidra: loaded, translated, compared. Twelve deliberate mistakes are each noticed in the right function |
 | `drafts`, `runs` | Ports written without a model, and the automatic run with a made-up one |
 | `around`, `whole` | A small game goes the whole way and shows the pictures of the original; the last report |
 | `projects` | A new game project passes its tests and becomes an APK. It does not touch a connected device |

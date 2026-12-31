@@ -18,7 +18,7 @@ use crate::common::{Res, any_text, ending, plain, stem, tail, write_plain, write
 use crate::leash::{Out, Problem, Program as Run};
 use crate::lift::{self, Known, Program};
 use crate::source::re;
-use crate::{cmd, common, compare, json as python, leash, packed, roms};
+use crate::{cmd, common, compare, json as python, leash, packed, psp_calls, roms};
 
 /// Functions that one recorder does, one after the other.
 const PIECE: usize = 12;
@@ -31,6 +31,11 @@ pub const SYSTEM: &str = include_str!("../texts/rom_system.txt");
 /// Finished cards stay as they are.
 pub const RECORDER: u32 = 56;
 pub const TIMING: u32 = 1;
+
+/// The number that counts for the cards of this program.
+pub fn recorder(data: &Value) -> u32 {
+    if psp_calls::is_psp(data) { psp_calls::RECORDER } else { RECORDER }
+}
 
 /// What is known of one function of the ROM.
 #[derive(Clone, Debug, Default)]
@@ -712,6 +717,7 @@ fn rust_test(name: &str, krate: &str, module: &str, rom: &Path, base: u32, mine:
 
 /// Cards of a GBA or DS ROM can be compared with the ROM itself.
 pub fn from_rom(data: &Value, c: &Value) -> bool {
+    if c["recovered"] == true && psp_calls::is_psp(data) { return true }
     c["recovered"] == true && [".gba", ".agb", ".nds"].contains(&ending(Path::new(text(data, "source"))).as_str()) && Path::new(text(data, "root")).join("memory.tsv").is_file()
 }
 
@@ -846,6 +852,7 @@ fn records() -> Res<tempfile::TempDir> {
 
 /// Makes the records, the test and the stub of one card in `kept`. Returns {"compared", "not_compared", ...}.
 pub fn build(dest: &Path, data: &mut Value, c: &Value, project: &Path, kept: &Path) -> Res<Value> {
+    if psp_calls::is_psp(data) { return psp_calls::build(data, c, project, kept) }
     let (whole, tmp, names) = (whole(dest, data)?, records()?, strs(c, "defines"));
     let todo: Vec<u64> = whole.known.values().filter(|f| names.contains(&f.name) && f.odd().is_none()).map(|f| f.address).collect();
     let done = if todo.is_empty() { IndexMap::new() } else { record(&whole.rom, whole.base, &whole.known, &todo, tmp.path(), &whole.snapshot, RUNS, &|| false)? };
@@ -854,6 +861,7 @@ pub fn build(dest: &Path, data: &mut Value, c: &Value, project: &Path, kept: &Pa
 
 /// The same for many cards: the recorders get the functions of all of them at once, so the processor is never idle between two cards. Nothing in the project changes.
 pub fn several(dest: &Path, data: &mut Value, todo: &[Value], project: &Path, over: &(dyn Fn() -> bool + Sync)) -> Res<IndexMap<String, Value>> {
+    if psp_calls::is_psp(data) { return psp_calls::several(dest, data, todo, project, over) }
     let (whole, tmp) = (whole(dest, data)?, records()?);
     let names: HashSet<String> = todo.iter().flat_map(|c| strs(c, "defines")).collect();
     let wanted: Vec<u64> = whole.known.values().filter(|f| names.contains(&f.name) && f.odd().is_none()).map(|f| f.address).collect();
@@ -966,6 +974,7 @@ impl Drop for Exact {
 /// Give hardware literals a name without changing their width or value.
 #[path = "readable.rs"]
 mod readability;
+pub(crate) use readability::structured;
 
 pub fn readable(f: &Function, body: &str) -> String {
     let structured = readability::structured(body);
@@ -1053,6 +1062,7 @@ fn survey(rom: &Path, base: u32, known: &mut Functions, snapshot: &str, which: i
 }
 
 pub fn write_calls(data: &Value, project: &Path) -> Res<()> {
+    if psp_calls::is_psp(data) { return Ok(()) } // those ports call by address, through m
     let folder = PathBuf::from(text(data, "root"));
     let mut known = functions(&folder)?;
     for (a, bits) in data["hidden"].as_object().into_iter().flatten() {

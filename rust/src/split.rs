@@ -457,6 +457,7 @@ pub fn named(line: &str, known: &std::collections::BTreeMap<u64, String>) -> Str
 }
 
 pub(crate) mod ghidra;
+pub(crate) mod psp;
 
 /// Recovers pseudo-C from a readable binary with the installed Ghidra. Encrypted input is refused.
 pub fn decompile(binary: &Path, out: &Path, minutes: u64) -> Res<PathBuf> {
@@ -596,7 +597,8 @@ pub fn split_with_options(source: &Path, dest: Option<&Path>, budget: u64, with_
         split_from_source(&source, &unpacked, &dest, budget, false)?;
         return Ok(dest);
     }
-    let root = if source.is_file() { decompile(&source, &dest.join("recovered"), 60)? } else { source.clone() };
+    let recovered = dest.join("recovered");
+    let root = if !source.is_file() { source.clone() } else if psp::is_container(&source)? { psp::recover(&source, &recovered, 60)? } else { decompile(&source, &recovered, 60)? };
     let recovered = source.is_file();
     split_from_source(&source, &root, &dest, budget, recovered)?;
     Ok(dest)

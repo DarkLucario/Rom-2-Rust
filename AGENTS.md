@@ -32,7 +32,7 @@ When a check changes a pipeline milestone, update its status, evidence and revie
 1. Read `REPORT.md` in the project. `.\rom2rust work <project>\cards aside` lists why cards were set aside, the most common reason first.
 2. Take the reason that stops the most cards. Look at one or two of its functions in the original machine code until you know the cause.
 3. Repair the cause in the pipeline, never in a single card, and never with something that only fits this one game. Write a small test that failed before.
-4. Raise `RECORDER` in `rust/src/rom_calls.rs` by one. This is what gives the cards that were set aside another turn.
+4. Raise `RECORDER` in `rust/src/rom_calls.rs` by one, for PSP cards the one in `rust/src/psp_calls.rs`. This is what gives the cards that were set aside another turn.
 5. Test and build, see below.
 6. Give **the same `convert` command** again. Finished cards stay finished, only the ones that were set aside are done again.
 7. Compare the numbers from before and after, and tell the user both.

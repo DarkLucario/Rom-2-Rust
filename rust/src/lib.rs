@@ -46,6 +46,7 @@ pub mod packed;
 pub mod platforms;
 pub mod port;
 pub mod real;
+pub mod psp_calls;
 pub mod qa;
 pub mod record;
 pub mod relatives;
