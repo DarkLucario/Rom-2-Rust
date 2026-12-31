@@ -188,6 +188,10 @@ fn the_test_build_plays_by_frames_and_leaves_the_app_alone() {
     fs::write(copy.join("src/old.rs"), "old").unwrap();
     android_test::stage(&app, &copy, "arm64-v8a").unwrap();
     assert!(!copy.join("src/old.rs").exists() && read("build.ps1").contains("-t arm64-v8a "));
+    // Only the emulator's own kind of build is a quicker one, and by the environment, so that the settings of the app stay in its copy.
+    assert!(android_test::lighter("x86_64").contains(&("CARGO_PROFILE_RELEASE_LTO", "off")) && android_test::lighter("arm64-v8a").is_empty());
+    let release = |folder: &Path| fs::read_to_string(folder.join("Cargo.toml")).unwrap().split("[profile.release]").nth(1).unwrap().split("\n[").next().unwrap().to_owned();
+    assert!(release(&app) == release(&copy) && release(&app).contains("lto = true"));
     // An app that starts in another way is refused.
     let lib = fs::read_to_string(app.join("src/lib.rs")).unwrap();
     fs::write(app.join("src/lib.rs"), lib.replace("base::android::run", "mine::run")).unwrap();

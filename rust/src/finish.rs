@@ -810,7 +810,7 @@ pub fn android(project: &Path) -> Res<String> {
     if !Path::new(String::from_utf8_lossy(&root.out).trim()).join("lib").join("rustlib").join(TARGET).is_dir() {
         return Ok(String::new());
     }
-    let p = run("cargo", &cmd!["check", "--offline", "--lib", "--target", TARGET, "--target-dir", project.join("target").join("phone")], project, 900)?; // a folder of its own: it runs next to the normal build
+    let p = run("cargo", &cmd!["check", "--offline", "--lib", "--target", TARGET, "--target-dir", project.join("target").join("phone")], project, crate::batch::SLOWEST)?; // a folder of its own: it runs next to the normal build
     let said = String::from_utf8_lossy(&p.err).replace("\r\n", "\n");
     Ok(if p.code != 0 && OWN.is_match(&said) { said } else { String::new() })
 }
