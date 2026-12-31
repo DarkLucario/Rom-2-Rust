@@ -10,6 +10,7 @@ pub mod armv4t;
 pub mod ast;
 pub mod audio_drivers;
 pub mod batch;
+pub mod slim;
 pub mod bench;
 pub mod bytes;
 pub mod cards;

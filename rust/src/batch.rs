@@ -5,7 +5,7 @@
 //! completely right is taken out and handled on its own, exactly as in a run with one card at a time, so nothing is easier to pass here.
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -22,7 +22,7 @@ use crate::finish::{Proof, Results, android, compare_all, deep, fresh_constants,
 use crate::leash::{Out, Program, own_exe};
 use crate::runner::Card;
 use crate::source::re;
-use crate::{cards as work, cmd, json as python, kit, leash, rom_calls, stubs};
+use crate::{cards as work, cmd, json as python, kit, leash, rom_calls, slim, stubs};
 
 /// Comparisons at the same time; GB of memory that stay free for the rest of the PC; GB for each comparison.
 const MOST: usize = 10;
@@ -34,6 +34,8 @@ const BUILD: f64 = 4.0;
 const SAME: usize = 4;
 /// Cards in one build. Memory limits how many comparisons are written at the same time, not this: the project itself takes nearly all the time of a build, a card adds about a second.
 pub const ROUND: usize = 48;
+/// Seconds for one build. A PC that does other work too can be many times slower, and that is no reason to end a run.
+pub const SLOWEST: u64 = 7200;
 /// The program with the comparisons of all cards of a round.
 const TOGETHER: &str = "rom2rust_together";
 
@@ -264,14 +266,14 @@ fn widen(project: &Path, bad: &Bad, was: &IndexMap<String, String>, keep: &HashS
 
 /// {file: its errors}, and all that the compiler said about them.
 #[derive(Default)]
-struct Bad {
+pub struct Bad {
     files: IndexMap<String, String>,
     messages: Vec<Value>,
 }
 
 /// One build for all these tests: {test: program}, or what is wrong. They become parts of one program: each program holds the whole project, and
 /// putting that together once for every card takes more memory and time than all the rest.
-fn build(project: &Path, tests: &[String]) -> Res<Result<IndexMap<String, String>, Bad>> {
+pub fn build(project: &Path, tests: &[String]) -> Res<Result<IndexMap<String, String>, Bad>> {
     timed("build", || {
         let whole = project.join("tests").join(format!("{TOGETHER}.rs"));
         let one = tests.len() == 1;
@@ -279,7 +281,7 @@ fn build(project: &Path, tests: &[String]) -> Res<Result<IndexMap<String, String
             write_plain(&whole, &("// Written by the pipeline for one build.\n".to_owned() + &tests.iter().map(|t| format!("#[path = \"{t}.rs\"]\nmod {t};\n")).collect::<String>()))?;
         }
         let name = if one { &tests[0] } else { TOGETHER };
-        let p = leash::apart(&cmd![which("cargo").unwrap_or("cargo".into()), "test", "--no-run", "--offline", "--message-format=json", "--test", name], project, 1800);
+        let p = leash::apart(&cmd![which("cargo").unwrap_or("cargo".into()), "test", "--no-run", "--offline", "--message-format=json", "--test", name], project, SLOWEST);
         let _ = std::fs::remove_file(&whole);
         let p = p?;
         build_room(project, p.most_gb);
@@ -327,6 +329,11 @@ struct Round<'a> {
 }
 
 impl Round<'_> {
+    /// Where these cards are compiled: a port from a ROM does not need the finished ones for that.
+    fn place(&self, all: &IndexMap<String, Card>, left: &[String]) -> Res<PathBuf> {
+        if left.iter().all(|x| all[x].made["rom"] == true) { slim::make(self.dest, self.project, left) } else { Ok(self.project.into()) }
+    }
+
     /// Calls from other cards do not go to this port for now: its mistake is in how they fit together.
     fn part(&mut self, c: &Card) -> Res<()> {
         if c.made["rom"] == true { // rom_calls.rs calls by address, and the empty port takes and gives the same
@@ -360,12 +367,14 @@ impl Round<'_> {
         let (mut found, mut said, mut changed) = (IndexMap::<String, Results>::new(), String::new(), false);
         while !left.is_empty() {
             Now::at("Building", 0.0);
-            // The check for Android reads the same files, at the same time.
+            let at = self.place(all, &left)?;
+            // The check for Android reads the same files, at the same time if there is memory for both.
+            let both = free_memory().min(free_promise()) > build_room(&at, 0.0);
             let tests: Vec<String> = left.iter().map(|x| test_name(x)).collect();
             let step = std::thread::scope(|s| -> Res<Option<Bad>> {
-                let phone = s.spawn(|| android(project));
-                let phone_said = || phone.join().unwrap_or_else(|_| Err("The check for Android failed.".into()));
-                match build(project, &tests) {
+                let phone = both.then(|| s.spawn(|| android(&at)));
+                let phone_said = || phone.map_or_else(|| android(&at), |p| p.join().unwrap_or_else(|_| Err("The check for Android failed.".into())));
+                match build(&at, &tests) {
                     Ok(Ok(programs)) => {
                         let got = timed("compare", || compare_all(&programs, project, (self.busy)()));
                         Now::at("Finishing", 0.0);
@@ -374,7 +383,7 @@ impl Round<'_> {
                         Ok(None)
                     }
                     other => { // nothing may change under it
-                        let _ = phone_said();
+                        if both { let _ = phone_said(); }
                         other.map(|x| x.err())
                     }
                 }
@@ -441,7 +450,8 @@ impl Round<'_> {
         }
         while !left.is_empty() {
             if std::mem::take(&mut changed) { // what was checked must be exactly what stays
-                said = timed("Android", || android(project))?;
+                let at = self.place(all, &left)?;
+                said = timed("Android", || android(&at))?;
             }
             if said.is_empty() {
                 break;
