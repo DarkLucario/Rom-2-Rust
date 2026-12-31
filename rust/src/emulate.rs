@@ -1,5 +1,5 @@
 //! Plays the original GBA, DS, 3DS, PSP or PlayStation 2 game without a window: the same buttons give the same pictures, sound and save every time.
-//! Original Xbox games too, but there two runs are not equal (headless/xbox/README.md).
+//! Original Xbox games too (headless/xbox/README.md).
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
@@ -9,6 +9,8 @@ use crate::common::{Res, emulator};
 use crate::flame;
 use crate::leash::{Problem, Program};
 use crate::record;
+
+pub mod kept;
 
 const ENDINGS: &str = ".gba .nds .iso .cso .pbp .3ds .cci .cxi .3dsx .chd .zso .xiso";
 

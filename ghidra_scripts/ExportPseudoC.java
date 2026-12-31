@@ -1,5 +1,6 @@
 // Writes every recovered function as pseudo-C, one after the other. Used by rust/src/split.rs.
 // With a second argument "rom", functions that run into data are only named: in a ROM they are nearly always data read as code.
+// When the first argument ends in *, that stands for the name of the program: several can be read in one run. The file gets its ending .c when it is whole.
 // Then functions.tsv, next to the pseudo-C, says where each function is and how it takes its arguments: rust/src/rom_calls.rs runs them one by one.
 //@category Rom-2-Rust
 import ghidra.app.decompiler.*;
@@ -280,7 +281,8 @@ public class ExportPseudoC extends GhidraScript {
     public void run() throws Exception {
         DecompInterface decompiler = new DecompInterface();
         decompiler.setOptions(new DecompileOptions()); // the normal settings: show the values of constants
-        boolean rom = getScriptArgs().length > 1;
+        boolean rom = getScriptArgs().length > 1, each = getScriptArgs()[0].endsWith("*");
+        String target = each ? getScriptArgs()[0].substring(0, getScriptArgs()[0].length() - 1) + currentProgram.getName() + ".part" : getScriptArgs()[0];
         decompiler.openProgram(currentProgram);
         boolean incremental = getScriptArgs().length > 2;
         int reused = 0, inferred = 0;
@@ -292,7 +294,7 @@ public class ExportPseudoC extends GhidraScript {
         StringBuilder functions = new StringBuilder(), memory = new StringBuilder();
         File exact = rom ? new File(new File(getScriptArgs()[0]).getAbsoluteFile().getParentFile(), "pcode.tsv") : null;
         try (PrintWriter cache = incremental ? new PrintWriter(java.nio.file.Files.newBufferedWriter(directory.resolve(".functions.tsv"))) : null;
-             PrintWriter out = new PrintWriter(new OutputStreamWriter(new FileOutputStream(getScriptArgs()[0]), StandardCharsets.UTF_8));
+             PrintWriter out = new PrintWriter(new OutputStreamWriter(new FileOutputStream(target), StandardCharsets.UTF_8));
              PrintWriter ops = rom ? new PrintWriter(new BufferedWriter(new OutputStreamWriter(new FileOutputStream(exact), StandardCharsets.UTF_8))) : null) {
             if (rom) surroundings(ops);
             if (rom) for (Function f : currentProgram.getFunctionManager().getFunctions(true)) { // first settle the arguments of all, so that every call shows as many as the function takes
@@ -355,6 +357,7 @@ public class ExportPseudoC extends GhidraScript {
         } finally {
             decompiler.dispose();
         }
+        if (each) java.nio.file.Files.move(java.nio.file.Path.of(target), java.nio.file.Path.of(target.substring(0, target.length() - 5) + ".c"), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
         if (rom) java.nio.file.Files.write(directory.resolve("data-entries.tsv"), dataEntries);
         if (rom) java.nio.file.Files.write(directory.resolve("irq-tails.tsv"), irqTails);
         if (rom) java.nio.file.Files.writeString(new File(getScriptArgs()[0]).toPath().resolveSibling("functions.tsv"), functions);

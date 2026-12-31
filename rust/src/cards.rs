@@ -616,7 +616,7 @@ pub fn pick<'a>(data: &'a Value, status: &Value, group: &str) -> Option<&'a Valu
     let old = |v: &Value, k: &str, now: u32| v[k].as_u64().unwrap_or(0) < now as u64;
     let again = |k: &str, v: &Value| { // a newer pipeline may manage it
         let why = text(v, "reason");
-        let rom = kinds.get(k).is_some_and(|c| rom_calls::from_rom(data, c)) && old(v, "recorder", rom_calls::RECORDER);
+        let rom = kinds.get(k).is_some_and(|c| rom_calls::from_rom(data, c)) && old(v, "recorder", rom_calls::recorder(data));
         why.starts_with(BETTER) && (rom || old(v, "kit", compare::KIT)) || [STUCK, WAITING, REST].iter().any(|x| why.starts_with(x)) && (rom || old(v, "ask", compare::ASK))
     };
     let mut settled: HashSet<&str> = status.as_object().into_iter().flatten().filter(|(k, v)| ["done", "blocked", "partial", "unused"].contains(&text(v, "state")) && !again(k, v)).map(|(k, _)| k.as_str()).collect();
@@ -760,5 +760,5 @@ pub fn inputs(dest: &Path, c: &Value) -> Res<String> {
 /// Is this card's comparison there, written by this pipeline and with the present rules for its inputs?
 pub fn written(dest: &Path, made: &Value, c: &Value) -> bool {
     if made["refresh_for_playback"] == true { return false; }
-    made["ask"] == compare::ASK && dest.join(DATA).join("compare").join(id(c)).join("stub.rs").is_file() && (made.get("rom").is_some() || inputs(dest, c).is_ok_and(|x| made["rules"] == kit::rules(&x).as_str()))
+    made["ask"] == compare::ASK && dest.join(DATA).join("compare").join(id(c)).join("stub.rs").is_file() && (if made.get("rom").is_some() { made["recorder"] == rom_calls::RECORDER } else { inputs(dest, c).is_ok_and(|x| made["rules"] == kit::rules(&x).as_str()) })
 }

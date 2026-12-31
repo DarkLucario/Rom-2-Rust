@@ -223,7 +223,7 @@ fn around_rom(root: &Path, project: &Path) -> Res<String> {
         ("console/screen/lut.rs", base.join("rom").join("screen").join("lut.rs")),
         ("console/screen/profile.rs", base.join("rom").join("screen").join("profile.rs")),
         ("console/picture.rs", base.join("gba").join("picture.rs")),
-        ("console/sound.rs", base.join("gba").join("sound.rs")),
+        ("console/sound.rs", base.join("rom").join("sound.rs")),
         ("bin/headless.rs", base.join("rom").join("headless.rs")),
     ] {
         let (to, mut text) = (src.join(to), any_text(&from)?);

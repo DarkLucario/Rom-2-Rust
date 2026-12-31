@@ -108,11 +108,23 @@ struct Coverage {
     card_of: HashMap<u64, String>,
     regions: Vec<(u32, u32)>,
     other: HashSet<String>,
+    /// The code of the verified functions, both ends included.
+    code: Vec<(u32, u32)>,
+    /// Data of which only its neighbours told what it is. A longer game can take such a guess back.
+    guessed: Vec<(u32, u32)>,
+    /// Data that is the same as in the ROM, but nobody knows what it is.
+    exact: Vec<(u32, u32)>,
+    /// The pieces between those of which it is known.
+    known: Vec<(u32, u32)>,
 }
 impl Coverage {
     fn check(&self, new: &Self) -> Res<()> {
         for (a, n) in &self.entries {
             let Some(next) = new.entries.get(a) else {
+                // Part of a larger function that is verified as a whole now, such as a case of its `switch`.
+                if new.code.iter().any(|(lo, hi)| (*lo as u64..=*hi as u64).contains(a)) {
+                    continue;
+                }
                 return Err(format!(
                     "Analysis upgrade rejected. Lost verified coverage at {a:08x}"
                 ));
@@ -134,16 +146,12 @@ impl Coverage {
         }
         for &(a, b) in &self.regions {
             let mut at = a;
-            for &(lo, hi) in &new.regions {
-                if lo > at || at >= b {
-                    break;
-                }
-                at = at.max(hi)
-            }
-            if at < b {
-                return Err(format!(
-                    "Analysis upgrade rejected. Lost verified data at {at:08x}"
-                ));
+            let end = |all: &[(u32, u32)], at: u32| all.iter().filter(|x| x.0 <= at && at < x.1).map(|x| x.1).max();
+            while at < b {
+                at = end(&new.regions, at)
+                    .or_else(|| end(&new.known, at))
+                    .or_else(|| Some(end(&self.guessed, at)?.min(end(&new.exact, at)?)))
+                    .ok_or_else(|| format!("Analysis upgrade rejected. Lost verified data at {at:08x}"))?;
             }
         }
         Ok(())
@@ -151,9 +159,11 @@ impl Coverage {
 }
 fn coverage(data: &Value, status: &Value) -> Res<Coverage> {
     let mut out = Coverage::default();
+    let known = rom_calls::functions(Path::new(text(data, "root"))).unwrap_or_default(); // none: every entry has to be there itself
     for c in cards::cards(data) {
         let k = id(c);
-        if cards::state(status, k) != "done" {
+        let exact = cards::file(c).starts_with("data/") && text(&status[k], "part").starts_with("Nobody knows yet what ");
+        if cards::state(status, k) != "done" && !exact {
             continue;
         }
         let made = &data["generated"][k];
@@ -165,18 +175,30 @@ fn coverage(data: &Value, status: &Value) -> Res<Coverage> {
                 .and_then(|x| x.0.split_once(" to "))
                 .ok_or("Missing verified data range")?;
             let addr = |v: &str| u32::from_str_radix(v, 16).map_err(|e| e.to_string());
-            out.regions.push((addr(span.0)?, addr(span.1)?));
+            let place = (addr(span.0)?, addr(span.1)?);
+            if exact { out.exact.push(place) } else { out.regions.push(place) }
         } else if !list(made, "addresses").is_empty() {
             for a in list(made, "addresses") {
                 let addr = a.as_u64().ok_or("Invalid verified address")?;
                 out.entries.insert(addr, made["coverage"].as_u64().unwrap_or(0));
                 out.card_of.insert(addr, k.to_owned());
+                if let Some(f) = known.get(&addr) {
+                    out.code.extend(rom_data::ranges(&f.ranges)?);
+                }
             }
         } else if status[k]["proven"] == true {
             out.other.insert(text(c, "sha256").to_owned());
         }
     }
     out.regions.sort_unstable();
+    for row in any_text(&Path::new(text(data, "root")).join("pieces.tsv")).unwrap_or_default().lines() {
+        let part: Vec<&str> = row.split('\t').collect();
+        if let [from, to, kind, _, _, why] = part[..]
+            && let (Ok(a), Ok(b)) = (u32::from_str_radix(from, 16), u32::from_str_radix(to, 16)) {
+            if ["stands in ", "has the habits "].iter().any(|x| why.starts_with(x)) { out.guessed.push((a, b)); }
+            if kind != "unknown" && out.exact.iter().any(|x| x.0 <= a && b <= x.1) { out.known.push((a, b)); }
+        }
+    }
     Ok(out)
 }
 
@@ -791,6 +813,50 @@ mod tests {
         let mut missing = old.clone();
         missing.entries.remove(&0x0800_2000);
         assert!(old.check(&missing).is_err());
+    }
+    /// Metroid Fusion: a longer game showed that a piece is no table, as its neighbours are.
+    #[test]
+    fn a_guess_about_data_can_be_taken_back() {
+        let old = Coverage { regions: vec![(0x100, 0x300)], guessed: vec![(0x180, 0x1c0), (0x1c0, 0x200)], ..Default::default() };
+        let new = |exact| Coverage { regions: vec![(0x100, 0x180), (0x200, 0x300)], exact, ..Default::default() };
+        old.check(&new(vec![(0x180, 0x200)])).unwrap();
+        // Its bytes have to be the same as in the ROM.
+        for exact in [vec![], vec![(0x180, 0x1f0)]] { assert!(old.check(&new(exact)).is_err()); }
+        // A piece in between of which it is still known is not lost, guess or not.
+        let known = Coverage { known: vec![(0x180, 0x1c0)], ..new(vec![(0x180, 0x200)]) };
+        Coverage { guessed: vec![(0x1c0, 0x200)], ..old.clone() }.check(&known).unwrap();
+        // The program itself showed what it was.
+        let seen = Coverage { guessed: vec![(0x180, 0x1c0)], ..old };
+        assert!(seen.check(&new(vec![(0x180, 0x200)])).unwrap_err().contains("000001c0"));
+    }
+    #[test]
+    fn coverage_tells_guesses_from_evidence() {
+        let t = tempfile::tempdir().unwrap();
+        fs::create_dir(t.path().join("data")).unwrap();
+        for (name, span) in [("a", "00000100 to 00000200"), ("b", "00000200 to 00000300"), ("c", "00000300 to 00000400")] {
+            fs::write(t.path().join(format!("data/{name}.c")), format!("ROM {span}, 256 bytes")).unwrap();
+        }
+        fs::write(t.path().join("pieces.tsv"), "00000100\t00000200\ttable\t0\t-\tstands in the same column of a table as others that are known\n00000200\t00000300\ttable\t0\t-\tread by the program\n00000300\t00000400\ttable\t0\t-\tread by the program\n").unwrap();
+        let card = |n: &str| json!({"id": n, "kind": "data", "recovered": true, "file": format!("data/{n}.c")});
+        let data = json!({"root": t.path(), "cards": [card("a"), card("b"), card("c")]});
+        let got = coverage(&data, &json!({"a": {"state": "done"}, "b": {"state": "partial", "part": "Nobody knows yet what 9 of the 256 bytes are"}, "c": {"state": "partial", "part": "x is not the same as the ROM"}})).unwrap();
+        assert_eq!((got.regions, got.exact, got.guessed, got.known), (vec![(0x100, 0x200)], vec![(0x200, 0x300)], vec![(0x100, 0x200)], vec![(0x200, 0x300)]));
+    }
+    /// A case of a `switch` was taken for a function, until the recovery saw the whole table of the function around it.
+    #[test]
+    fn an_entry_inside_a_verified_function_is_not_lost() {
+        let old = Coverage {
+            entries: HashMap::from([(0x0801_0220, 54), (0x0801_0fe0, 54)]),
+            ..Default::default()
+        };
+        let mut new = Coverage {
+            entries: HashMap::from([(0x0801_0220, 54)]),
+            code: vec![(0x0801_0220, 0x0801_0331), (0x0801_0fe0, 0x0801_104f)],
+            ..Default::default()
+        };
+        old.check(&new).unwrap();
+        new.code[1].0 += 2;
+        assert!(old.check(&new).is_err());
     }
     #[test]
     fn split_card_does_not_compare_different_card_averages() {

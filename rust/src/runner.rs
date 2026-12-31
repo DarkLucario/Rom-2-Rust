@@ -24,7 +24,7 @@ use crate::models::{self, Question, Silent};
 use crate::port::{Bodies, FORBIDDEN, Port, Where, code_in, is_file, mask, num, past_the_end, spans, str_of};
 use crate::source::re;
 use crate::split::{all_words, strip};
-use crate::{cmd, history, json as python, rom_calls};
+use crate::{cmd, history, json as python, rom_calls, slim};
 
 /// Slower, thinks first: for what the first one could not do.
 pub const SECOND: &str = "Qwen3.8-27B-TurboFCFusion-735-882-Here-Uncen-NEO-CODER-MAX-MTP-Q4_K_M";
@@ -401,21 +401,28 @@ impl Card {
         self.good.len() == self.port.line.len()
     }
 
+    /// Where this card is compiled: a port from a ROM does not need the finished ones for that.
+    fn place(&self) -> Res<PathBuf> {
+        if self.made["rom"] == true { slim::make(&self.dest, &self.project, std::slice::from_ref(&self.cid)) } else { Ok(self.project.clone()) }
+    }
+
     /// Compiles and compares what is written so far: what does not compile, and how the rest differs. What does not compile is left out, so the rest can be compared.
     fn try_it(&mut self) -> Fit<(Wrong, Wrong)> {
         let _turn = Turn::take(&self.dest)?;
         let (mut broken, name, test) = (Wrong::new(), file_name(&self.file), test_name(&self.cid));
         let cargo = which("cargo").unwrap_or("cargo".into());
+        let mut at = self.project.clone();
         for turn in 0..16 {
             let (text, places) = self.port.text_without(&broken);
             if any_text(&self.file).ok().as_ref() != Some(&text) {
                 write_plain(&self.file, &text)?;
             }
             // Some errors only show up in the real build, such as a shift by too much or a division by zero.
-            let mut p = leash::apart(&cmd![&cargo, "check", "--lib", "--offline", "--message-format=json"], &self.project, 900)?;
+            at = self.place()?;
+            let mut p = leash::apart(&cmd![&cargo, "check", "--lib", "--offline", "--message-format=json"], &at, batch::SLOWEST)?;
             if p.code == 0 {
-                restore(&self.dest, &self.cid, &self.project)?;
-                p = leash::apart(&cmd![&cargo, "test", "--no-run", "--test", &test, "--offline", "--message-format=json"], &self.project, 900)?;
+                restore(&self.dest, &self.cid, &at)?;
+                p = leash::apart(&cmd![&cargo, "test", "--no-run", "--test", &test, "--offline", "--message-format=json"], &at, batch::SLOWEST)?;
             }
             if p.code == 0 {
                 break;
@@ -439,15 +446,15 @@ impl Card {
             }
             broken.extend(found.into_iter().map(|(k, v)| (k, format!("It does not compile:\n{}", head(&v[..v.len().min(4)].join("\n"), 3500)))));
         }
-        restore(&self.dest, &self.cid, &self.project)?;
-        let p = leash::apart(&cmd![&cargo, "test", "--offline", "--test", &test, "--no-run", "--message-format=json"], &self.project, 900)?;
+        restore(&self.dest, &self.cid, &at)?;
+        let p = leash::apart(&cmd![&cargo, "test", "--offline", "--test", &test, "--no-run", "--message-format=json"], &at, batch::SLOWEST)?;
         let built = messages(&p.out);
         if p.code != 0 {
             let errors: String = built.iter().filter(|x| x["reason"] == "compiler-message" && x["message"]["level"] == "error").map(|x| str_of(&x["message"], "rendered")).collect();
             return Err(Trouble::Broken(if errors.is_empty() { leash::lines(&p.err) } else { errors }));
         }
         let exe = built.iter().find(|x| x["target"]["name"] == test.as_str() && x["executable"].is_string()).and_then(|x| x["executable"].as_str()).ok_or_else(|| Trouble::Broken("The comparison has no test program.".into()))?;
-        let results = compare_all(&IndexMap::from([(test.clone(), exe.to_owned())]), &self.project, false)?.swap_remove(&test).unwrap_or_default();
+        let results = compare_all(&IndexMap::from([(test.clone(), exe.to_owned())]), &at, false)?.swap_remove(&test).unwrap_or_default();
         let differs = self.differences(&results, &broken);
         Ok((broken, differs))
     }
@@ -713,6 +720,7 @@ fn clear_old(project: &Path, most: u64, say: &Say) -> Fit<()> {
 
 fn guard(dest: &Path, project: &Path, say: &Say) -> Fit<()> {
     clear_old(project, BUILT, say)?;
+    clear_old(&slim::folder(project), BUILT, say)?;
     let free = free_disk(project);
     if free < FREE {
         return Err(Trouble::Stop(format!("Only {:.0} GB is free on this drive. Make room, then start the run again.", free as f64 / (1u64 << 30) as f64)));
@@ -899,7 +907,8 @@ fn alone(run: &Run, cid: &str, model: &str, ask: &Ask, tries: i64, minutes: f64)
     let until = Instant::now() + Duration::from_secs_f64(minutes * 60.0);
     for again in 0..3 {
         let mut card = Card::new(dest, cid, project)?;
-        let system = if card.port.rom { rom_calls::system(rom_calls::of_nds(&load(dest)?.0)) } else { SYSTEM.into() };
+        let data = load(dest)?.0;
+        let system = if crate::psp_calls::is_psp(&data) { crate::psp_calls::SYSTEM.into() } else if card.port.rom { rom_calls::system(rom_calls::of_nds(&data)) } else { SYSTEM.into() };
         let mut go = || -> Fit<End> {
             let whole = again == 0 && card.draft(say)?;
             if !whole && model == NONE {
@@ -908,8 +917,14 @@ fn alone(run: &Run, cid: &str, model: &str, ask: &Ask, tries: i64, minutes: f64)
             if !whole && !card.work(ask, &system, model, tries, until, say)? {
                 return Ok(End::Failed);
             }
+            let mut proof = None;
+            if card.made["rom"] == true { // the same comparison as in a round, in a small copy
+                card.save()?;
+                let mut one = IndexMap::from([(cid.to_owned(), Card::new(dest, cid, project)?)]);
+                proof = batch::compare(dest, &mut one, &[cid.to_owned()], project, &|| false)?.0.swap_remove(cid);
+            }
             write_plain(&card.file, &card.port.text().0)?;
-            say(&format!("  {}", finish::finish(dest, cid, &[], None, None, None)?.split('\n').next().unwrap()));
+            say(&format!("  {}", finish::finish(dest, cid, &[], None, None, proof.as_ref())?.split('\n').next().unwrap()));
             Ok(End::Done)
         };
         match go() {
@@ -1151,7 +1166,8 @@ fn every_card(dest: &Path, project: &Path, models: &[String], o: &Options, ask: 
         } else if o.cards > 0 && counts.all() + left.len() >= o.cards && left.is_empty() {
             return Ok(format!("{} cards were asked for.", o.cards));
         } else if next.is_none() && again.is_empty() && left.is_empty() {
-            return Ok("No cards are left.".into());
+            let wrong = slim::check_whole(project, &tell)?;
+            return if wrong.is_empty() { Ok("No cards are left.".into()) } else { Err(Trouble::Stop(format!("The Rust project does not compile as a whole:\n{}", head(&wrong, 1500)))) };
         }
         guard(dest, project, &tell)?;
         let mut singles: Vec<(String, &str, i64)> = vec![];
@@ -1184,7 +1200,9 @@ fn every_card(dest: &Path, project: &Path, models: &[String], o: &Options, ask: 
                     let (data, status) = load(dest)?;
                     let later = batch::choose(&data, &as_done(status, whole.iter()), &o.group, count);
                     if later.len() > 1 {
-                        *next.borrow_mut() = Some(Ahead::new(dest, data, later, project, batch::workers(o.at_once, batch::ROOM + batch::build_room(project, 0.0))));
+                        let rom = data["generated"].as_object().is_some_and(|x| x.values().any(|v| v["rom"] == true));
+                        let at = if rom { slim::folder(project) } else { project.into() };
+                        *next.borrow_mut() = Some(Ahead::new(dest, data, later, project, batch::workers(o.at_once, batch::ROOM + batch::build_room(&at, 0.0))));
                     }
                     Ok(())
                 };

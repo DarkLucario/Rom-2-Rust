@@ -1,5 +1,9 @@
 # <img src="assets/rom2rust-logo.svg" alt="Rom-2-Rust logo" width="32" height="32" align="absmiddle"> Rom-2-Rust
 
+![Version](https://img.shields.io/badge/version-0.8-blue)
+![License](https://img.shields.io/badge/license-MIT-green)
+<a href="https://buymeacoffee.com/darklucario"><img src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black" alt="Buy Me a Coffee"></a>
+
 Turns a program into Rust in small pieces, and checks each piece against the original. It never changes the original and never decrypts anything.
 No games are included. Use only games that you may use.
 
@@ -59,7 +63,7 @@ In the [flame map](PIPELINE.html#build), select **Latest GBA recovery** to see p
 ## Set up
 
 Windows only. You need Rust, Visual Studio's C++ tools with the Windows SDK, an Android NDK (for clang), and Java with [Ghidra](https://github.com/NationalSecurityAgency/ghidra) in `tools/ghidra`.
-The Rust target for Android: `rustup target add aarch64-linux-android`. For the app also the Android SDK and `cargo install cargo-ndk`.
+The Rust target for Android: `rustup target add aarch64-linux-android`, and for the test in an emulator `rustup target add x86_64-linux-android`. For the app also the Android SDK and `cargo install cargo-ndk`.
 
 ```powershell
 git clone https://github.com/DarkLucario/Rom-2-Rust
@@ -93,7 +97,9 @@ run      do all of that by itself with the local models, card after card
 work ... data   carry over every table (graphics, text, maps, statistics) without a model, and prove each byte
 game     make the Android app that the ported game code runs in   -> a new project
 android  create an Android app from an existing GBA conversion   -> a new project
+android-test  the last check of an app: play it in an Android emulator, against the PC and the original   -> android-test/run-*/report.html
 widescreen  list what to change so the port fills the whole screen   -> WIDESCREEN.md in your Rust project
+pokemon  companion on the second screen, battle hints, alerts and helpers for a Pokemon game
 qa       the last step: test the whole program against the original, see below
 ```
 
@@ -115,7 +121,7 @@ uses a folder of its own (`%TEMP%/rom2rust-cargo`, with copies of the crates the
 For C projects a run starts with the smallest category on the progress map and does all of it before it goes on to the next one. Cards that are set aside do not hold it up, and code
 for the screen, sound and input always comes last. `--group Item` takes only the cards of one block on the progress map, `--group blocked` only those that were set aside and may work with a newer pipeline. A card the model cannot do waits for a run with a second one (`--models FIRST,SECOND`).
 `--models none` uses no model at all, and what is left over waits for a run with a model. It does several cards at once (`rust/src/batch.rs`): their comparisons are
-written at the same time, and then all of them are compiled into one test program. What does not match yet goes into the next build together with other cards.
+written at the same time, and then all of them are compiled into one test program. What does not match yet goes into the next build together with other cards. A port from a ROM is built in a small copy (`target/rom2rust-round`) that holds only the cards of that build, so a round stays as fast at the end of a big game as at its start. The whole project is compiled once, after the last card.
   Finished files import only the names that they use, which makes that build several times faster. When such a file does not compile that way, it gets all names back.
 The compiler's reading of a C file is used for all cards of that file in a round, and what nobody needs from it (the numbers inside long tables) is dropped while it is read.
 How many depends on the free memory: about 1 GB for each, and 2.5 GB stay free. With less than that it waits. `--at-once N` sets the most, `--at-once 1` does one after the other.
@@ -196,6 +202,11 @@ The app has save states in five slots, and holding L2 goes back in time (`consol
 that line, and a game without the mark has no states. States also load after a restart, but only in the same build of the app; the game's own save file stays across builds. What a game
 keeps outside its variables goes into `more()` in `src/gba_links.rs`
 (or gets its room from `c_globals::room(size, align, 0)`; room 1 is for tables that never change, and a state does not have it), and what holds only a part of an address is put right in `again()`.
+
+`console_base/nds/` is the beginning of the same for the Nintendo DS: both processors, memory, interrupts, timers, copying, touch screen, clock, save chip and the 2D pictures of both screens.
+`convert` does not use it yet. Still missing: 3D, sound, and running the ported functions in place of the main processor's code. `cargo test --test nds_console` compares it with melonDS
+on a small test cartridge and on random pictures. `ROM2RUST_SEED=7` tries other pictures, `ROM2RUST_KEEP=FOLDER` keeps those that differ.
+`ROM2RUST_GAME=game.nds` plays a game of your own beside melonDS and says which pictures melonDS does not show, and what the console still lacks for it. Add `-- --nocapture a_game` to read it.
 
 A port from a ROM gets `console_base/rom/` instead: `src/console/` with screen, sound, interrupts, timers, all kinds of copies and the EEPROM, and a program that plays without a window. It takes
 the same options and writes the same files as `rom2rust emulate`, so the two runs can be compared picture by picture:
@@ -321,6 +332,21 @@ functions start; two Ghidra scripts carry that out. Things to know:
 - `NOT CODE` in the result marks data that looked like a function. Notes about the ROM are at the top of `recovered.c`.
 - Functions that are only reached through a computed address can be missing. Without the original C there is no automatic comparison: check against an emulator.
 
+`rom2rust split game.iso` opens a PSP disc (`.iso`, `.cso`) or a homebrew's `EBOOT.PBP`. `rust/src/split/psp.rs` takes the main program and all modules off it, and Ghidra
+recovers each one, about a minute for a module. A stopped run goes on where it was. The main program gets the addresses that it has on the console, so they fit a memory dump of `emulate --ram`.
+Modules all get the same made-up address, 09000000. Many modules carry copies of the same library: `recovered/shared.tsv` names the copies, and only the first gets a card.
+"The same" is about the code. The tables that it reads can still differ between modules. Encrypted programs are left out, never decrypted.
+
+PSP cards are compared with the original machine code, and `rom2rust run` and `work` handle them like GBA cards. `rom_files/psp.rs` runs one original function at a time and then the port, with the same
+invented memory and arguments. Both must make the same calls, give the same answer and leave the same memory. `rust/src/psp_calls.rs` loads the program, finds out from the instructions what each
+function takes and gives, writes a first port of it, and looks for inputs that reach all of its code. What it cannot do yet:
+- The vector processor (VFPU) is part of the comparison. `vrcp`, `vrsq`, `vsqrt`, `vsin`, `vcos`, `vasin`, `vexp2`, `vlog2` and `vrot` are calculated, where the PSP has tables: the last bits can differ from the console.
+  Random numbers (`vrnd`) and a few combinations that no compiler makes are not known, and functions with them are set aside.
+- For some functions no input is found that runs to its end, mostly because they follow long chains of pointers. These are set aside too, with the reason.
+- A function can count as done although some of its code was never reached. Those below 90% are under `low` in `.rom2rust/cards.json`.
+- Only single functions are compared. A call gets an invented answer, and nothing runs the whole port yet.
+- What a function gives on the stack to another one, behind the first eight arguments, is not looked at.
+
 ## Widescreen
 
 ```powershell
@@ -333,6 +359,44 @@ that platform, the checks, and the files and lines of the original where the scr
 - Port exactly first, then widen. `wide::extra()` is 0 in comparison tests, so they still check the original behaviour.
 - `rom2rust game` projects already draw as wide as the display. Screens that are not converted yet ask for the original width.
 - `rom2rust game` draws 2D only. For 3D ports there are steps and tested camera functions, but the renderer is still up to the port.
+
+## The finished app in an emulator
+
+```powershell
+rom2rust android-test PROJECT --input keys.txt --frames 3000
+```
+
+The last check for every console whose conversion ends in an app from `game_base/`. `convert` runs it by itself after it has built the APK, and `REPORT.md` has the result. It builds a test version for x86_64 in `PROJECT/android-test/`, starts an Android emulator
+without a window, and plays the same button script in the app, in the port on the PC and in the original. The app for players (ARM64) is not touched and has nothing of the test in it.
+
+- Buttons go by the game's own frame number, inside the app (`rust/texts/emulator_test.rs`). A slow emulator gives the same pictures as a fast one.
+- Every frame is compared by its hash, and the chosen ones pixel by pixel. An app that shows more at the sides is compared in the middle, so look at the sides in the report yourself.
+- Every sample of the sound is compared with the PC's.
+- Then the save and a restart with it, a save from far into the game if you give one, the home button and back, every on-screen control with real touches, and crash messages in Android's log.
+- It says PASSED only when all of that was tested. What a script did not reach, or a console cannot do yet, is `not tested`.
+
+[INSTRUCTIONS.md](INSTRUCTIONS.md#test-the-app-in-an-emulator) has the options and the limits.
+
+## Pokemon games
+
+```powershell
+rom2rust pokemon ANDROID_PROJECT
+```
+
+It adds what the original game does not have. `convert` and `android` make a plain app, and `convert` then runs this by itself for a Pokemon game it knows.
+
+- **On the second display** of a device with two (or over the picture, from the quick menu): party, battle, bag, wild Pokemon here, types and switches. Touch or buttons.
+- **On the map**: small HP bars and the steps a Repel has left. **In a battle**: how well each move does, who is best to send in, and the chance of each ball.
+- **Alerts** for shiny Pokemon and new kinds. **Helpers**: heal, quick hatch, turbo A, no low HP beep, Mirage Island, no poison on the map.
+
+| Project | What is read | State |
+|---|---|---|
+| App of an Emerald ROM (USA) | the original's memory | played on the PC |
+| App of a FireRed, LeafGreen, Ruby or Sapphire ROM | the same | the places in memory are not checked yet. A wrong one shows nothing, because every Pokemon has a checksum |
+| Port of pokeemerald-expansion | its own functions | played on the PC. Also has the PC anywhere and a second try at a lost trainer battle |
+
+A port of the source also gets the features in `pokemon_files/source/` (always run, followers, DexNav, level cap, Nuzlocke, free flight, goals and more). They need changes
+in the game's own functions. `POKEMON.md` in the project lists them, and the command ticks off what it finds. Files in `src/pokemon/` are replaced by newer ones, unless you changed them.
 
 ## Where to change what
 
@@ -359,6 +423,7 @@ that platform, the checks, and the files and lines of the original where the scr
 | The random inputs, and how results are compared | `compare_engine/engine.c` |
 | The same for a GBA ROM: what is tried and written down | `rom_engine/record.c`, `rust/src/rom_calls.rs` |
 | The GBA's memory and the check in the Rust project | `rom_files/gba.rs` |
+| The same for PSP programs | `rust/src/psp_calls.rs`, `rom_files/psp.rs`, the guide for models: `rust/texts/psp_system.txt` |
 | The Android game base that `rom2rust game` copies | `game_base/` (its README explains each file) |
 | The GBA around a ported game, and its app | `console_base/`, `rust/src/console.rs` |
 | The search for crashes in the whole game | `rust/src/swarm.rs`, and what one game does: `game_base/examples/swarm.rs` |
@@ -366,8 +431,10 @@ that platform, the checks, and the files and lines of the original where the scr
 | A platform's picture size, and which widescreen steps it gets | `screen`, `shape`, `wide` in `platforms.json` |
 | The widescreen steps, and how the places are found | `rust/src/widescreen.rs` |
 | Widescreen functions that are copied into projects | `widescreen_files/wide.rs` |
+| What Pokemon games get: pages, hints, alerts, helpers | `pokemon_files/`. How it gets into a project: `rust/src/pokemon.rs` |
 | Gamepad support that is copied into projects | `controller_files/` |
 | Values from the real game for the comparison | `rust/src/real.rs` |
+| The test of an app in an Android emulator | `rust/src/android_test.rs` and its folder: the device, the comparison, the test build, the report. What runs inside the app: `rust/texts/emulator_test.rs` |
 | How the original GBA, DS, 3DS, PSP or PlayStation 2 game is played | `rust/src/emulate.rs`. The emulators: `headless/` |
 | How ROMs are recognized, and names from related ones | `rust/src/relatives.rs` |
 | Memory of the original and the port side by side | `rust/src/memory.rs`, addresses of unchanged games: `rom_files/places.json` |
@@ -511,6 +578,8 @@ The first line runs all tests, in ten to fifteen minutes. The second runs only o
 | `calls`, `recovered` | The same for a small GBA ROM that it builds itself, and what Ghidra finds in small GBA, DS, 3DS, NES and Genesis ROMs |
 | `nds_cpu` | The DS's main processor: 5,000 random instructions leave the same registers, flags and memory as in melonDS. `ROM2RUST_SEED` picks others |
 | `nds_calls` | The same as `calls` for a small DS cartridge: its functions match the original, twelve deliberate mistakes are caught, also in overlays that take turns at the same addresses. The recorder's DS instructions agree with that processor |
+| `psp_cpu` | The PSP's processor in `rom_files/psp.rs`: 6,000 random cases leave the same registers and memory as in PPSSPP, and so do 6,000 of its vector processor. Needs `psp-headless.exe` |
+| `psp_calls` | A small PSP program the whole way without Ghidra: loaded, translated, compared. Twelve deliberate mistakes are each noticed in the right function |
 | `drafts`, `runs` | Ports written without a model, and the automatic run with a made-up one |
 | `around`, `whole` | A small game goes the whole way and shows the pictures of the original; the last report |
 | `projects` | A new game project passes its tests and becomes an APK. It does not touch a connected device |

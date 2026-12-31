@@ -1,8 +1,8 @@
 rom2rust COMMAND
 
 A ROM, everything at once
-  convert ROM_OR_ZIP [FOLDER] [--models FIRST,SECOND] [--no-apk]
-                                             replay gameplay.json when present and build an ARM64 APK unless skipped
+  convert ROM_OR_ZIP [FOLDER] [--models FIRST,SECOND] [--no-apk] [--apk-anyway] [--no-apk-test]
+                                             replay gameplay.json when present, build an ARM64 APK and test it in an Android emulator, unless skipped
                                              GBA: unpack, cut into cards, write and compare the Rust, take over the data, add the console, play it against the original, and write REPORT.md. Without a model unless you name one. The same command goes on after a stop
 
 Any program
@@ -12,7 +12,7 @@ Any program
   identify ROM [ROMS_OR_FOLDERS ...]         GBA, DS or Game Boy: is it an unchanged game, which known ROM is it made from, and which names its functions get from that one
   platforms                                  list what can be recognised
   split SOURCE_OR_BINARY [WORK_FOLDER] [--with-native]
-                                             cut it into small cards (GBA, DS, 3DS, NES, Genesis ROMs, APK/AAB; --with-native runs Ghidra on app .so libs)
+                                             cut it into small cards (GBA, DS, 3DS, NES, Genesis ROMs, PSP discs, APK/AAB; --with-native runs Ghidra on app .so libs)
   work FOLDER [show ID | verify ID [RUST_PROJECT] | done ID | block ID REASON | data RUST_PROJECT | report | aside | again | changed | map]
                                              progress, the next card, finish or block one, what was really done, why cards are set aside, open those again, which originals changed, a map of all cards
   original FOLDER CARD_ID RUST_PROJECT [COMPILER_OPTIONS]
@@ -21,6 +21,8 @@ Any program
                                              do the cards by itself (--models none: without a model), compare each, and set aside what they cannot do
   android-refresh CONVERSION APP_FOLDER     refresh unmodified ROM Android templates
   android CONVERSION NEW_FOLDER              create an ARM64 Android app from a converted GBA project
+  android-test PROJECT [APP] [--input BUTTONS.txt] [--input-after BUTTONS.txt] [--late SAVE.sav --input-late BUTTONS.txt] [--frames N] [--at 60,600] [--pc FOLDER] [--original FOLDER] [--abi arm64-v8a] [--avd NAME] [--screen 1080x1920]
+                                             the last check of any app from game_base: a test build in an Android emulator without a window, against the PC version and the original, picture by picture and sample by sample, with touch, home, save and restart. One report page. convert runs it by itself
   game NEW_FOLDER                            start an Android game: widescreen picture, sound, touch, controller, saves
   console RUST_PROJECT                       put the GBA around a ported game: screen, copying, clock, save chip, controller. Run it again after new ports
   swarm RUST_PROJECT [COPIES] [FRAMES] [FIRST_SEED] [AT_ONCE]
@@ -30,6 +32,7 @@ Any program
   qa RUST_PROJECT                            the last step: pictures against the original, random play, every event. Writes QA.md
   widescreen RUST_PROJECT [SOURCE_OR_WORK_FOLDER] [PLATFORM]
                                              steps and places to change so the port fills the whole screen
+  pokemon ANDROID_PROJECT                    companion on the second screen, battle hints, alerts and helpers for a Pokemon game
   controller RUST_PROJECT                    add gamepad support only
   history PROJECT [on]                       every finished card as a snapshot you can go back to (Git, only on this PC)
   emulate ROM --frames N [--input BUTTONS.txt] [--at 60,600] [--every N] [--ram] [--save SAVE] [--clock SECONDS] [--out FOLDER]

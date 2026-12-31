@@ -77,6 +77,21 @@ class Cartridge(Case):
         a, b = (self.play(self.rom, 200, script, "--every", 50, "--ram", out=name) for name in "ab")
         self.assertEqual(len(self.same(a, b)), 4 * 8 + 4)
 
+    def test_what_is_left_below_the_stack(self):
+        out = self.play(self.rom, 30, "", "--at", "30", "--ram", "--watch")
+        memory, left = ((out / f"000030.{name}.bin").read_bytes() for name in ("iwram", "leftover"))
+        self.assertEqual(len(left), len(memory))
+        kept = [i for i in range(len(left)) if left[i] == 1]
+        self.assertTrue(0x7E00 < kept[0] and kept[-1] < 0x7F00, kept)
+        at = memory.index(b"\xD0" * 16)
+        self.assertEqual(left[at:at + 16], b"\1" * 16)
+        self.assertFalse(any(left[0x100:0x208]))  # the game's own numbers
+        out = self.play(self.rom, 30, "10 SELECT+START\n", "--at", "30", "--ram", "--watch")  # it stands still in the middle of a function
+        memory, left = ((out / f"000030.{name}.bin").read_bytes() for name in ("iwram", "leftover"))
+        at = memory.index(b"\x5A\0\0\0\xA7\0\0\0")
+        self.assertEqual(left[at:at + 12], b"\0" * 4 + b"\2" * 8)  # its own number, and two registers
+        self.assertFalse((self.play(self.rom, 5, "", "--at", "5", "--ram") / "000005.leftover.bin").exists())
+
     def test_saves_and_text_from_the_game(self):
         out = self.play(self.rom, 30, "10 A\n", "--at", "5,30", "--ram")
         self.assertEqual((out / "000005.sav").read_bytes(), b"\xFF" * 0x20000)

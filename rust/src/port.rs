@@ -199,7 +199,7 @@ impl Port {
         }
         parts.push(Part::Text(stub[at..].into()));
         let Part::Text(head) = parts[0].clone() else { unreachable!() };
-        let rom = head.contains("use crate::gba::");
+        let rom = head.contains("use crate::gba::") || head.contains("use crate::psp::");
         Port {
             parts, line, bodies: Bodies::new(), extra: Bodies::new(), rom,
             globals: GLOBALS.captures_iter(&head).map(|m| (m[1].into(), m[2].into())).collect(),

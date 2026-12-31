@@ -16,6 +16,7 @@ It is the "original" side of the last step of Rom-2-Rust: the same button presse
 | `--clock SECONDS` | The cartridge clock at the start, in seconds since 1970. It runs with the frames, not with the PC |
 | `--bios FILE` | A real BIOS instead of mGBA's replacement. The start-up logo is skipped either way |
 | `--no-sound` | No `sound.wav` |
+| `--raw-sound` | `sound.wav` has the pairs exactly as the console mixes them, 32,768 in a second, without mGBA's own filter. For comparing with a converted ROM |
 | `--hear 1234AB` | Only these sound channels: 1 and 2 tones, 3 wave, 4 noise, A and B samples. For comparing a port's sound channel by channel |
 | `--always AT:MASK=VALUE` | Before every frame, set these bits of a byte in the game's memory, all in hexadecimal. `03005044+14:7=3` means: 14 after the place that the pointer at 03005044 holds. For settings that save time, such as a game's own instant text speed. Up to 32 times |
 | `--follow NAME=AT:SIZE` | Write to `memory.tsv` how these bytes change, frame by frame. `money=03005D8C+490:4` means: 4 bytes, 490 after the place that the pointer at 03005D8C holds, wherever it moves. Up to 64 times |
@@ -43,6 +44,7 @@ Frames count from 1. Names: A B SELECT START RIGHT LEFT UP DOWN R L.
 | `memory.tsv` | With `--follow`: frame, name, offset, bytes. First all of it, then only what is new. The offset `-`: it is not there any more |
 | `000600.png`, `000600.sav` | Picture and save at a checkpoint. No `.sav` when the game has not used one yet |
 | `000600.ewram.bin`, `iwram`, `io`, `palette`, `vram`, `oam` | Memory at a checkpoint, with `--ram` |
+| `000600.leftover.bin` | With `--ram` and `--watch` (or `--writes`): for each byte of `iwram`, 1 when it was on a stack and the stack pointer is above it again, 2 when it belongs to a register that a function has pushed and not yet taken back |
 | `end.sav` | The save at the end |
 | `sound.wav` | Stereo, 16 bits, 32768 Hz |
 | `watch.tsv` | With `--watch`: first address, end, uses, the instruction that read it first (1: DMA). Uses, added up: 1 read, 2 background tiles, 4 background map, 8 sprite tiles, 10 colours, 20 sound, 40 sprite positions, 80 other hardware, 100 memory, 200 DMA (hexadecimal). A good guess, no proof: `watch.h` says how |
