@@ -126,6 +126,8 @@ C++ uses the ROM runner's round size. Here each unit is one source file and may 
 
 The runner reserves 2.5 GiB for other programs when scheduling workers. Each parallel worker and its Clang processes share a Windows job limit of at most 3 GiB. After an allocation failure the runner can retry that unit alone, using up to 8 GiB within the same available memory budget.
 
+Ghidra waits for memory too: for its heap (2 GB, or what `GHIDRA_HEADLESS_MAXMEM` says), 1 GB for the rest of it, and the 2.5 GB that stay free. After half an hour it gives up and says how much is missing. If other programs take the memory while it runs, it starts once more.
+
 The project keeps up to 3 GiB of compressed Clang listings in `cards\.rom2rust\cpp-ast`. A retry checks the compiler, flags, source and preprocessed headers before reuse. A cache hit still runs the current Rust translator. See `REPORT.md` for worker and cache counts.
 
 ## 7. A game of which you only have the ROM
