@@ -9,10 +9,6 @@ For Azahar/Citra source trees with Android JNI, new conversions use the [Android
 
 No games are included. Use only games that you may use.
 
-<p align="center">
-  <img src="assets/ai-meme.png" alt="I used AI to destroy AI." width="480">
-</p>
-
 On Windows, double-click **[Rom-2-Rust.cmd](Rom-2-Rust.cmd)** after the release build. Choose a GBA file or ZIP, check the destination and start conversion. **Open existing project** loads the ROM from a project folder. The launcher runs the local pipeline with models off. Closing the window during a run minimizes it. Open the report after the run to check playback.
 
 **New here? [INSTRUCTIONS.md](INSTRUCTIONS.md) goes through everything step by step, with a small game to try.**
