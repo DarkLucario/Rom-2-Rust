@@ -166,6 +166,9 @@ fn main() {
     }
     if args.first().is_some_and(|a| a == "--probe") { // a helper process of the comparison
         let done = std::thread::Builder::new().stack_size(2_000_000).spawn(move || compare::probe_here(&args[1..])).map(|t| t.join());
+        if let Ok(Ok(Err(message))) = &done {
+            eprintln!("{message}");
+        }
         std::process::exit(if matches!(done, Ok(Ok(Ok(())))) { 0 } else { 1 });
     }
     if args.first().is_some_and(|a| a == "--kits") { // a helper process that writes comparisons

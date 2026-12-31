@@ -317,7 +317,7 @@ pub fn probe_here(args: &[OsString]) -> Res<()> {
     unsafe {
         let library = LoadLibraryW(name.as_ptr());
         if library.is_null() {
-            return Err(format!("{} cannot be loaded: {}", dll.display(), std::io::Error::last_os_error()));
+            return Err(format!("comparison DLL could not load: {}", std::io::Error::last_os_error()));
         }
         macro_rules! get {
             ($name:literal, $t:ty) => { std::mem::transmute::<unsafe extern "system" fn() -> isize, $t>(GetProcAddress(library, concat!($name, "\0").as_ptr()).ok_or(concat!($name, " is missing"))?) };
@@ -367,6 +367,7 @@ fn probe(dll: &Path, work: &Path, which: i64, more: &str) -> (Got, Option<Value>
     let took = began.elapsed().as_secs_f64();
     let done = match p {
         Ok(p) if p.code == 3 => return fail(slow, PROBE_SECONDS as f64 + 1.0), // its own watchdog
+        Ok(p) if which < 0 && p.code == 1 && !p.err.is_empty() => return fail(leash::lines(&p.err), took),
         Ok(p) if p.code != 0 => return fail(format!("the comparison itself fell over, error {:#x}", p.code), took),
         Ok(p) => p,
         Err(Problem::TooSlow) => return fail(slow, PROBE_SECONDS as f64 + 1.0),
@@ -870,7 +871,9 @@ pub fn build<'a>(job: &Job, unit: &Unit<'a>, wanted: &HashSet<String>, beside: &
     // Each branch of the original reports itself with a call: count them for every function.
     re!(MARK, r"(?m)^([0-9a-f]+) \S+\s+__sanitizer_cov_trace_pc\b");
     re!(START, r"(?m)^([0-9a-f]+) [tT] (\S+)");
-    re!(LOST, r"unresolved external symbol (\w+)");
+    // Only plain C identifiers can be function stubs. A dotted data symbol
+    // must never be truncated to the enclosing function's name.
+    re!(LOST, r"unresolved external symbol (\w+)(?:\s|$)");
     let number = |x: &str| i64::from_str_radix(x, 16).unwrap_or(0);
     let text = sections(&raw).iter().find(|x| x.1.starts_with(b".text\0")).map(|x| x.2).ok_or("The compiled original has no code.")?;
     let mut marks: Vec<i64> = MARK.captures_iter(&output(&cmd![tool("llvm-objdump.exe"), "-r", &shim_obj], root, 120)?.text).map(|m| number(&m[1]) + 4).collect();
@@ -938,7 +941,10 @@ pub fn build<'a>(job: &Job, unit: &Unit<'a>, wanted: &HashSet<String>, beside: &
         got
     };
     let mut first = each(workers, who.len() + 1, |i| if i == 0 { probe(job.dll, work, -1, &json!(counts).to_string()) } else { (try_one(i - 1, cases[i - 1]), None) });
-    let layout = first.remove(0).1;
+    let (report, layout) = first.remove(0);
+    if layout.is_none() && !report.fell.is_empty() {
+        return Err(format!("Cannot read C type layout: {}", report.fell.trim()));
+    }
     let mut found: Vec<Got> = first.into_iter().map(|x| x.0).collect();
     let limit = PROBE_SECONDS as f64;
     let slow: Vec<usize> = (0..found.len()).filter(|i| found[*i].said.is_none() && found[*i].took > limit && cases[*i] > DEVICE_CASES).collect(); // it works on a lot of memory: fewer inputs also tell a lot

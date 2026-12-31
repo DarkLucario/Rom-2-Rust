@@ -26,6 +26,8 @@ const STACK: u32 = 0x0300_7F00;
 /// The pseudo-C calls the return address so. Games only put it into error messages.
 #[allow(non_upper_case_globals)]
 pub const in_lr: u32 = 0x0FF1;
+/// So long a save chip of the kind EEPROM needs to keep 8 bytes. mGBA has the same.
+pub const KEEPING: u64 = 115_000;
 
 /// Any whole number, so that addresses and values need no casts.
 pub trait Word: Copy {
@@ -70,7 +72,8 @@ pub trait Beside: Send {
     fn comes_through(&self, _m: &Gba) -> bool { false }
     /// A save chip of the kind EEPROM: bits go in all at once, and come out one by one.
     fn save_in(&mut self, bits: &[u8]);
-    fn save_out(&mut self) -> u32;
+    /// None: nothing was asked, so it only says whether it is ready.
+    fn save_out(&mut self) -> Option<u32>;
     /// A save chip in the 0x0E/0x0F region (SRAM or Flash). None/false keeps default memory access.
     fn save_read(&self, _a: u32) -> Option<u32> { None }
     fn save_write(&mut self, _a: u32, _v: u8) -> bool { false }
@@ -137,6 +140,8 @@ pub struct Gba {
     serving: u32,
     /// The save chip is an EEPROM, so nothing is where other chips would be.
     serial: bool,
+    /// Until then such a chip is busy with what it was given to keep, and says 0.
+    keeping: u64,
     pointed: Cell<bool>,
     rom: Vec<u8>,
     /// Only the DS: the parts of the program, with their addresses. They are in `memory` too, where they can change.
@@ -249,7 +254,7 @@ impl Gba {
             let n = rom.len().min(EWRAM);
             memory[..n].copy_from_slice(&rom[..n]);
         }
-        Gba { arm7: Arm7::default(), trace: None, links: None, trace_frame: 1, trace_function: 0, recent: [0; 16], cursor: 0, beside: None, clock: Cell::new(0), next: u64::MAX, serving: 0, serial: false, pointed: Cell::new(false), rom: if in_ram { Vec::new() } else { rom }, parts, overlays: Vec::new(), memory, sp: STACK, back: None, flags: 0, kept: [0; 13], ported, thumb: |_| None, cpu_copies: Default::default(), copied_code: Vec::new(), hardware: None, test: None }
+        Gba { arm7: Arm7::default(), trace: None, links: None, trace_frame: 1, trace_function: 0, recent: [0; 16], cursor: 0, beside: None, clock: Cell::new(0), next: u64::MAX, serving: 0, keeping: 0, serial: false, pointed: Cell::new(false), rom: if in_ram { Vec::new() } else { rom }, parts, overlays: Vec::new(), memory, sp: STACK, back: None, flags: 0, kept: [0; 13], ported, thumb: |_| None, cpu_copies: Default::default(), copied_code: Vec::new(), hardware: None, test: None }
     }
 
     /// 16 bits that say how slow the memory is. Every instruction asks for them, so it is the shortest way there.
@@ -460,12 +465,12 @@ impl Gba {
     }
 
     fn load(&self, a: u32, size: u32) -> u32 {
-        let a = a & !(size - 1);
+        let a = if !NDS && a >> 24 >= 14 { a } else { a & !(size - 1) }; // the save chip gets all bits of the address
         self.arm7_data(a,size,true);
         if !NDS && size == 4 && (0x0800_0000..0x0E00_0000).contains(&a) { self.arm7.word.set(self.quiet32(a)); }
         if let Some(b) = &self.beside {
             if a >> 24 == 13 {
-                return 1; // the save chip is ready
+                return (self.began() >= self.keeping) as u32; // whether the save chip is ready
             }
             if a >> 24 >= 14 {
                 if self.serial {
@@ -527,10 +532,12 @@ impl Gba {
                 self.wrong("The port never ends: it reads memory over and over.".into());
             }
             if is_hardware(p) && !(NDS && a & !15 == 0x0400_00E0) { // the DS has room there for numbers to fill memory with: nothing changes it
-                let n = look.polled.entry(a).or_insert(0);
-                *n += 1;
-                if *n > 32 {
-                    v = mix(a, *n);
+                if look.polled.len() < 64 || look.polled.contains_key(&a) { // as many as in record.c
+                    let n = look.polled.entry(a).or_insert(0);
+                    *n += 1;
+                    if *n > 32 {
+                        v = mix(a, *n);
+                    }
                 }
             }
             for q in p..p + wide {
@@ -609,7 +616,9 @@ impl Gba {
             }
         }
         let Some(mut p) = place(a) else {
-            if self.test.is_some() {
+            if self.test.as_ref().is_some_and(|t| !NDS && (8..14).contains(&(a >> 24)) && t.expects() == 1) {
+                self.check_hardware(a, size, if size == 4 { v } else { v & ((1 << (size * 8)) - 1) });
+            } else if self.test.is_some() {
                 self.wrong(format!("The port writes 0x{v:x} to 0x{a:08x}. Nothing can be written there."));
             }
             return;
@@ -738,7 +747,7 @@ impl Gba {
         let (src0, dst0, step_from, step_to) = (*from, *to, control >> 7 & 3, control >> 5 & 3);
         let start = self.clock.get();
         let chip = self.beside.is_some();
-        let mut bits = Vec::new();
+        let (mut bits, mut last) = (Vec::new(), start); // when the last bit of the data came. One more ends it
         let timed = chip && self.arm7.width != 0;
         let (began, told) = (self.arm7.began, self.told());
         let data = self.arm7.data.get();
@@ -778,13 +787,14 @@ impl Gba {
                 } else { sequential };
             }
             let was_dma = if timed { self.arm7.dma.replace(true) } else { false };
-            let v = if chip && *from >> 24 == 13 { self.beside.as_mut().unwrap().save_out() } else { self.load(*from, size) };
-            if chip && *to >> 24 == 13 { bits.push(v as u8 & 1) } else { self.store(*to, v, size) }
+            let v = if chip && *from >> 24 == 13 { self.beside.as_mut().unwrap().save_out().unwrap_or((self.clock.get() >= self.keeping) as u32) } else { self.load(*from, size) };
+            if chip && *to >> 24 == 13 { bits.push(v as u8 & 1); if index + 2 == n { last = self.clock.get(); } } else { self.store(*to, v, size) }
             if timed { self.arm7.dma.set(was_dma); }
             *from = from.wrapping_add(step(control >> 7));
             *to = to.wrapping_add(step(control >> 5));
         }
         if !bits.is_empty() {
+            if matches!(bits.len(), 73 | 81) { self.keeping = last + KEEPING; }
             self.beside.as_mut().unwrap().save_in(&bits);
         }
         if chip && matches!(dst0 >> 24, 2 | 3) && n > 0 {
@@ -1253,6 +1263,45 @@ impl Gba {
         function
     }
 
+    /// The stack below this is thrown away, and it goes on at `to`, in the middle of the function that called with this stack pointer.
+    pub fn leap(&mut self, sp: u32, to: u32, set: u32, registers: [u32; 13]) -> ! {
+        if self.test.is_some() {
+            self.expected(5, &format!("goes on in the middle of a function, at 0x{to:08x},"));
+            let t = self.test.as_mut().unwrap();
+            let (stack, at, sets) = (t.next(), t.next(), t.next());
+            let want: [u32; 13] = std::array::from_fn(|_| t.next());
+            if at != to || !self.equal(stack, sp) {
+                self.wrong(format!("The port goes on at 0x{to:08x} with the stack pointer 0x{sp:x}, the original at 0x{at:08x} with 0x{stack:x}."));
+            }
+            for i in (0..13).filter(|i| sets >> i & 1 != 0) {
+                if !self.equal(want[i], registers[i]) {
+                    self.wrong(format!("The port goes on at 0x{to:08x} with 0x{:x} in register r{i}, the original with 0x{:x}.", registers[i], want[i]));
+                }
+            }
+            let own = self.test.as_mut().unwrap().ranges();
+            self.check_written(own);
+            resume_unwind(Box::new(Stop));
+        }
+        resume_unwind(Box::new(Leap { sp: Some(sp), to, set, registers }))
+    }
+
+    /// `reach`, from a function that others `leap` back into. Then this gives the place and the registers.
+    pub fn reach_or_land<const N: usize>(&mut self, sp: u32, function: u32, registers: [u32; N], takes: fn(u32) -> &'static [(bool, u8, u8)]) -> Result<u64, (u32, u32, [u32; 13])> {
+        let (stack, kept, parent, map) = (self.sp, self.kept, self.trace_function, self.arm7.exec_map.get());
+        catch_unwind(AssertUnwindSafe(|| self.reach(sp, function, registers, takes))).map_err(|e| match e.downcast::<Leap>() {
+            Ok(l) if l.sp.is_none_or(|x| x == sp) => {
+                (self.sp, self.kept, self.trace_function, self.back) = (stack, kept, parent, None);
+                self.pointed.set(false);
+                self.arm7.exec_map.set(map);
+                (l.to, l.set, l.registers)
+            }
+            Ok(l) => resume_unwind(l),
+            Err(e) => resume_unwind(e),
+        })
+    }
+
+    pub fn nowhere(&self, to: u32) -> usize { panic!("Nothing is known at 0x{to:08x}, where the program goes on after it threw a part of the stack away.") }
+
     /// Call a function with all registers. `takes` (from rom_calls) tells which of them, and what on the stack, are its arguments.
     pub fn reach<const N: usize>(&mut self, sp: u32, function: u32, registers: [u32; N], takes: fn(u32) -> &'static [(bool, u8, u8)]) -> u64 {
         let a = function & !1;
@@ -1406,6 +1455,26 @@ impl Gba {
                     if a(0) >> bit & 1 != 0 { self.memory[from..to].fill(0); }
                 }
                 self.store(0x0400_0000, 0x80, 2); // the picture is off
+                let mut put = |r: u32, v: u32| self.store(0x0400_0000 + r, v, 2);
+                if a(0) >> 5 & 1 != 0 { // the link cable
+                    put(0x128, 0);
+                    put(0x134, 0x8000);
+                    for r in [0x12A, 0x140, 0x150, 0x152, 0x154, 0x156] { put(r, 0); }
+                }
+                if a(0) >> 6 & 1 != 0 { // sound
+                    for r in [0x60, 0x62, 0x64, 0x68, 0x6C, 0x70, 0x72, 0x74, 0x78, 0x7C, 0x80, 0x82, 0x84] { put(r, 0); }
+                    put(0x88, 0x200);
+                    for r in (0x90..0xA0).step_by(2) { put(r, 0); }
+                }
+                if a(0) >> 7 & 1 != 0 { // everything else
+                    put(4, 0);
+                    for r in (8..0x56).step_by(2) { put(r, if matches!(r, 0x20 | 0x26 | 0x30 | 0x36) { 0x100 } else { 0 }); }
+                    for r in (0xB0..0xE0).step_by(2).chain((0x100..0x110).step_by(2)) { put(r, 0); }
+                    put(0x200, 0);
+                    put(0x202, 0xFFFF);
+                    put(0x204, 0);
+                    put(0x208, 0);
+                }
             }
             2 | 3 if self.beside.is_some() => {
                 // Halt/Stop do not return a value. The interrupted loop can
@@ -1500,6 +1569,8 @@ impl Gba {
         for i in 0..count { self.arm7_step(at + i * 4, false, 0xE1A0_0000, 0); }
         at + count * 4
     }
+    /// One that reads several words in a row (`ldm`), even when it is only one: mGBA counts the first of them shorter. From the cartridge that makes a difference.
+    fn bios_several(&mut self, at: u32) { self.arm7_step(at, false, 0xE8B0_0008, 0); }
     /// One that reads (or writes) so many words at this address.
     fn bios_words(&mut self, at: u32, a: u32, count: u32, read: bool) -> u32 {
         self.arm7_step(at, false, 0xE1A0_0000, 0);
@@ -1622,7 +1693,7 @@ impl Gba {
                 let more = (to as i32) < end as i32;
                 let mut at = first + 1;
                 if !fill {
-                    self.bios_steps(AT + at * 4, 1);
+                    self.bios_several(AT + at * 4);
                     if more { for (i, v) in v.iter_mut().enumerate() { *v = self.load(from + i as u32 * 4, 4); } from += 32; }
                     at += 1;
                 }
@@ -1647,7 +1718,7 @@ impl Gba {
             let mut v = 0;
             // Where the copying goes round: compare, read (not when filling), write, and back.
             let (first, last) = match (fill, words) {
-                (true, true) => { self.bios_steps(AT + 32, 2); v = self.load(from, 4); from += 4; (10, 13) }
+                (true, true) => { self.bios_steps(AT + 32, 1); self.bios_several(AT + 36); v = self.load(from, 4); from += 4; (10, 13) }
                 (true, false) => { self.bios_steps(AT + 56, 4); v = self.load(from, 2); (18, 21) }
                 (false, true) => { self.bios_steps(AT + 96, 1); (25, 29) }
                 (false, false) => { self.bios_steps(AT + 120, 1); (31, 35) }
@@ -1657,7 +1728,7 @@ impl Gba {
                 let more = (to as i32) < end as i32;
                 let mut at = first + 1;
                 if !fill {
-                    self.bios_steps(AT + at * 4, 1);
+                    if words { self.bios_several(AT + at * 4) } else { self.bios_steps(AT + at * 4, 1); }
                     if more { v = self.load(from, size); from += size; }
                     at += 1;
                 }
@@ -1926,10 +1997,19 @@ struct Look {
 
 struct Stop;
 
+/// Someone takes back an older stack pointer and goes on in the middle of the function that kept it: an object that removes itself while a list of objects is worked off.
+/// It passes all functions in between, as the original does. In a test the record says it, and the port's own stack pointer is not in it.
+/// `set`: one bit for each register that was set on the way. The others are as before.
+struct Leap { sp: Option<u32>, to: u32, set: u32, registers: [u32; 13] }
+
 impl Replay {
     fn next(&mut self) -> u32 {
         self.at += 4;
         u32::from_le_bytes(self.data[self.at - 4..self.at].try_into().unwrap())
+    }
+    /// The kind of what comes next, without going on.
+    fn expects(&self) -> u32 {
+        u32::from_le_bytes(self.data[self.at..self.at + 4].try_into().unwrap())
     }
     fn ranges(&mut self) -> Vec<(u32, u8)> {
         let mut out = Vec::new();
@@ -1997,6 +2077,7 @@ impl Gba {
         let next = match got {
             1 => format!("writes 0x{:x} to the hardware register 0x{:08x}", { t.at += 8; t.next() }, { t.at -= 12; t.next() }),
             2 => format!("calls {}", Gba::name(t.next())),
+            5 => format!("goes on in the middle of a function, at 0x{:08x}", { t.next(); t.next() }),
             _ => "is finished".into(),
         };
         t.at = at;
@@ -2006,7 +2087,9 @@ impl Gba {
     fn check_hardware(&mut self, a: u32, size: u32, v: u32) {
         self.expected(1, &format!("writes 0x{v:x} to the hardware register 0x{a:08x}"));
         let t = self.test.as_mut().unwrap();
-        t.look.borrow_mut().polled.remove(&a);
+        let mut look = t.look.borrow_mut();
+        if look.polled.len() < 64 || look.polled.contains_key(&a) { look.polled.insert(a, 0); }
+        drop(look);
         let (wa, ws, wv) = (t.next(), t.next(), t.next());
         if (wa, ws) != (a, size) || !self.equal(wv, v) {
             self.wrong(format!("The port writes 0x{v:x} ({size} bytes) to the hardware register 0x{a:08x} where the original writes 0x{wv:x} ({ws} bytes) to 0x{wa:08x}."));
@@ -2019,10 +2102,13 @@ impl Gba {
         self.expected(2, &format!("calls {}({})", Gba::name(a), list(arguments)));
         let t = self.test.as_mut().unwrap();
         let target = t.next();
-        if target != a {
+        // It can name the little jump in front of that function (`ldr r3,[constant]; bx r3`), when nobody knew the function itself.
+        let through = target != a && target > 255 && self.real(target) & !1 == a;
+        self.pointed.set(false);
+        if target != a && !through {
             self.wrong(format!("The port calls {}({}) where the original calls {}.", Gba::name(a), list(arguments), Gba::name(target)));
         }
-        let own = t.ranges();
+        let own = self.test.as_mut().unwrap().ranges();
         self.check_written(own);
         let t = self.test.as_mut().unwrap();
         let (n, counts) = (t.next(), t.next());
@@ -2079,6 +2165,13 @@ impl Gba {
         self.flags = r3 & 15;
         for i in (0..13).filter(|i| a > 255 && r3 >> (4 + i) & 1 != 0) {
             self.kept[i] = self.test.as_mut().unwrap().next();
+        }
+        if a > 255 && r3 >> 20 & 1 != 0 { // it did not come back to the place after the call
+            let t = self.test.as_mut().unwrap();
+            let (to, set) = (t.next(), t.next());
+            let mut registers: [u32; 13] = std::array::from_fn(|_| t.next());
+            for v in &mut registers { if t.on_stack(*v) { *v = t.mine(*v).unwrap_or(*v); } }
+            resume_unwind(Box::new(Leap { sp: None, to, set, registers }));
         }
         let t = self.test.as_mut().unwrap();
         if t.on_stack(r0) {

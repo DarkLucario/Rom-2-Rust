@@ -87,6 +87,7 @@ pub fn steady(text: &str) -> String {
     });
     static OTHER: LazyLock<Vec<(regex::Regex, &str)>> = LazyLock::new(|| {
         [(r"(?m)^\d\d-\d\d \d\d:\d\d +Only [\d.]+ GB of memory is free\. Waiting until other programs need less\.\n", ""), // that is about this PC, not about the command
+            (r"(?m)^ +Only [\d.]+ GB of memory is free\. Ghidra waits for [\d.]+ GB\.\n", ""),
             (r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d)?(\.\d+)?([+-]\d\d:\d\d)?", "TIME"), (r"(?m)^\d\d-\d\d \d\d:\d\d", "TIME"), (r"(?m)^[0-9a-f]{7}  TIME", "SNAPSHOT  TIME"), (r"count: \d+, size: [\d.]+", "count"),
             (r"rom2rust-\w+", "TEMP"), (r"(?m)^ +(Blocking waiting for|Locking) .*\n", ""), (r"thread 'main' \(\d+\)", "thread 'main' (N)"), (r"finished in [\d.]+s", "finished"), (r"\b[\d.]+ min\b", "N min"), (r"\b\d+ s\b", "N s"),
             (r"\b[\d.]+ hours\b", "N hours"), (r#""(at|seconds|pid|recorder)": ?[\d.e-]+"#, "\"$1\":N")].map(|(a, b)| (regex::Regex::new(a).unwrap(), b)).into()

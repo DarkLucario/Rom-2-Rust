@@ -325,9 +325,15 @@ pub fn join_ports(path: &Path, ported: &Ported) -> Res<()> {
         let (have, back) = head.map_or((vec![], String::new()), |h| (types_of(&h[2]), h.get(3).map_or("", |x| x.as_str()).to_owned()));
         let mut given: Vec<String> = given.into_iter().map(str::to_owned).collect();
         if given.len() == wants.len() && given.len() == have.len() { // one file says `s8 Index();` and the function itself is a u8: C turns one into the other
-            for ((x, a), b) in given.iter_mut().zip(&have).zip(wants).filter(|((_, a), b)| a != b && is_number(a) && is_number(b)) {
-                let _ = a;
-                *x += &format!(" as {b}");
+            for ((x, a), b) in given.iter_mut().zip(&have).zip(wants).filter(|((_, a), b)| a != b) {
+                if is_number(a) && is_number(b) {
+                    *x += &format!(" as {b}");
+                } else if (a == "*const core::ffi::c_void" && b.starts_with("*const "))
+                    || (a == "*mut core::ffi::c_void" && b.starts_with("*mut "))
+                {
+                    // A forward declaration may be opaque in the caller's translation unit.
+                    *x += ".cast()";
+                }
             }
         }
         format!("    crate::{module}::{}({}){}", ident(name), given.join(", "), if back != *gives && is_number(&back) && is_number(gives) { format!(" as {back}") } else { String::new() })
@@ -337,7 +343,7 @@ pub fn join_ports(path: &Path, ported: &Ported) -> Res<()> {
 
 /// The opposite of join_ports, for a port that is taken out.
 pub fn part_ports(path: &Path, module: &str, exports: &Items) -> Res<()> {
-    re!(AS, " as [iu][0-9]+");
+    re!(AS, r" as [iu][0-9]+|\.cast\(\)");
     let text = any_text(path)?;
     if !text.contains(&format!("crate::{module}::")) {
         return Ok(());
@@ -439,6 +445,20 @@ pub fn add_items(path: &Path, items: &Items) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opaque_pointer_wrapper_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c_calls.rs");
+        let stub = "\n// ITEM read\npub unsafe extern \"C-unwind\" fn read(arg0: *const core::ffi::c_void) -> i32 {\n    panic!(\"read is not ported yet\") // PORT read(arg0)\n}\n// END\n";
+        std::fs::write(&path, stub).unwrap();
+        std::fs::write(dir.path().join("port_a.rs"), "pub unsafe extern \"C-unwind\" fn read(buf: *const Buffer) -> i32 { 0 }\n").unwrap();
+        let ports = [("read".into(), ("port_a".into(), "read".into()))].into_iter().collect();
+        join_ports(&path, &ports).unwrap();
+        assert!(any_text(&path).unwrap().contains("crate::port_a::read(arg0.cast())"));
+        part_ports(&path, "port_a", &items("read", "read".into())).unwrap();
+        assert_eq!(any_text(&path).unwrap(), stub);
+    }
 
     fn items(name: &str, text: String) -> Items {
         [(name.into(), text)].into_iter().collect()
