@@ -13,7 +13,7 @@ use crate::leash::{Out, Program, own_exe, step_back};
 use crate::source::re;
 use crate::{cmd, flame, relatives};
 
-const USAGE: &str = "convert ROM_OR_SOURCE [FOLDER] [--models FIRST,SECOND] [--cards N] [--no-apk]";
+const USAGE: &str = "convert ROM_OR_SOURCE [FOLDER] [--models FIRST,SECOND] [--cards N] [--no-apk] [--no-apk-test]";
 mod analysis;
 mod gameplay;
 mod probe;
@@ -209,7 +209,7 @@ fn step(root: &Path, exe: &Path, name: &str, args: Vec<OsString>, folder: &Path)
 }
 
 /// Manufacture a separate app. Preserve edited projects and use a stable package id.
-fn apk(root: &Path, p: &Places) -> Res<String> {
+fn apk(root: &Path, p: &Places) -> Res<(String, PathBuf)> {
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(fs::read(&p.rom).map_err(|e| e.to_string())?);
     let name = format!(
@@ -232,6 +232,12 @@ fn apk(root: &Path, p: &Places) -> Res<String> {
     if let Err(reason) = crate::game::refresh_android(&p.folder, &app) {
         eprintln!("Android template refresh skipped: {reason}");
     }
+    if crate::pokemon::knows(&p.rom) {
+        match crate::pokemon::install(root, &app) {
+            Ok(done) => println!("{done}"),
+            Err(reason) => eprintln!("Companion skipped: {reason}"),
+        }
+    }
     step(
         root,
         Path::new("powershell.exe"),
@@ -250,10 +256,7 @@ fn apk(root: &Path, p: &Places) -> Res<String> {
     if !file.is_file() {
         return Err("APK output missing".into());
     }
-    Ok(format!(
-        "Private ARM64 debug-signed APK: {}",
-        file.display()
-    ))
+    Ok((format!("Private ARM64 debug-signed APK: {}", file.display()), app))
 }
 
 fn verify(root: &Path, exe: &Path, p: &Places, models: &OsString) -> Res<gameplay::Outcome> {
@@ -358,7 +361,7 @@ fn convert_source(root: &Path, source: &Path, folder: Option<&Path>, models: &Os
     write_text(
         &report,
         &format!(
-            "# {}\n\n{status_note}\n{cpp_summary}\n```\n{progress}\n```\n\n## Cards set aside / blocked\n\n```\n{aside}\n```\n\n## Next parity check\n\nAfter wiring a runnable Rust emulator binary, compare against a headless oracle with:\n\n```powershell\nrom2rust emu-parity <BASE_RUN_DIR> <PORT_RUN_DIR> 0\n```\n",
+            "# {}\n\n{status_note}\n{cpp_summary}\n```\n{progress}\n```\n\n## Cards set aside / blocked\n\n```\n{aside}\n```\n\n## Next parity check\n\nAfter wiring a runnable Rust emulator binary, compare against a headless oracle with:\n\n```powershell\nrom2rust emu-parity <BASE_RUN_DIR> <PORT_RUN_DIR> 0\n```\n\n## The app in an Android emulator\n\nNOT TESTED: a conversion of source code does not end in an Android app yet.\n",
             base_name
         ),
     )?;
@@ -367,13 +370,14 @@ fn convert_source(root: &Path, source: &Path, folder: Option<&Path>, models: &Os
 }
 
 pub fn start(root: &Path, args: &[OsString]) -> Res<u32> {
-    let mut android = true;
+    let (mut android, mut test) = (true, true);
     let mut max_cards = 0usize;
     let (mut given, mut models, mut rest) =
         (Vec::<PathBuf>::new(), OsString::from("none"), args.iter());
     while let Some(x) = rest.next() {
         match x.to_str() {
             Some("--no-apk") => android = false,
+            Some("--no-apk-test") => test = false,
             Some("--models") => models = rest.next().ok_or(USAGE)?.clone(),
             Some("--cards") => {
                 let raw = rest.next().ok_or(USAGE)?.to_string_lossy().into_owned();
@@ -497,8 +501,16 @@ pub fn start(root: &Path, args: &[OsString]) -> Res<u32> {
     if android && available {
         cards::doing(&p.cards, "Build the ARM64 Android app")?;
         match apk(root, &p) {
-            Ok(path) => {
-                result += &format!("\n\n{path}\n\nPackaging alone does not verify gameplay.")
+            Ok((made, app)) => {
+                result += &format!("\n\n{made}\n\nPackaging alone does not verify gameplay.");
+                if test {
+                    cards::doing(&p.cards, "Test the app in an Android emulator")?;
+                    let (text, wrong) = crate::android_test::after_build(root, &p.folder, &app);
+                    result += &format!("\n\n{text}");
+                    problems.extend(wrong);
+                } else {
+                    result += "\n\n## The app in an Android emulator\n\nNOT TESTED: left out with --no-apk-test.";
+                }
             }
             Err(e) => problems.push(format!("Android build: {e}")),
         }

@@ -337,11 +337,17 @@ pub fn load(folder: &Path) -> Fit<Program> {
         let to: Vec<u64> = (at + 8..).step_by(4).take_while(|a| code.steps.contains_key(a)).collect();
         if !to.is_empty() { code.jumps.insert(at, to); }
     }
+    // Does it set nothing but the register that it jumps through? `mov r1,#17` in between is an argument that a call of the other end would not have.
+    let named: HashSet<u64> = registers.iter().filter(|r| cpu.all.contains(&r.2.as_str())).map(|r| r.0).collect();
+    let only_jumps = |c: &Code| {
+        let through: HashSet<u64> = c.ops.iter().filter(|o| c.jumps.contains_key(&o.at)).flat_map(|o| &o.into).filter(|v| v.space == Space::Register).map(|v| v.offset).collect();
+        c.ops.iter().filter(|o| !c.jumps.contains_key(&o.at)).filter_map(|o| o.out).all(|v| v.space != Space::Register || !named.contains(&v.offset) || through.contains(&v.offset))
+    };
     for (a, c) in &functions { // a bridge to code of another kind, such as `bx pc`: calls go to its other end
         let mut to = c.jumps.values().flatten();
         if let (Some(to), None) = (to.next(), to.next())
             && (functions.contains_key(to) || same.contains_key(to)) // else nobody can call the other end, and the bridge is the function
-            && !c.steps.contains_key(to) && c.steps.len() <= 3 && !c.ops.iter().any(|o| matches!(&*o.name, "LOAD" | "STORE" | "CALL" | "CALLIND" | "CBRANCH" | "RETURN")) {
+            && !c.steps.contains_key(to) && c.steps.len() <= 3 && only_jumps(c) && !c.ops.iter().any(|o| matches!(&*o.name, "LOAD" | "STORE" | "CALL" | "CALLIND" | "CBRANCH" | "RETURN")) {
             same.entry(*a).or_insert(*to);
         }
     }
@@ -1432,7 +1438,8 @@ impl<'a> Writer<'a> {
                     if &*op.name == "CALL" && let Some((reg, pointer)) = self.thumb_stub(op.into[0].offset) {
                         self.settle(&mut out, &mut known, |_, e| e.reads.has(is.all[reg]));
                         known.insert(is.all[reg], constant(pointer as u128, 4));
-                        if reg >= 4 && often(is.all[reg], i + 1) > 0 {
+                        let read = often(is.all[reg], i + 1);
+                        if reg >= 4 && read > 0 || read >= 9 { // 9: also after this block
                             out.push(format!("r{reg} = 0x{pointer:x}u32;"));
                         }
                         // In ARM mode the same bytes as Thumb bx pc execute andeq r4,r0,#0x1e00000.
@@ -1608,9 +1615,8 @@ pub fn alternate_entries(program: &Program, known: &BTreeMap<u64, Known>, ported
     let mut out = Vec::new();
     for (entry, caller) in targets {
         if !seen.insert(entry) { continue; }
-        let Some((&owner, code)) = program.functions.iter().find(|&(&a, c)| {
-            a != caller && ported.contains_key(&a) && known.contains_key(&a) && a < entry && entry - a <= 8 && c.steps.contains_key(&entry)
-        }) else { continue; };
+        let near = ported.range(entry.saturating_sub(8)..entry).filter_map(|(a, _)| program.functions.get_full(a)); // not all functions for each jump: a DS game has 34,000
+        let Some((_, &owner, code)) = near.filter(|(_, a, c)| **a != caller && known.contains_key(*a) && c.steps.contains_key(&entry)).min_by_key(|x| x.0) else { continue; };
         // Walk the skipped prefix from owner to entry; require straight-line register writes.
         let (mut at, mut steps, mut ok, mut written) = (owner, 0usize, true, BTreeSet::new());
         while at != entry {

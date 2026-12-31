@@ -354,6 +354,7 @@ impl Sound {
             0x68..=0x6D => if on { self.tones[1].run(now, true) },
             0x70..=0x75 => if on { self.wave.run(now) },
             0x78..=0x7D => if on { self.noise.run(now) },
+            0x80 | 0x81 => if on { self.run(now); self.noise.run(now); },
             _ => {}
         }
         match r {
@@ -522,5 +523,25 @@ mod tests {
         assert_eq!(m.raw(IO + 0x84), 0x82);
         until(&mut s, &mut m, 4 * 32768);
         assert_eq!(m.raw(IO + 0x84), 0x80);
+    }
+
+    /// The places for left and right were written: the channels go on until then, and what is made of the time before has their new values.
+    /// mGBA does so, and one sample of Metroid Fusion was too loud without it.
+    #[test]
+    fn the_channels_go_on_when_their_places_are_written() {
+        let pair = |r: u32| {
+            let (mut m, mut s) = on();
+            write(&mut s, &mut m, 0x80, 0x1177, 0);
+            write(&mut s, &mut m, 0x82, 2, 0);
+            write(&mut s, &mut m, 0x68, 0xF080, 0);
+            write(&mut s, &mut m, 0x6C, 0x8000 | (2048 - 19), 0); // the first step comes after 304 cycles, the next ones as well
+            until(&mut s, &mut m, 1024);
+            s.waiting.clear();
+            let steps = s.tones[1].place;
+            write(&mut s, &mut m, r, 0x1177, 1024 + 500);
+            s.tones[1].place != steps
+        };
+        assert!(pair(0x80));
+        assert!(!pair(0x86), "no register of the sound");
     }
 }

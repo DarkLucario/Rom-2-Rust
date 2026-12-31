@@ -66,6 +66,8 @@ pub trait Beside: Send {
     fn open(&mut self, _m: &mut Gba) {}
     /// When the processor was last told to go to an interrupt.
     fn told(&self) -> u64 { u64::MAX }
+    /// Within the program's function for interrupts: whether the one that waits comes through.
+    fn comes_through(&self, _m: &Gba) -> bool { false }
     /// A save chip of the kind EEPROM: bits go in all at once, and come out one by one.
     fn save_in(&mut self, bits: &[u8]);
     fn save_out(&mut self) -> u32;
@@ -102,6 +104,10 @@ struct Arm7 {
     dma: Cell<bool>,
     /// The copying hardware has the bus.
     copying: Cell<bool>,
+    /// One instruction is over and the next has not begun: a copy may start here.
+    between: Cell<bool>,
+    /// When the copy that runs has begun, and when it was due.
+    since: Cell<u64>, due: Cell<u64>,
     /// When it gave the bus back.
     free: Cell<u64>,
     /// The last word that was read from the BIOS to execute it, or 0 before the program called it.
@@ -290,6 +296,8 @@ impl Gba {
     pub fn interrupted(&self) -> u32 { self.arm7.coming.get() }
     /// Only while something else happens during a copy.
     pub fn copying(&self) -> bool { self.arm7.copying.get() }
+    /// The time for something that was due at `at`: an instruction ends first, and so does the one before a copy. Within a copy it comes at once.
+    pub fn comes(&self, at: u64) -> u64 { if self.copying() { at.max(self.arm7.since.get()) } else { self.clock.get() } }
     /// True once lifted instruction-boundary timing is active.
     pub fn timed(&self) -> bool { self.arm7.width != 0 }
     /// When the instruction that runs now has begun. What it writes to the hardware counts from there.
@@ -345,17 +353,19 @@ impl Gba {
         }
         self.clock.set(self.clock.get() + elapsed as u64);
         if self.links.is_some() { self.follow(pc, thumb, op); }
-        if self.arm7.starts != [0; 4] {
-            for c in 0..4 {
-                if (1..=self.clock.get()).contains(&self.arm7.starts[c]) { self.arm7.starts[c] = 0; self.dma_now(c); self.next = 0; }
-            }
-        }
-        if self.clock.get() >= self.next {
+        if self.arm7.starts != [0; 4] { self.begin_copies(); }
+        while self.clock.get() >= self.next {
             let served = self.arm7.served.get();
             if !self.arm7.bios.get() { self.arm7.coming.set(pc | thumb as u32); }
+            self.arm7.between.set(true);
+            let waiting = self.arm7.starts;
             self.turn(false);
-            // The way back from an interrupt fills the pipeline again.
-            if self.arm7.served.get() != served { self.clock.set(self.clock.get() + (nonseq + seq) as u64); }
+            if self.arm7.served.get() == served {
+                if self.arm7.starts != waiting { continue; }
+                break;
+            }
+            // The way back from an interrupt fills the pipeline again. What came until then happens before this instruction.
+            self.clock.set(self.clock.get() + (nonseq + seq) as u64);
         }
         self.arm7.began = self.clock.get().saturating_sub(self.arm7.origin);
         self.arm7.op = op;
@@ -690,6 +700,19 @@ impl Gba {
         }
         self.dma_now(channel);
     }
+    /// The copies whose time has come.
+    fn begin_copies(&mut self) {
+        for c in 0..4 {
+            if (1..=self.clock.get()).contains(&self.arm7.starts[c]) {
+                self.arm7.due.set(std::mem::take(&mut self.arm7.starts[c]));
+                self.dma_now(c);
+                self.arm7.due.set(0);
+                self.next = 0;
+            }
+        }
+    }
+    /// The bus is free at `at`, and then a copy that the program has started goes on at once, before the next instruction.
+    pub fn copy_waits(&self, at: u64) -> bool { self.arm7.between.get() && self.arm7.starts.iter().any(|s| (1..=at).contains(s)) }
     fn dma_now(&mut self, channel: usize) {
         let r = IO + 0xB0 + channel * 12;
         let word = |m: &Gba, p: usize| u32::from_le_bytes(m.memory[p..p + 4].try_into().unwrap());
@@ -723,12 +746,16 @@ impl Gba {
         // The first transfer starts at the bus handoff. The two internal
         // cycles delay CPU resumption, not the first visible write.
         // Is the processor on its way to an interrupt, then the bus is free two cycles after it was told.
-        let on_its_way = self.serving == 0 && !self.arm7.bios.get() && self.peek(0x0400_0208, 2) & 1 != 0;
-        let mut beat = if timed && on_its_way && self.arm7.free.get() == start && told < start { start.max(told + 2) } else { start };
+        let on_its_way = |m: &Gba| (m.serving == 0 || m.beside.as_ref().is_some_and(|b| b.comes_through(m))) && !m.arm7.bios.get() && m.peek(0x0400_0208, 2) & 1 != 0;
+        let mut beat = if timed && on_its_way(self) && self.arm7.free.get() == start && told < start { start.max(told + 2) } else { start };
+        self.arm7.since.set(start);
+        let due = self.arm7.due.replace(0);
         for index in 0..n {
             if timed {
-                self.clock.set(beat);
-                if beat >= self.next {
+                // What comes after the time that the copy was due comes after its first word, also when an instruction kept both waiting.
+                let until = if index == 0 && due != 0 { due.min(beat) } else { beat };
+                self.clock.set(until);
+                if until >= self.next {
                     // Timers and LCD advance while the CPU is stalled. IRQ
                     // delivery waits until the transfer releases the bus.
                     let mut b = self.beside.take().unwrap();
@@ -738,8 +765,13 @@ impl Gba {
                     self.beside = Some(b);
                     beat = self.clock.get().max(beat);
                     let now = self.told();
-                    if on_its_way && now != told { self.clock.set(beat.max(now.saturating_add(2))); }
+                    if now != told && on_its_way(self) {
+                        // An interrupt that is due no later than the copy goes first. The copy begins after the way to the BIOS.
+                        if index == 0 && now <= due { beat = beat.max(start + 2); }
+                        self.clock.set(beat.max(now.saturating_add(2)));
+                    }
                 }
+                self.clock.set(self.clock.get().max(beat));
                 self.arm7.began = self.clock.get().saturating_sub(self.arm7.origin);
                 beat += if index == 0 {
                     (self.bus(src0,size,false) + self.bus(dst0,size,false)) as u64
@@ -802,6 +834,7 @@ impl Gba {
         if let Some(mut b) = self.beside.take() {
             b.turn(self, halt);
             self.beside = Some(b);
+            if self.arm7.between.replace(false) && self.arm7.starts != [0; 4] { self.begin_copies(); }
             self.serve();
         }
     }
@@ -868,7 +901,7 @@ impl Gba {
             let target = function & !1;
             let (f, map) = self.mapped_with_origin(target).map_or((None, (0, 0, 0)), |x| (Some(x.0), x.1));
             self.sp = (sp - 64) & !7;
-            let link = self.arm7.link.get();
+            let (link, word) = (self.arm7.link.get(), self.arm7.word.get());
             self.bios_part(false);
             self.arm7.link.set(0x194); // where the BIOS goes on
             let map = self.arm7.exec_map.replace(map);
@@ -887,6 +920,7 @@ impl Gba {
             self.arm7.exec_map.set(map);
             self.bios_part(true);
             self.arm7.link.set(link);
+            self.arm7.word.set(word); // the next instruction may jump to it
             self.arm7.served.set(self.arm7.served.get() + 1);
             self.serving = outer;
             (self.sp, self.kept, self.flags, self.back) = (sp, kept, flags, back);
@@ -1200,16 +1234,13 @@ impl Gba {
                 break;
             }
             let (one, two) = (inspect(a, 4), inspect(a + 4, 4));
+            // ldr r4,[constant]; bx r4 in Thumb code. A `bx` that came here took the lowest bit off, and no ARM function starts with these bytes.
+            let at = function & !1;
+            let load = inspect(at, 2);
+            let stub = load & 0xF800 == 0x4800 && inspect(at + 2, 2) == 0x4700 | (load >> 8 & 7) << 3;
             function = match one {
                 _ if function & 3 == 1 && one & 0xFFFF == 0x4778 => a + 4,                       // bx pc
-                _ if function & 1 != 0 => {                                                       // ldr r4,[constant]; bx r4
-                    let at = function & !1;
-                    let (load, jump) = (inspect(at, 2), inspect(at + 2, 2));
-                    if load & 0xF800 != 0x4800 || jump != 0x4700 | (load >> 8 & 7) << 3 {
-                        break;
-                    }
-                    inspect((at + 4 & !3) + (load & 0xFF) * 4, 4)
-                }
+                _ if stub => inspect((at + 4 & !3) + (load & 0xFF) * 4, 4),
                 _ if function & 3 != 0 => break,
                 0x0200_4778 => a + 4, // ARM entry to the same Thumb bx pc bridge
                 _ if one >> 24 == 0xEA => a.wrapping_add(8).wrapping_add((one << 8) as i32 as u32 >> 6 | if one >> 23 & 1 != 0 { 0xFC00_0000 } else { 0 }), // b

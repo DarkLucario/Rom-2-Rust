@@ -1052,3 +1052,33 @@ fn lz77_uncomp_vram_advances_bios_stall_cycles() {
     let with_prefetch = m.clock.get();
     assert!(with_prefetch < without_prefetch, "prefetch should reduce LZ77 VRAM stall ({with_prefetch} vs {without_prefetch})");
 }
+
+/// A run that stopped before a card was finished leaves its Rust behind. After a repair of the writer that is out of date.
+#[test]
+fn what_an_older_pipeline_wrote_is_made_again() {
+    let (t, card) = (tempfile::tempdir().unwrap(), json!({"id": "c-1"}));
+    let kept = t.path().join(DATA).join("compare").join("c-1");
+    std::fs::create_dir_all(&kept).unwrap();
+    std::fs::write(kept.join("stub.rs"), "").unwrap();
+    let made = |recorder: Value| json!({"rom": true, "ask": compare::ASK, "recorder": recorder});
+    assert!(crate::cards::written(t.path(), &made(json!(RECORDER)), &card));
+    assert!(!crate::cards::written(t.path(), &made(json!(RECORDER - 1)), &card));
+    assert!(!crate::cards::written(t.path(), &made(Value::Null), &card)); // from before this was noted
+}
+
+/// `bx r3` takes the lowest bit off, so the pointer that a port has then is even. In front of the function there can still be `ldr r3,[constant]; bx r3`.
+#[test]
+fn a_thumb_stub_is_followed_without_its_lowest_bit() {
+    let mut rom = vec![0; 0x100];
+    for (at, words, constant) in [(0x20, 0, 0x24), (0x32, 1, 0x38)] {
+        rom[at..at + 4].copy_from_slice(&[words, 0x4B, 0x18, 0x47]); // ldr r3,[constant]; bx r3
+        rom[constant..constant + 4].copy_from_slice(&0x0800_0081u32.to_le_bytes());
+    }
+    rom[0x40..0x44].copy_from_slice(&[0x00, 0x4B, 0x10, 0x47]); // ldr r3; bx r2: that goes elsewhere
+    let m = gba::Gba::new(rom, 0x0800_0000, |_| None);
+    for stub in [0x0800_0020, 0x0800_0032] {
+        assert_eq!(m.real(stub + 1), 0x0800_0081);
+        assert_eq!(m.real(stub), 0x0800_0081, "{stub:x}");
+    }
+    assert_eq!(m.real(0x0800_0040), 0x0800_0040);
+}

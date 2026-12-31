@@ -760,5 +760,5 @@ pub fn inputs(dest: &Path, c: &Value) -> Res<String> {
 /// Is this card's comparison there, written by this pipeline and with the present rules for its inputs?
 pub fn written(dest: &Path, made: &Value, c: &Value) -> bool {
     if made["refresh_for_playback"] == true { return false; }
-    made["ask"] == compare::ASK && dest.join(DATA).join("compare").join(id(c)).join("stub.rs").is_file() && (made.get("rom").is_some() || inputs(dest, c).is_ok_and(|x| made["rules"] == kit::rules(&x).as_str()))
+    made["ask"] == compare::ASK && dest.join(DATA).join("compare").join(id(c)).join("stub.rs").is_file() && (if made.get("rom").is_some() { made["recorder"] == rom_calls::RECORDER } else { inputs(dest, c).is_ok_and(|x| made["rules"] == kit::rules(&x).as_str()) })
 }

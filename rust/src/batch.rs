@@ -53,11 +53,15 @@ fn timed<R>(what: &'static str, step: impl FnOnce() -> R) -> R {
 }
 
 /// GB that programs can still get.
-pub fn free_memory() -> f64 {
+pub fn free_memory() -> f64 { memory().0 }
+/// GB that Windows can still promise to programs, with its page file. At zero, programs fail although memory is free.
+pub fn free_promise() -> f64 { memory().1 }
+fn memory() -> (f64, f64) {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     let mut s = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
     unsafe { GlobalMemoryStatusEx(&mut s) };
-    s.ullAvailPhys as f64 / (1u64 << 30) as f64
+    let gb = |n: u64| n as f64 / (1u64 << 30) as f64;
+    (gb(s.ullAvailPhys), gb(s.ullAvailPageFile))
 }
 
 /// GB that this project's build and its check for Android need together. Without that much, both they and the comparisons come to a crawl.

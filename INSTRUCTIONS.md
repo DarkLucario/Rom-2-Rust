@@ -222,6 +222,40 @@ The signed APK in the app's `out` folder targets Android 9 or later on ARM64 han
 
 Generated GBA apps request the display width automatically. On a 16:9 display, a compatible 512-pixel tile background can show 284 × 160 pixels. Narrow tile maps and bitmap scenes retain the original 240 × 160 view to avoid wrapping text and scenery. The desktop comparison stays at 240 × 160. Use the D-pad or left stick, south and east buttons for A and B, and L1 and R1 for the shoulders. Touch controls are also available. Saves use the ROM console's EEPROM support. The app runs a missing function in an interpreter, straight from the ROM, and logs its address once: `adb logcat -s game` shows `FALLBACK: unported target`. The desktop comparison keeps this off, so missing code still fails there. `headless --interp-fallback` turns it on for a manual run, and `--wide 284` writes the pictures as wide as the app shows them. A wait longer than two seconds for a frame, or a fault in the interpreted code, shows `PORT STOPPED`.
 
+### Test the app in an emulator
+
+`convert` does this by itself after it has built the APK, and writes the result into `REPORT.md`. It plays the route in `gameplay.json`, or the scripts in `android-test`. `--no-apk-test` leaves it out. By hand:
+
+Once: `rustup target add x86_64-linux-android`, and in Android Studio's Device Manager a virtual device with an x86_64 image. Then:
+
+```powershell
+.\rom2rust android-test "C:\Games\My-Game-Rust" --input keys.txt --frames 3000 --at 600,1500,3000
+```
+
+It needs no window and leaves other devices alone: it starts its own emulator, speaks only to that one, and closes it. The virtual device itself is not changed. The first test build takes many minutes, later ones only what changed. The test build waits 45 seconds for a frame instead of two, so that a slow PC does not end the game. The report names frames over two seconds. Only one test runs at a time on a PC, the next one waits. The emulator needs 5 GB of free memory, and 14 GB that Windows can still give out (Task Manager, Performance, Memory: the difference between the two numbers under Committed). The test waits half an hour for it, then it says `NOT TESTED`. Do not run it while `convert` works on the same project.
+
+| Option | Meaning |
+|---|---|
+| `--input FILE` | The button script, as for `rom2rust emulate`: `120 START`, `125 -`. Without it: `android-test\keys.txt` in the project, or no buttons |
+| `--input-after FILE` | The script after the restart, to open the save. Without it: `android-test\keys-after.txt`, or the first script again |
+| `--late SAVE.sav`, `--input-late FILE` | One more run, from a save that was made far into the game, and the buttons that load it. Without them: `android-test\late.sav` and `keys-late.txt`, or no such run. The save is the original's own file. It is only copied into the test app |
+| `--frames N` | How long. Without it: to the end of the longest script, at least 1800, or as long as the route in `gameplay.json` |
+| `--at 60,600` | The frames whose pictures are compared pixel by pixel and shown in the report. Without it: twelve, evenly spread. The first wrong frame is added |
+| `--pc FOLDER`, `--original FOLDER` | Results that were made before, instead of playing on the PC now |
+| `--abi arm64-v8a` | Test the ARM64 code instead. The emulator translates it, which is slower |
+| `--avd NAME`, `--screen 1080x1920` | Another virtual device, another screen |
+
+The project is a conversion with `rom`, `port` and `android`, or an app from `rom2rust game`. With more than one app, name its folder after the project. A console other than the GBA works as soon as its project has an app from `game_base` and a `port/src/bin/headless.rs` with the usual options. Until then the command ends with `NOT TESTED` and an error.
+
+`android-test\run-*\report.html` shows each check, the pictures of app, PC and original side by side, the different pixels, and the whole screen. `result.json` has the same for programs, and Android's logs lie next to it. Exit code: 0 passed, 1 failed, 2 nothing failed but something was not tested. These files are private: they show the game, and the test APK contains the ROM.
+
+What it does not tell:
+
+- Sound: every sample that the game gives to the app is compared with the port on the PC. What Android and the loudspeaker make of it is not. A game that makes its sound on a thread of its own (`Game::music`) is `not tested`.
+- A script can prove saving and loading only when the game saves in it, and looks different afterwards.
+- A game with a clock chip reads the real time, so pictures that depend on the time of day can differ.
+- The graphics chip, the speed and the controller of a real device.
+
 ## 8. With a local AI model (optional)
 
 For cards that the pipeline cannot write by itself, it can ask a model on your own PC. Start a [llama.cpp](https://github.com/ggml-org/llama.cpp) server, tell the pipeline its address, and name the model as the server does:
