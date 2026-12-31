@@ -52,10 +52,17 @@ Stop when what is left are single cards with reasons of their own. Then tell the
 For pipeline builds, prefer the profiled equivalent of the Cargo build below so the build flame map stays current. Use `.\rust\target\debug\examples\pipeline_build.exe --release` when available, or `cargo run --manifest-path rust/Cargo.toml --example pipeline_build -- --release` to bootstrap it. The same release lock applies during conversion.
 
 ```powershell
-cargo test --manifest-path rust/Cargo.toml --lib
-cargo test --manifest-path rust/Cargo.toml --test recovered
-cargo test --manifest-path rust/Cargo.toml --test no_roms
-cargo build --release --manifest-path rust/Cargo.toml
+cargo test --locked --manifest-path rust/Cargo.toml --lib
+cargo test --locked --manifest-path rust/Cargo.toml --test recovered
+cargo test --locked --manifest-path rust/Cargo.toml --test no_roms
+cargo build --locked --release --manifest-path rust/Cargo.toml
+```
+
+For C source comparisons, run the focused checks first, then the complete draft suite.
+
+```powershell
+cargo test --locked --manifest-path rust/Cargo.toml --lib --test drafts -- retry_only c_unit_uses sdk_stdio raw_record_boolean bounded_byte --test-threads=1
+cargo test --locked --manifest-path rust/Cargo.toml --test drafts -- --test-threads=1
 ```
 
 - Run `recovered` as one command. Every part of it starts Ghidra, and several at once use up the memory.
@@ -68,4 +75,5 @@ cargo build --release --manifest-path rust/Cargo.toml
 | See the progress | `.\rom2rust work <project>\cards report` |
 | See why cards were set aside | `.\rom2rust work <project>\cards aside` |
 | Open all of them again, without raising a number | `.\rom2rust work <project>\cards again` |
+| Reopen selected blocked cards, leaving the usual scheduling order in place | `.\rom2rust work <project>\cards again <id> [<id> ...]` |
 | Stop a run after the cards it is working on | `.\rom2rust run <project>\cards stop` |

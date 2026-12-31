@@ -106,6 +106,14 @@ class Cartridge(Case):
         self.assertEqual((out / "end.sav").read_bytes()[7], 0x42)
         self.assertEqual(old.read_bytes(), before, "the given save was changed")
 
+    def test_a_new_eeprom_is_empty_everywhere(self):
+        """Without a file, mGBA itself has zeros behind the first 512 bytes. A real chip has not."""
+        rom = self.t / "eeprom.gba"
+        rom.write_bytes(checks.link(self.t, HERE / "cartridge.c", 0x08000000, "--target=armv4t-none-eabi", "-DEEPROM"))
+        with rom.open("r+b") as f:
+            f.truncate(0x100000)
+        self.assertEqual((self.play(rom, 5) / "end.sav").read_bytes(), b"\xFF" * 520 + b"\x42" * 8 + b"\xFF" * (0x2000 - 528))
+
     def test_the_clock(self):
         for seconds, want in ((946684800, "00010106000000"), (1767323045, "26010205030405")):  # 2026-01-02 03:04:05, a Friday
             with self.subTest(seconds):

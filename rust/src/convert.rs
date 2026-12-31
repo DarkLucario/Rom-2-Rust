@@ -271,6 +271,7 @@ fn verify(root: &Path, exe: &Path, p: &Places, models: &OsString) -> Res<gamepla
     let mut repaired = HashSet::new();
     for _ in 0..3 {
         let Some(a) = run.missing else { break };
+        let a = probe::home(p, a)?;
         let Some(cid) = gameplay::affected(p, a)? else {
             run.text +=
                 &format!("\nNo unique blocked owner for 0x{a:08x}. Completed cards preserved.");
@@ -458,6 +459,10 @@ pub fn start(root: &Path, args: &[OsString]) -> Res<u32> {
         && let Err(e) = profile::publish(root, &p)
     {
         eprintln!("Could not publish recovery measurements. {e}");
+    }
+    // Finished cards that a newer pipeline would write differently. Without this a finished project would never get them.
+    for changed in [cards::new_jumps(&p.cards)?, cards::new_arguments(&p.cards)?] {
+        if !changed.is_empty() { println!("{changed}"); }
     }
     if code_left(&p.cards)? {
         go(

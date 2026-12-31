@@ -377,8 +377,9 @@ impl<'a> Types<'a> {
         Ok((rows.join(", "), setters.join("\n")))
     }
 
-    /// The fields of a struct of raw bytes that hold addresses. They are filled after the bytes: random bytes are no address.
-    fn pointers(&mut self, src: &mut Source<'a>, k: &str, spots: &[Spot<'a>]) -> Fit<Vec<String>> {
+    /// Fill fields with restricted representations after the raw bytes. In
+    /// particular, both C _Bool and Rust bool need a byte equal to 0 or 1.
+    fn typed_fields(&mut self, src: &mut Source<'a>, k: &str, spots: &[Spot<'a>]) -> Fit<Vec<String>> {
         let mut rows = vec![];
         for s in spots {
             if s.bits != 0 || s.text.is_empty() || s.name.contains('.') {
@@ -391,7 +392,7 @@ impl<'a> Types<'a> {
                 T::Ptr(to, constant) => if let T::Rec(key) | T::Enum(key) = flat(to).0 && !self.c.contains_key(key) { // not a type that this card works with: any memory does
                     one = T::Ptr(Rc::new(T::Int(1, false)), *constant);
                 },
-                T::Fn(_) => {}
+                T::Fn(_) | T::Bool => {}
                 T::Rec(key) if self.c.contains_key(key) => {}
                 _ => continue,
             }
@@ -422,7 +423,7 @@ impl<'a> Types<'a> {
             };
             let put = |n: &str| format!("put_{tag}_{}", ODD.replace_all(n, "_"));
             out.extend(spots.iter().filter(|s| s.bits != 0).map(|s| format!("static void {}(void *p, unsigned long long v) {{ (({k} *)p)->{} = v; }}", put(&s.name), s.name)));
-            let inside = self.pointers(src, k, &spots)?;
+            let inside = self.typed_fields(src, k, &spots)?;
             let mut rows: Vec<String> = spots.iter().map(|s| if s.bits != 0 { format!("{{\"{}\",0,{byte},0,{},{}}}", s.name, s.bits, put(&s.name)) } else { format!("{{\"{0}\",offsetof({k},{0}),{byte},0}}", s.name) }).collect();
             if spots.is_empty() {
                 rows.push("{0}".into());

@@ -72,11 +72,31 @@ fn flags(data: &Value) -> Vec<OsString> {
     common::c_flags(Path::new(text(data, "root")), &strs(data, "flags"))
 }
 
+// Use only project-local search paths for a C unit. Host flags and existing
+// header search order take precedence over the target's build settings.
+fn comparison_flags(data: &Value, source: &str) -> Vec<OsString> {
+    let mut args = flags(data);
+    let root = Path::new(text(data, "root"));
+    let db = Path::new(text(data, "cmake_compile_commands"));
+    if source.ends_with(".c") && db.is_file()
+        && let Some((_, unit)) = crate::cmake_graph::load_unit_for_source(&root.join(source), Some(db), Some(root))
+    {
+        for dir in unit.includes {
+            if dir.is_dir() && (dir.starts_with(root) || db.parent().is_some_and(|build| dir.starts_with(build)))
+                && !args.iter().any(|arg| arg == dir.as_os_str())
+            {
+                args.extend(cmd!["-idirafter", dir]);
+            }
+        }
+    }
+    args
+}
+
 /// All that make_kit needs to know.
 pub fn kit_job(dest: &Path, data: &Value, c: &Value, project: &Path, clang: &Path) -> Res<Value> {
     let (kept, calls) = (resolve(dest).map_err(at(dest))?.join(DATA).join("compare").join(id(c)), project.join("src").join("c_calls.rs")); // the pipeline's own copy, so an edited test cannot pass
     std::fs::create_dir_all(&kept).map_err(at(&kept))?;
-    let flags: Vec<String> = flags(data).iter().map(|x| x.to_string_lossy().into_owned()).collect();
+    let flags: Vec<String> = comparison_flags(data, file(c)).iter().map(|x| x.to_string_lossy().into_owned()).collect();
     Ok(json!({"root": data["root"], "file": c["file"], "lines": c["lines"], "clang": clang.to_string_lossy(), "flags": flags, "prepare": text(data, "prepare"), "inputs": inputs(dest, c)?,
         "dll": kept.join(test_name(id(c)) + ".dll").to_string_lossy(), "module": module_of(id(c)), "calls": if calls.is_file() { any_text(&calls)? } else { String::new() }, "crate": rom_calls::crate_name(project)?}))
 }
@@ -443,7 +463,7 @@ pub fn original(dest: &Path, cid: &str, project: &Path, extra: &[String], made: 
         }
         // It could never be finished, so do not let anyone try.
         let names = left.keys().cloned().collect::<Vec<_>>().join(", ");
-        let parts = divide(dest, cid, &left)?;
+        let parts = divide(dest, cid, &left, why_not)?;
         if let Some((go_on, _)) = parts.iter().find(|x| !x.1) {
             let (those, them) = if left.len() > 1 { ("those stand", "them") } else { ("that one stands", "it") };
             return Ok(format!("This card is now {} cards: {}. The pipeline cannot compare {names} yet, so {those} apart and nobody has to port {them} now. The card {cid} is gone. Go on with {go_on}:\n{}", parts.len(), parts.iter().map(|x| x.0.as_str()).collect::<Vec<_>>().join(", "),
@@ -984,7 +1004,7 @@ fn why_not(left: &IndexMap<String, String>) -> String {
 }
 
 /// Sets apart only the functions that cannot be compared, and keeps the rest of the card. The new cards, true for those that are set apart.
-fn divide(dest: &Path, cid: &str, left: &IndexMap<String, String>) -> Res<Vec<(String, bool)>> {
+fn divide(dest: &Path, cid: &str, left: &IndexMap<String, String>, reason: fn(&IndexMap<String, String>) -> String) -> Res<Vec<(String, bool)>> {
     let (mut data, mut status) = load(dest)?;
     let parts = cut(&mut data, cid, &left.keys().map(|x| x.as_str()).collect::<Vec<_>>())?;
     if parts.is_empty() {
@@ -999,12 +1019,27 @@ fn divide(dest: &Path, cid: &str, left: &IndexMap<String, String>) -> Res<Vec<(S
     remove(&mut status, cid);
     for (new, _) in parts.iter().filter(|x| x.1) {
         let names = card(&data, new).map_or(vec![], |c| strs(c, "defines"));
-        blocked(&data, &mut status, new, &why_not(&left.iter().filter(|(k, _)| names.contains(k)).map(|(k, v)| (k.clone(), v.clone())).collect()));
+        blocked(&data, &mut status, new, &reason(&left.iter().filter(|(k, _)| names.contains(k)).map(|(k, v)| (k.clone(), v.clone())).collect()));
         note(dest, new, &status[new], &json!({}))?;
     }
     save_cards(dest, &data)?;
     save(dest, &status)?;
     let _ = std::fs::remove_dir_all(dest.join(DATA).join("compare").join(cid));
+    Ok(parts)
+}
+
+/// A card with functions that match and functions that do not: only the second kind is set aside, with this reason. The first kind is open again, so the port gets it.
+/// The new cards, true for those that are set aside. None when the card stays as it is.
+pub fn keep_right(dest: &Path, cid: &str, wrong: &IndexMap<String, String>, reason: fn(&IndexMap<String, String>) -> String) -> Res<Vec<(String, bool)>> {
+    let _turn = Turn::take(dest)?;
+    let (data, status) = load(dest)?;
+    if wrong.is_empty() || state(&status, cid) == "done" || !card(&data, cid).is_some_and(|c| rom_calls::from_rom(&data, c)) {
+        return Ok(vec![]);
+    }
+    let parts = divide(dest, cid, wrong, reason)?;
+    if !parts.is_empty() {
+        snapshot(dest, format!("Cut: {cid}"));
+    }
     Ok(parts)
 }
 
@@ -1078,7 +1113,7 @@ pub(crate) fn retire(dest: &Path, data: &mut Value, cid: &str, project: &Path) -
 
 /// rom2rust work FOLDER ...
 pub fn work(args: &[String]) -> Res<String> {
-    const USAGE: &str = "work FOLDER [show ID | done ID -- CHECK | block ID REASON | report | aside | again | changed | map]";
+    const USAGE: &str = "work FOLDER [show ID | done ID -- CHECK | block ID REASON | report | aside | again [ID ...] | changed | map]";
     let [dest, rest @ ..] = args else { return Err("work FOLDER [show ID | done ID -- CHECK | block ID REASON | data RUST_PROJECT | report | aside | again | changed | map]".into()) };
     let dest = &common::resolve_new(Path::new(dest)).unwrap_or_else(|_| plain(Path::new(dest)));
     let words: Vec<&str> = rest.iter().map(|x| x.as_str()).collect();
@@ -1088,6 +1123,7 @@ pub fn work(args: &[String]) -> Res<String> {
         ["report"] => crate::cards::report(dest),
         ["aside"] => crate::cards::aside(dest),
         ["again"] => crate::cards::again(dest),
+        ["again", ids @ ..] => crate::cards::again_selected(dest, ids),
         ["changed"] => Ok([crate::cards::changed(dest)?, crate::cards::new_rules(dest)?].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("\n")),
         ["map"] => Ok(format!("Open this page, it updates itself: {}", crate::cards::draw_map(dest)?.display())),
         ["show", cid] => crate::cards::show(dest, Some(cid)),
@@ -1118,6 +1154,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn c_unit_uses_its_own_local_build_headers() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let headers = root.join("src");
+        std::fs::create_dir(&headers).unwrap();
+        let db = root.join("compile_commands.json");
+        let unit = json!({"directory":root, "file":"code.c", "arguments":["cc", "-Isrc", "-DNO_TESTS", "code.c"]});
+        std::fs::write(&db, json!([unit]).to_string()).unwrap();
+        let data = json!({"root":root, "cmake_compile_commands":db});
+        let args = comparison_flags(&data, "code.c");
+        assert!(args.iter().any(|a| a == headers.as_os_str()));
+        assert!(!args.iter().any(|a| a == "-DNO_TESTS"));
+        assert_eq!(comparison_flags(&data, "other.c"), flags(&data));
+    }
+
+    #[test]
     fn constants_follow_the_original_but_keep_the_type_of_the_port() {
         let t = tempfile::tempdir().unwrap();
         let (port, stub) = (t.path().join("port.rs"), t.path().join("stub.rs"));
@@ -1128,6 +1180,38 @@ mod tests {
     }
 
     /// A test program that Windows cannot start is an error, never "nothing is wrong".
+    #[test]
+    fn a_card_keeps_what_matches_and_only_the_rest_is_set_aside() {
+        let t = tempfile::tempdir().unwrap();
+        let (root, dest) = (t.path().join("recovered"), t.path().join("cards"));
+        std::fs::create_dir_all(dest.join(DATA)).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("memory.tsv"), "").unwrap();
+        std::fs::write(root.join("a.c"), "int One(int a)\n{\n  return a + 1;\n}\n\nint Two(int a)\n{\n  return a + 2;\n}\n\nint Three(int a)\n{\n  return One(a) + 3;\n}\n").unwrap();
+        let cards = crate::split::make_cards(&root, 4000, true).unwrap();
+        let cid = cards.iter().find(|c| strs(c, "defines").len() == 3).map(|c| id(c).to_owned()).unwrap();
+        let start = |source: &str| {
+            save_cards(&dest, &json!({"root": root, "source": source, "budget": 4000, "cards": cards})).unwrap();
+            save(&dest, &json!({})).unwrap();
+        };
+        let reason: fn(&IndexMap<String, String>) -> String = |left| format!("{REST} ({})", left.keys().cloned().collect::<Vec<_>>().join("; "));
+        let wrong = |names: &[&str]| names.iter().map(|n| (n.to_string(), "return value".to_owned())).collect::<IndexMap<_, _>>();
+        start("game.gba");
+        for none in [&[][..], &["One", "Two", "Three"]] {
+            assert!(keep_right(&dest, &cid, &wrong(none), reason).unwrap().is_empty(), "{none:?}"); // nothing to tell apart
+        }
+        let parts = keep_right(&dest, &cid, &wrong(&["Two"]), reason).unwrap();
+        assert_eq!(parts.iter().map(|x| x.1).collect::<Vec<_>>(), [false, true, false]);
+        let (data, status) = load(&dest).unwrap();
+        assert!(card(&data, &cid).is_none());
+        let of = |n: usize| (strs(card(&data, &parts[n].0).unwrap(), "defines").join(" "), state(&status, &parts[n].0).to_owned());
+        assert_eq!((of(1).0.as_str(), of(1).1.as_str()), ("Two", "blocked"));
+        assert_eq!(text(&status[&parts[1].0], "reason"), format!("{REST} (Two)"));
+        assert!([0, 2].iter().all(|n| of(*n).1 != "blocked" && of(*n).1 != "done"), "{status}");
+        start("game.c"); // cards from C source stay whole
+        assert!(keep_right(&dest, &cid, &wrong(&["Two"]), reason).unwrap().is_empty());
+    }
+
     #[test]
     fn a_program_that_does_not_start() {
         let t = tempfile::tempdir().unwrap();
