@@ -205,7 +205,9 @@ pub fn made(ty: &str, given: &[String]) -> Option<String> {
         _ => {}
     }
     // The letters between two places.
-    if let ("String", [from, to]) = (ty, given) && let (Some("i8" | "u8"), Some("i8" | "u8")) = (at(from), at(to)) {
+    // One of them can be said as `const value_type*`.
+    let letter = |t: &str| at(t).is_some_and(|t| matches!(t, "i8" | "u8") || t.ends_with("::value_type"));
+    if let ("String", [from, to]) = (ty, given) && letter(from) && letter(to) {
         return Some("let (a, b) = (p0 as *const u8, p1 as *const u8); String::from_utf8_unchecked(std::slice::from_raw_parts(a, b.offset_from(a) as usize).to_vec())".into());
     }
     None
@@ -217,6 +219,13 @@ fn windows(name: &str, given: &[String], result: &str) -> Option<String> {
     let there = |says: String, call: &str, none: &str| Some(format!("#[cfg(windows)] {{ unsafe extern \"system\" {{ {says} }} {call} }} #[cfg(not(windows))] {{ {none} }}"));
     match (name, given.len()) {
         ("GetModuleHandleA" | "LoadLibraryA", 1) if text(0) && result.starts_with("*mut ") => there(format!("fn {name}(n: *const i8) -> {result};"), &format!("{name}(p0)"), "std::ptr::null_mut()"),
+        // Windows writes 408 bytes about itself. Nobody reads them, and what stands for that struct here may be smaller.
+        ("WSAStartup", 2) if result == "i32" => Some("let _ = p1; #[cfg(windows)] { #[link(name = \"ws2_32\")] unsafe extern \"system\" { fn WSAStartup(v: u16, d: *mut u64) -> i32; } let mut about = [0u64; 64]; WSAStartup(p0, about.as_mut_ptr()) } #[cfg(not(windows))] { let _ = p0; 0 }".into()),
+        ("WSACleanup" | "WSAGetLastError", 0) if result == "i32" => Some(format!("#[cfg(windows)] {{ #[link(name = \"ws2_32\")] unsafe extern \"system\" {{ fn {name}() -> i32; }} {name}() }} #[cfg(not(windows))] {{ 0 }}")),
+        ("closesocket", 1) | ("shutdown", 2) if result == "i32" && given.iter().all(|t| integer(t)) => {
+            let [says, args] = [["a: ", "b: "].iter().zip(given).map(|(a, t)| format!("{a}{t}")).collect::<Vec<_>>().join(", "), ["p0", "p1"][..given.len()].join(", ")];
+            Some(format!("#[cfg(windows)] {{ #[link(name = \"ws2_32\")] unsafe extern \"system\" {{ fn {name}({says}) -> i32; }} {name}({args}) }} #[cfg(not(windows))] {{ -1 }}"))
+        }
         ("FreeLibrary", 1) if result == "i32" => there(format!("fn {name}(h: {}) -> i32;", given[0]), "FreeLibrary(p0)", "0"),
         ("GetProcAddress", 2) if text(1) && result.starts_with("Option<fn(") => there(format!("fn {name}(h: {}, n: *const i8) -> usize;", given[0]), &format!("std::mem::transmute::<usize, {result}>({name}(p0, p1))"), "None"),
         _ => None,
@@ -426,6 +435,8 @@ fn usual(name: &str, whole: &str, says: &[&str], given: &[String], result: &str)
         "strcpy_s" if n == 3 && e == "i8" && elem(2) == "i8" => "let n = std::ffi::CStr::from_ptr(p2).to_bytes().len() + 1; if n as u64 > p1 as u64 { *p0 = 0; return 34; } std::ptr::copy(p2, p0, n); 0".into(),
         "strchr" | "strrchr" if n == 2 && e == "i8" => format!("let all = std::ffi::CStr::from_ptr(p0).to_bytes_with_nul(); all.iter().{}(|b| *b == p1 as u8).map_or(std::ptr::null_mut(), |i| p0.add(i) as {result})", if name == "strchr" { "position" } else { "rposition" }).replace("p0.add(i) as", "p0.add(i).cast_mut() as").replace("p0.add(i).cast_mut()", if ty(0).starts_with("*const") { "p0.add(i).cast_mut()" } else { "p0.add(i)" }),
         "strstr" if n == 2 && e == "i8" => format!("let (all, part) = (std::ffi::CStr::from_ptr(p0).to_bytes(), std::ffi::CStr::from_ptr(p1).to_bytes()); (0..=all.len()).find(|i| all[*i..].starts_with(part)).map_or(std::ptr::null_mut::<i8>() as {result}, |i| p0.add(i) as {result})"),
+        "clock" if n == 0 && integer(result) => format!("(cpp_steady::<i64, 1, 1000>().0.0 - 1000) as {result}"),
+        "timeGetTime" | "GetTickCount" | "GetTickCount64" if n == 0 && integer(result) => format!("cpp_steady::<i64, 1, 1000>().0.0 as {result}"),
         "time" if n == 1 && result == "i64" => "let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64); if !p0.is_null() { *p0 = now; } now".into(),
         "localtime" | "gmtime" if n == 1 && date(result) => format!("cpp_date_of(p0, {})", name == "localtime"),
         "localtime_s" | "gmtime_s" if n == 2 && date(ty(0)) => format!("if cpp_date(p1, p0, {}) {{ 0 }} else {{ 22 }}", name == "localtime_s"),
@@ -697,6 +708,9 @@ fn usual_method(owner: &str, name: &str, given: &[String], result: &str) -> Opti
         let value = if n == 1 { super::types::default_value_for(of) } else { turned("p1", ty(1).trim_start_matches('&'), of).map(|v| if ty(1) == of { "p1".into() } else { v })? };
         return Some(format!("*p0 = Some({value}); {}", if result == "()" { "" } else { "&raw mut *(*p0).as_mut().unwrap()" }));
     }
+    if owner.starts_with("Option<") && name == "get" && n == 1 && result.starts_with('*') {
+        return Some(format!("(*(p0 as *mut {owner})).as_mut().unwrap() as *mut _ as {result}"));
+    }
     if owner == "String" || owner == "&'static str" {
         let own = owner == "String";
         // Letters of a parameter, whatever kind of text it is.
@@ -833,6 +847,9 @@ mod tests {
             ("bit_width", "", &["u32"], "i32", "assert_eq!((F(0), F(1), F(255)), (0, 1, 8));"),
             ("rotl", "", &["u8", "i32"], "u8", "assert_eq!((F(0x81, 1), F(0x81, -1)), (3, 0xc0));"),
             ("bit_cast", "", &["*const f32"], "u32", "assert_eq!(F(&1.0), 0x3f80_0000);"),
+            ("get", "Option<u32>", &["*mut Option<u32>"], "*mut u32", "let mut a = Some(3); *F(&mut a) += 1; assert_eq!(a, Some(4));"),
+            ("get", "Option<u32>", &["*const Option<u32>"], "*const u32", "let a = Some(3); assert_eq!(*F(&a), 3);"),
+            ("WSAStartup", "", &["u16", "*mut ()"], "i32", "assert_eq!(F(0x202, std::ptr::null_mut()), 0);"),
             ("to_string", "", &["f64"], "String", "assert_eq!(F(1.5), \"1.500000\");"),
             ("copy", "", &["*const u8", "*const u8", "*mut u32"], "*mut u32", "let a = [1u8, 2, 3]; let mut b = [9u32; 4]; let p = a.as_ptr(); let q = b.as_mut_ptr(); assert_eq!(F(p, p.add(3), q), q.add(3)); assert_eq!(b, [1, 2, 3, 9]);"),
             ("copy_n", "", &["*const u32", "u64", "*mut u32"], "*mut u32", "let a = [1u32, 2, 3]; let mut b = [0u32; 3]; F(a.as_ptr(), 2, b.as_mut_ptr()); assert_eq!(b, [1, 2, 0]);"),

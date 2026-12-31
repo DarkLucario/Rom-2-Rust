@@ -1214,6 +1214,10 @@ fn draft_callee<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<String, String> {
             if matches!(r.name(), "__builtin_trap" | "abort") {
                 return Ok("std::process::abort".into());
             }
+            // A class that stands in a function. Its methods have no path that goes anywhere else.
+            if let Some(class) = ctx.known.in_function(r) {
+                return Ok(format!("{}::{}", ident(class.name()), super::class::method_name(r.id, r.name(), ctx)));
+            }
             super::library::system(r, ctx);
             if let Some(path) = ctx.known.places.value(ctx.known.first(r.id)).or_else(|| ctx.known.places.value(r.id)) {
                 return Ok(path.clone());

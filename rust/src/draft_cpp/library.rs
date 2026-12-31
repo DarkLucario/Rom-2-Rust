@@ -453,7 +453,7 @@ fn said_numbers(callee: N<'_>) -> Option<String> {
 
 /// A function of a library, by the signature that Clang gives. `call` is None where only its name stands.
 pub fn function<'a>(callee: N<'a>, args: &[N<'a>], call: Option<N<'a>>, ctx: &Ctx<'a>) -> Option<String> {
-    let target = callee.refers().filter(|r| matches!(r.kind, "FunctionDecl" | "CXXMethodDecl") && ctx.known.places.project && ctx.known.places.value(ctx.known.first(r.id)).is_none())?;
+    let target = callee.refers().filter(|r| matches!(r.kind, "FunctionDecl" | "CXXMethodDecl") && ctx.known.places.project && ctx.known.places.value(ctx.known.first(r.id)).is_none() && ctx.known.in_function(*r).is_none())?;
     let (result, params) = crate::compare_cpp::split_fn_signature(target.plain_type())?;
     let mut given: Vec<String> = params.iter().enumerate().filter(|(_, p)| **p != "...").map(|(i, p)| {
         let ty = types::map_held(p, ctx);

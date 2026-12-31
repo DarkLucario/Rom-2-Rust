@@ -232,6 +232,20 @@ impl<'a> Known<'a> {
             .or_else(|| self.records(said).into_iter().find(|b| b.id != class.id))
     }
 
+    /// The class of a method of the project when that class stands in a function.
+    pub fn in_function(&self, m: N<'a>) -> Option<N<'a>> {
+        let own = m.kind == "CXXMethodDecl" && self.places.own.contains(m.id) && self.places.value(self.first(m.id)).or_else(|| self.places.value(m.id)).is_none();
+        if !own {
+            return None;
+        }
+        self.owner(m.id).filter(|c| !c.name().is_empty() && self.places.class(c.id).is_none())
+    }
+
+    /// The class that a field or a method stands in.
+    pub fn owner(&self, id: &str) -> Option<N<'a>> {
+        self.records.values().flatten().map(|r| r.1).find(|r| r.inner().iter().any(|m| m.id == id))
+    }
+
     /// The records that a type can mean: those with the full name if there are any.
     pub fn records(&self, ty: &str) -> Vec<N<'a>> {
         // Every version of a template is its own.
@@ -382,7 +396,7 @@ pub fn offset_from_nothing<'a>(place: N<'a>, ctx: &Ctx<'a>) -> Option<String> {
     while at.kind == "MemberExpr" {
         let base = super::expr::bare(*at.inner().first()?);
         let id = at.decl_id;
-        let (name, owner) = (&ctx.known.fields.get(id)?.name, ctx.known.records.values().flatten().find(|r| r.1.inner().iter().any(|f| f.id == id))?.1);
+        let (name, owner) = (&ctx.known.fields.get(id)?.name, ctx.known.owner(id)?);
         steps.push(format!("std::mem::offset_of!({}, {name})", ctx.known.places.class(owner.id)?.path));
         if at.arrow {
             let zero = base.kind.ends_with("CastExpr") && crate::ast::walk(base).last().is_some_and(|z| z.kind == "IntegerLiteral" && z.value == Some("0"))

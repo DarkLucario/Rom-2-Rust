@@ -574,7 +574,10 @@ u32 sums(u32 n) {
 #[test]
 fn places_without_a_name_run_like_the_original() {
     runs_alike(r#"
+#include <algorithm>
+#include <array>
 #include <cstdint>
+#include <ctime>
 #include <functional>
 #include <memory>
 #include <set>
@@ -593,7 +596,10 @@ u32 parts(u32 n) { Base b; b.n = n; auto p = std::make_unique<Part>(std::move(b.
 u32 either(u32 n) { u32 a = 1, b = 2; (n & 1 ? a = n : b = n * 3) += 5; const Named* k = nullptr; Named one{n % 3 ? "CA" : "XS"}; k = &one; return a * 1000 + b + (k->Name().starts_with("CA") ? 7 : 0); }
 u32 called(u32 n) { u32 r = 0; Event e{[&r](u64 user, int late) { r = u32(user) * 10 + u32(late); }}; e.call(n, 3); return r; }
 u32 copies(u32 n) { u8 raw[6] = {1, 2, 3, 4, 5, u8(n)}; std::span<u8> s(raw, n % 6 + 1); std::vector<u8> v{s.begin(), s.end()}; std::set<u32> k{n, 3, 9}; std::vector<u32> w{k.begin(), k.end()}; u32 r = 0; for (u8 x : v) r = r * 7 + x; for (u32 x : w) r = r * 7 + x; return r; }
-"#, &["sums", "parts", "either", "called", "copies"]);
+u32 local(u32 n) { union Wide { u32 all; static int Bias() { return 127; } } a{n}; union Slim { u32 all; static int Bias() { return 63; } } b{n % 9}; return a.all + b.all * 1000 - Wide::Bias() + Slim::Bias(); }
+u32 cut(u32 n) { std::array<u8, 6> all{'a', 'b', 'c', u8(n % 3 ? 'd' : 0), 'e', 0}; const auto& f = all; std::string s(f.begin(), std::find(f.begin(), f.end(), u8{0})); return u32(s.size() * 1000 + s.back()); }
+u32 waits(u32 n) { const auto from = std::clock(); return u32(std::clock() - from < 5000) + n; }
+"#, &["sums", "parts", "either", "called", "copies", "local", "cut", "waits"]);
 }
 
 #[test]

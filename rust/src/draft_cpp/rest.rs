@@ -39,6 +39,9 @@ pub fn free(name: &str, given: &[String], result: &str) -> Option<String> {
         ("qsort" | "qsort_s", 4 | 5) => format!(
             "let size = p2 as usize; let all = std::slice::from_raw_parts_mut(p0.cast::<u8>(), p1 as usize * size); let from = all.to_vec(); let mut order: Vec<&[u8]> = from.chunks_exact(size.max(1)).collect(); let less = p3.unwrap(); cpp_ordered(&mut order, &mut |a, b| less({}a.as_ptr().cast_mut().cast(), b.as_ptr().cast_mut().cast()) > 0); for (to, one) in all.chunks_exact_mut(size.max(1)).zip(order) {{ to.copy_from_slice(one); }}",
             if n == 5 { "p4, " } else { "" }),
+        // Hints that a processor or a compiler may leave out, and how fine Windows' clock is.
+        ("_mm_prefetch" | "__assume", _) => "".into(),
+        ("timeBeginPeriod" | "timeEndPeriod", 1) => "0".into(),
         ("DebugBreak", 0) => "std::process::abort()".into(),
         ("GetStdHandle", 1) => "p0 as usize as *mut ()".into(),
         ("FormatMessageA", 7) => "let text = std::ffi::CString::new(std::io::Error::from_raw_os_error(p2 as i32).to_string()).unwrap_or_default(); let n = text.as_bytes().len(); if p0 & 0x100 != 0 { p4.cast::<*mut i8>().write(text.into_raw().cast()); n as u32 } else if n < p5 as usize { std::ptr::copy_nonoverlapping(text.as_ptr().cast::<u8>(), p4.cast(), n + 1); n as u32 } else { 0 }".into(),
