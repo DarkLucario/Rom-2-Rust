@@ -323,6 +323,19 @@ pub(super) fn gather(out: &Path, versions: &Path, modules: &mut BTreeSet<String>
         }
     }
     for (module, made) in all {
+        // What a C++ file only names itself comes after what it has. It is there already when nothing drafted the file again.
+        let at = out.join(format!("{module}.rs"));
+        if !module.ends_with("_t") && modules.contains(&module) && let Ok(mut text) = crate::common::any_text(&at) {
+            for ((inside, name), mut parts) in made {
+                parts.settle();
+                let lines: Vec<&str> = parts.lines().collect();
+                if inside.is_empty() && !text.contains(&format!("\npub struct {name};")) {
+                    text.push_str(&format!("\n{}\n", lines.join("\n")));
+                }
+            }
+            write_text(&at, &text)?;
+            continue;
+        }
         let mut space = Space::default();
         for ((inside, _), mut parts) in made {
             let pad = "    ".repeat(inside.len());

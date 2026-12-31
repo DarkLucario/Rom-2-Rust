@@ -200,7 +200,7 @@ pub fn ciphers(base: &str, ctx: &Ctx<'_>) -> Option<String> {
         let mode = if name.contains("CTR_ModePolicy") { 0 } else if name.ends_with("CBC_Encryption>") { 1 } else if name.ends_with("CBC_Decryption>") { 2 } else { return None };
         return Some(format!("{}<{mode}>", ctx.own("CppCipher")));
     }
-    None
+    super::crypto::class(name, ctx)
 }
 
 /// One of `ciphers`, made from a key: `HMAC(key, size)`, `Encryption(key, size, start)`.
@@ -217,6 +217,9 @@ pub fn cipher_made(ty: &str, args: &[String]) -> Option<String> {
 
 /// The methods of `ciphers`.
 pub fn cipher_method(owner: &str, name: &str, given: &[String], result: &str) -> Option<String> {
+    if let Some(done) = super::crypto::method(owner, name, given, result) {
+        return Some(done);
+    }
     let kind = own_name(owner)?;
     let n = given.len();
     let data = |at: usize, len: usize| format!("cpp_bytes(p{at} as *const u8, p{len} as usize)");
@@ -338,7 +341,7 @@ fn given(call: N<'_>, i: usize, it: &str) -> Option<String> {
 /// The types that a pair, a tuple or a table is made of, or the type itself.
 fn inside(said: &str) -> Vec<String> {
     let said = types::strip_cv(said);
-    match ["std::pair<", "std::tuple<", "std::array<", "std::vector<"].iter().find_map(|p| said.strip_prefix(p)).and_then(|t| t.strip_suffix('>')) {
+    match ["std::pair<", "std::tuple<", "std::array<", "std::vector<", "std::variant<"].iter().find_map(|p| said.strip_prefix(p)).and_then(|t| t.strip_suffix('>')) {
         Some(args) => types::split_top(args, ",").into_iter().filter(|a| !a.contains("std::allocator<")).flat_map(|a| inside(a.trim())).collect(),
         // What the places in a list lead to.
         None => match types::iterator(&said) {

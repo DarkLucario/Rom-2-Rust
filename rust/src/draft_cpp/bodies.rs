@@ -2,7 +2,7 @@
 //! its exact types; for the ones that are known here it also gets a body. The others say what is still missing.
 
 /// The type behind a pointer.
-fn at(ty: &str) -> Option<&str> {
+pub(super) fn at(ty: &str) -> Option<&str> {
     ty.strip_prefix("*const ").or_else(|| ty.strip_prefix("*mut "))
 }
 

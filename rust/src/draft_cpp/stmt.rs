@@ -161,6 +161,21 @@ pub fn draft_stmt<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<(), String> {
             }
             Ok(())
         }
+        "IfStmt" if let Some(label) = shared_label(node, ctx) => {
+            ctx.labels += 1;
+            let name = format!("'l{}", ctx.labels);
+            ctx.joins.push((label, node, name.clone()));
+            let at = ctx.out.len();
+            ctx.push("{");
+            ctx.indent += 1;
+            let done = draft_stmt(node, ctx);
+            ctx.indent -= 1;
+            ctx.push("}");
+            ctx.joins.pop();
+            done?;
+            name_if_used(ctx, at, &name);
+            Ok(())
+        }
         "IfStmt" => {
             let mut kids = node.inner();
             let scoped = node.has_init || node.has_var;
@@ -177,7 +192,7 @@ pub fn draft_stmt<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<(), String> {
                 return Err("malformed IfStmt".into());
             }
             let (cond, then_s, else_s) = (kids[0], kids[1], kids.get(2).copied());
-            let c = expr::draft_expr(cond, ctx)?;
+            let c = expr::truth(cond, ctx)?;
             // `if constexpr`: a version of a template only has the way that it takes.
             let sure = match c.trim_matches(['(', ')', ' ']) { "true" => Some(Some(then_s)), "false" => Some(else_s), _ => None };
             match sure {
@@ -214,7 +229,7 @@ pub fn draft_stmt<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<(), String> {
             looped(ctx, |ctx| {
                 match given {
                     [cond] => {
-                        let c = expr::draft_expr(cond, ctx)?;
+                        let c = expr::truth(cond, ctx)?;
                         ctx.push(format!("while {c} {{"));
                     }
                     // `while (T* p = next())` makes `p` again for every turn.
@@ -222,7 +237,7 @@ pub fn draft_stmt<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<(), String> {
                         ctx.push("loop {");
                         ctx.indent += 1;
                         draft_stmt(made, ctx)?;
-                        let c = expr::draft_expr(cond, ctx)?;
+                        let c = expr::truth(cond, ctx)?;
                         ctx.push(format!("if !({c}) {{ break; }}"));
                         ctx.indent -= 1;
                     }
@@ -241,7 +256,7 @@ pub fn draft_stmt<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<(), String> {
                 ctx.push("loop {");
                 ctx.indent += 1;
                 before_the_step(body, ctx)?;
-                let c = expr::draft_expr(cond, ctx)?;
+                let c = expr::truth(cond, ctx)?;
                 ctx.push(format!("if !({c}) {{ break; }}"));
                 ctx.indent -= 1;
                 ctx.push("}");
@@ -260,7 +275,7 @@ pub fn draft_stmt<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<(), String> {
                 draft_stmt(init, ctx)?;
             }
             looped(ctx, |ctx| {
-                let c = if cond.kind.is_empty() { "true".into() } else { expr::draft_expr(cond, ctx)? };
+                let c = if cond.kind.is_empty() { "true".into() } else { expr::truth(cond, ctx)? };
                 ctx.push(if c == "true" { "loop {".into() } else { format!("while {c} {{") });
                 ctx.indent += 1;
                 if step.kind.is_empty() {
@@ -281,7 +296,10 @@ pub fn draft_stmt<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<(), String> {
         "CXXTryStmt" => super::dispatch::draft_try(node, ctx),
         "SwitchStmt" => draft_switch(node, ctx),
         "GotoStmt" => {
-            let Some((at, name, arm)) = ctx.gotos.get(node.label) else { return draft_far_goto(node.label, ctx) };
+            let Some((at, name, arm)) = ctx.gotos.get(node.label) else {
+                let join = ctx.joins.iter().rev().find(|j| j.0 == node.label && !ctx.following.contains(&j.0)).cloned();
+                return if let Some((label, whole, name)) = join { draft_goto_next_door(label, whole, &name, ctx) } else { draft_far_goto(node.label, ctx) };
+            };
             let line = format!("{{ {at} = {arm}; continue {name}; }}");
             ctx.push(line);
             Ok(())
@@ -416,6 +434,9 @@ fn draft_local_var<'a>(decl: N<'a>, name: &str, ctx: &mut Ctx<'a>) -> Result<(),
             }
             return Ok(());
         }
+        if let Some(says) = Some(expr::bare(*init)).filter(|l| l.kind == "LambdaExpr").and_then(|l| super::templates::says(l, ctx)) {
+            ctx.lambdas.insert(decl.id, says);
+        }
         let at = format!("&raw mut {name}");
         let val = super::class::value_at(init, &said, at.clone(), ctx)?;
         if val.contains("cpp_with(") || val.contains("cpp_place(") {
@@ -458,7 +479,7 @@ fn draft_for_range<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<(), String> {
         draft_stmt(k, ctx)?;
     }
     looped(ctx, |ctx| {
-        let c = expr::draft_expr(cond, ctx)?;
+        let c = expr::truth(cond, ctx)?;
         ctx.push(format!("while {c} {{"));
         ctx.indent += 1;
         draft_stmt(var, ctx)?;
@@ -532,6 +553,31 @@ fn from_label<'a>(at: N<'a>, label: &str) -> Option<Vec<N<'a>>> {
     }
 }
 
+/// A label in one way of an `if` that another way of the same `if` jumps to.
+fn shared_label<'a>(node: N<'a>, ctx: &Ctx<'a>) -> Option<&'a str> {
+    let labels: Vec<&str> = crate::ast::walk(node).filter(|k| k.kind == "LabelStmt").map(|k| k.decl_id).collect();
+    if labels.is_empty() {
+        return None;
+    }
+    // One in a loop or a `switch` has no way from there to the end of the `if`.
+    crate::ast::walk(node).filter(|k| k.kind == "GotoStmt").map(|k| k.label)
+        .find(|l| labels.contains(l) && !ctx.gotos.contains_key(l) && !ctx.joins.iter().any(|j| j.0 == *l) && from_label(node, l).is_some())
+}
+
+/// `goto` from one way of an `if` into another: what runs from the label to the end of the `if` stands here once more.
+fn draft_goto_next_door<'a>(label: &'a str, whole: N<'a>, name: &str, ctx: &mut Ctx<'a>) -> Result<(), String> {
+    let all = from_label(whole, label).ok_or("goto into another block")?;
+    ctx.following.push(label);
+    ctx.push("{");
+    ctx.indent += 1;
+    let done = all.into_iter().try_for_each(|s| draft_stmt(s, ctx));
+    ctx.push(format!("break {name};"));
+    ctx.indent -= 1;
+    ctx.push("}");
+    ctx.following.pop();
+    done
+}
+
 /// `goto` to a label in another block. What runs from there on until the function gives its result stands here once more.
 fn draft_far_goto<'a>(label: &'a str, ctx: &mut Ctx<'a>) -> Result<(), String> {
     const WHY: &str = "goto into or out of another block";
@@ -603,6 +649,27 @@ fn handed_over<'a>(value: &N<'a>, said: &str, ctx: &Ctx<'a>) -> Option<String> {
     (local && types::held(of.plain_type()).is_none() && said.matches(&copied).count() == 1).then(|| said.replacen(&copied, &crate::types::ident(of.name()), 1))
 }
 
+/// `case (int)10L:`, where Clang does not say the number itself. A number alone is a pattern as it is.
+fn number(node: N<'_>, ctx: &Ctx<'_>) -> Option<i128> {
+    match (node.kind, node.inner()) {
+        ("IntegerLiteral", _) => node.number(),
+        ("ConstantExpr" | "ImplicitCastExpr" | "CStyleCastExpr" | "ParenExpr", [inner]) => number(inner, ctx),
+        ("UnaryOperator", [inner]) if node.opcode == "-" => number(inner, ctx).map(|n| -n),
+        ("UnaryOperator", [inner]) if node.opcode == "~" => number(inner, ctx).map(|n| !n),
+        ("BinaryOperator", [a, b]) => {
+            let (a, b) = (number(a, ctx)?, number(b, ctx)?);
+            Some(match node.opcode {
+                "+" => a + b, "-" => a - b, "*" => a * b, "|" => a | b, "&" => a & b, "^" => a ^ b,
+                "<<" if (0..64).contains(&b) => a << b, ">>" if (0..64).contains(&b) => a >> b,
+                "/" if b != 0 => a / b, "%" if b != 0 => a % b,
+                _ => return None,
+            })
+        }
+        ("DeclRefExpr", _) => ctx.known.places.numbers_of.get(node.refers()?.id).copied(),
+        _ => None,
+    }
+}
+
 fn draft_switch<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<(), String> {
     let mut kids = node.inner();
     let made = usize::from(node.has_init) + usize::from(node.has_var);
@@ -641,6 +708,7 @@ fn draft_switch<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<(), String> {
                     let named = crate::ast::walk(*pattern).any(|k| k.kind == "DeclRefExpr" && k.refers().is_some_and(|r| r.kind == "VarDecl" || !ctx.known.places.own.contains(r.id)));
                     arm.patterns.push(match pattern.value {
                         Some(v) if named => v.to_owned(),
+                        None if !matches!(pattern.kind, "DeclRefExpr") && !matches!(expr::bare(*pattern).kind, "DeclRefExpr") && let Some(v) = number(*pattern, ctx) => v.to_string(),
                         None if named => return Err("switch label whose number is not known".into()),
                         _ => expr::draft_expr(pattern, ctx)?,
                     });

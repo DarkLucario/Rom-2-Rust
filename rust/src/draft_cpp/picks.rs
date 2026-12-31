@@ -64,3 +64,17 @@ macro_rules! cpp_first_of {
     (@ ; $($seen:ident)*) => {};
 }
 cpp_first_of!(A B C D E F G H I J K L);
+
+macro_rules! cpp_picked_keys {
+    ($([$($n:tt $t:ident)+])*) => { $(
+        impl<$($t: CppHash),+> CppHash for CppVariant<($($t,)+)> {
+            fn cpp_hash(&self) -> u64 {
+                match self.at { $($n => cpp_mix($n, unsafe { (*self.value.cast::<$t>()).cpp_hash() }),)+ _ => 0 }
+            }
+            fn cpp_same(&self, other: &Self) -> bool {
+                self.at == other.at && match self.at { $($n => unsafe { (*self.value.cast::<$t>()).cpp_same(&*other.value.cast::<$t>()) },)+ _ => true }
+            }
+        }
+    )* };
+}
+cpp_picked_keys!([0 A] [0 A 1 B] [0 A 1 B 2 C] [0 A 1 B 2 C 3 D]);

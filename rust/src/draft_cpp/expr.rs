@@ -46,7 +46,7 @@ pub fn listed<'a>(list: &N<'a>, ctx: &mut Ctx<'a>) -> Result<String, String> {
 
 /// The address of a place, for a reference of type `ty`.
 pub fn address(place: &str, ty: &str) -> String {
-    let fixed = types::is_const_qualified(ty.trim().trim_end_matches('&'));
+    let fixed = types::is_fixed(ty.trim().trim_end_matches('&'));
     // The place behind a pointer has that pointer as its address.
     if let Some(p) = place.strip_prefix("(*").and_then(|p| p.strip_suffix(')')) && p.chars().all(|c| c.is_alphanumeric() || c == '_') && p != "self" {
         return p.to_owned();
@@ -197,6 +197,13 @@ fn between<'a>(node: N<'a>, inner: N<'a>, expr: &str, ctx: &Ctx<'a>) -> Result<S
     // `Seen *const` is a pointer that stays, to something that does not have to.
     let meant = node.plain_type().trim_end();
     let meant = meant.strip_suffix("*const").map_or(meant.to_owned(), |t| format!("{t}*"));
+    if let Some(path) = known::library_path(said, &meant, ctx) {
+        let (path, of) = (path.join("."), pointer.map_or(to.as_str(), |p| p.0));
+        return Ok(match pointer {
+            None => format!("(*((&raw const {start}.{path}) as *mut {of}))"),
+            Some((_, change)) => format!("{{ let __p = {start}; if __p.is_null() {{ {} }} else {{ (&raw const (*__p).{path}) as *{} {of} }} }}", types::default_value_for(&to), raw(!change)),
+        });
+    }
     let Some((path, first)) = known::base_path(said, &meant, ctx) else {
         return Ok(inside_library(start, inner, &to, ctx)); // made of something in a library
     };
@@ -340,7 +347,8 @@ fn step<'a>(node: N<'a>, place: N<'a>, x: &str, value: bool, ctx: &Ctx<'a>) -> S
     let pointer = pointee(&ty).is_some();
     let number = pointer || WRAPS.contains(&ty.as_str()) || matches!(ty.as_str(), "i32" | "i64" | "isize");
     if !number {
-        return format!("{{ {x} {op}= 1; {x} }}");
+        let one = if matches!(ty.as_str(), "f32" | "f64") { "1.0" } else { "1" };
+        return if value && node.postfix && one == "1.0" { format!("{{ let __old = {x}; {x} {op}= {one}; __old }}") } else { format!("{{ {x} {op}= {one}; {x} }}") };
     }
     let (first, x) = if acts(place) { (format!("let __at = &mut ({x}); "), "(*__at)") } else { (String::new(), x) };
     let change = if pointer { format!("{x} = {}", moved(x, "1", op == "-")) } else if WRAPS.contains(&ty.as_str()) { format!("{x} = {x}.{method}(1)") } else { format!("{x} {op}= 1") };
@@ -572,7 +580,62 @@ fn assign<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<String, String> {
     Ok(wrapping(node, &lhs, &rhs, ctx).or_else(|| widened(node, &lhs, &rhs, ctx)).unwrap_or_else(|| format!("{lhs} {} {rhs}", node.opcode)))
 }
 
+/// `a < b`, `a && b` and `!a`, which are numbers in C.
+fn asks(node: N<'_>) -> bool {
+    match node.kind {
+        "BinaryOperator" => matches!(node.opcode, "==" | "!=" | "<" | ">" | "<=" | ">=" | "&&" | "||"),
+        "UnaryOperator" => node.opcode == "!",
+        _ => false,
+    }
+}
+
+/// Something that says yes or no. In C that is every number that is not 0 and every place that is not empty.
+pub fn truth<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<String, String> {
+    if let ("ParenExpr", [inner]) = (node.kind, node.inner()) {
+        return Ok(format!("({})", truth(inner, ctx)?));
+    }
+    let ty = types::map_cpp_type(&types::strip_cv(node.plain_type()), ctx);
+    if asks(node) && ty == "i32" {
+        ctx.truth = true;
+        return draft_expr(node, ctx);
+    }
+    if let ("ImplicitCastExpr", "IntegralCast", [inner]) = (node.kind, node.cast, node.inner()) && ty != "bool" {
+        return truth(inner, ctx);
+    }
+    if node.kind == "IntegerLiteral" && ty == "i32" {
+        return Ok((node.value != Some("0")).to_string());
+    }
+    let x = draft_expr(node, ctx)?;
+    Ok(match ty.as_str() {
+        "i8" | "u8" | "i16" | "u16" | "i32" | "u32" | "i64" | "u64" | "usize" | "isize" => format!("(({x}) != 0)"),
+        "f32" | "f64" => format!("(({x}) != 0.0)"),
+        t if types::is_call(t) && !node.plain_type().contains("std::") => format!("({x}).is_some()"),
+        t if pointee(t).is_some() && bare(node).kind != "CXXThisExpr" => format!("(!({x}).is_null())"),
+        // An enum in C. In C++ something of a class has become a `bool` before.
+        t if t.starts_with("crate::") && !t.contains('<') && ctx.known.records(&types::strip_cv(node.plain_type())).is_empty() => format!("(({x}) != 0)"),
+        _ => x,
+    })
+}
+
+/// True for a value that is a class of the project.
+fn whole_struct<'a>(node: N<'a>, ty: &str, ctx: &Ctx<'a>) -> bool {
+    !known::is_plain(ty) && !types::is_call(ty) && !ty.starts_with(['[', '(']) && (ctx.known.places.project && ty.starts_with(super::library::MODULE)) || !known::is_plain(ty) && !types::is_call(ty) && !ty.starts_with(['[', '(']) && !ctx.known.records(&types::strip_cv(node.plain_type())).is_empty()
+}
+
+/// `NULL` as C writes it, whatever it stands for.
+fn is_null(node: N<'_>) -> bool {
+    match (node.kind, node.inner()) {
+        ("ImplicitCastExpr" | "CStyleCastExpr" | "ParenExpr", [inner]) => node.cast == "NullToPointer" || is_null(inner),
+        _ => false,
+    }
+}
+
 pub fn draft_expr<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<String, String> {
+    let truth = std::mem::take(&mut ctx.truth);
+    if !truth && asks(node) && node.plain_type() == "int" {
+        ctx.truth = true;
+        return Ok(format!("(({}) as i32)", draft_expr(node, ctx)?));
+    }
     match node.kind {
         "IntegerLiteral" => Ok(node.value.unwrap_or("0").to_owned()),
         "FloatingLiteral" => {
@@ -599,6 +662,8 @@ pub fn draft_expr<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<String, String> 
             let inner = node.inner().first().ok_or("empty ParenExpr")?;
             Ok(format!("({})", draft_expr(inner, ctx)?))
         }
+        // `(struct Buffer){a, 0}`
+        "CompoundLiteralExpr" => draft_expr(node.inner().first().ok_or("empty CompoundLiteralExpr")?, ctx),
         "ImplicitCastExpr"
         | "CXXRewrittenBinaryOperator"
         | "MaterializeTemporaryExpr"
@@ -623,7 +688,15 @@ pub fn draft_expr<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<String, String> 
                 match (node.cast, pointee(&to)) {
                     ("BaseToDerivedMemberPointer" | "DerivedToBaseMemberPointer", _) => return method_pointer(node, *inner, &expr, ctx),
                     ("DerivedToBase" | "UncheckedDerivedToBase", _) => return between(node, inner, &expr, ctx),
-                    ("FunctionToPointerDecay", _) if types::is_call(&to) => return Ok(format!("Some({})", draft_callee(inner, ctx)?)),
+                    // `(*f)(x)`
+                    ("FunctionToPointerDecay", _) if bare(inner).kind == "UnaryOperator" => return Ok(expr),
+                    // C copies a whole struct where C++ would call a constructor.
+                    ("LValueToRValue", _) if whole_struct(node, &to, ctx) => return Ok(format!("({expr}).clone()")),
+                    ("FunctionToPointerDecay", _) if types::is_call(&to) => return Ok(match draft_callee(inner, ctx)?.as_str() {
+                        // Rust's own never comes back, which makes it another type.
+                        "std::process::abort" => "Some(|| std::process::abort())".into(),
+                        name => format!("Some({name})"),
+                    }),
                     ("PointerToBoolean" | "MemberPointerToBoolean", _) if types::is_call(&types::map_cpp_type(inner.plain_type(), ctx)) => return Ok(format!("({expr}).is_some()")),
                     ("NullToMemberPointer", _) => return Ok("None".into()),
                     ("IntegralToBoolean", _) => return Ok(format!("(({expr}) != 0)")),
@@ -685,7 +758,7 @@ pub fn draft_expr<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<String, String> 
                 if types::map_cpp_type(inner.plain_type(), ctx) == to {
                     return Ok(expr);
                 }
-                let fixed = types::is_const_qualified(node.plain_type());
+                let fixed = types::is_fixed(node.plain_type().trim_end_matches(['&', ' ']));
                 let at = address(&expr, if fixed { "const T&" } else { "T&" });
                 return Ok(format!("(*({at} as *{} {to}))", if fixed { "const" } else { "mut" }));
             }
@@ -839,7 +912,14 @@ pub fn draft_expr<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<String, String> 
                 });
             }
             if op.ends_with(".*") || op.ends_with("->*") {
-                return Err("pointer to a field".into());
+                // `self->*origin` where the version of the template says which field that is: `&Room::door`.
+                let mut said = node.inner()[1];
+                while matches!(said.kind, "SubstNonTypeTemplateParmExpr" | "ConstantExpr" | "ParenExpr" | "ImplicitCastExpr") && let Some(inner) = said.inner().last() {
+                    said = *inner;
+                }
+                let field = said.inner().first().filter(|_| said.opcode == "&").and_then(|d| d.refers()).and_then(|d| ctx.known.fields.get(d.id)).filter(|f| !f.wrapped && !f.held);
+                let name = field.map(|f| f.name.clone()).ok_or("pointer to a field")?;
+                return Ok(format!("{}.{name}", object(node.inner()[0], op.starts_with('-'), ctx)?));
             }
             // What `std::atomic<bool>` is here is a number elsewhere, but it cannot be copied.
             let kept = |ty: &str| !super::known::is_plain(ty) || super::keys::atomic(ty);
@@ -848,6 +928,14 @@ pub fn draft_expr<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<String, String> 
             }
             if op == "," {
                 return Ok(format!("{{ {}; {} }}", draft_effect(node.inner()[0], ctx)?, draft_expr(node.inner()[1], ctx)?));
+            }
+            if matches!(op, "&&" | "||") && node.plain_type() == "int" {
+                return Ok(format!("{} {op} {}", self::truth(node.inner()[0], ctx)?, self::truth(node.inner()[1], ctx)?));
+            }
+            // A function that may be missing is an `Option`, and nothing compares that with a place.
+            if let (true, [a, b]) = (matches!(op, "==" | "!="), node.inner()) && let Some(f) = if is_null(b) { Some(a) } else if is_null(a) { Some(b) } else { None }
+                && types::is_call(&types::map_cpp_type(&types::strip_cv(f.plain_type()), ctx)) {
+                return Ok(format!("({}).{}()", draft_expr(f, ctx)?, if op == "==" { "is_none" } else { "is_some" }));
             }
             let lhs = draft_expr(node.inner()[0], ctx)?;
             if op == "<=>" {
@@ -876,6 +964,9 @@ pub fn draft_expr<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<String, String> 
         }
         "UnaryOperator" => {
             let inner = node.inner().first().ok_or("empty UnaryOperator")?;
+            if node.opcode == "!" && node.plain_type() == "int" {
+                return Ok(format!("!({})", self::truth(inner, ctx)?));
+            }
             let x = draft_expr(inner, ctx)?;
             match node.opcode {
                 "++" | "--" => Ok(step(node, inner, &x, true, ctx)),
@@ -886,7 +977,11 @@ pub fn draft_expr<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<String, String> 
                 "!" => Ok(format!("!({x})")),
                 "~" => Ok(format!("!({x})")),
                 "*" if bare(node.inner()[0]).kind == "CXXThisExpr" => Ok(if ctx.me == "self" { "(*self)".into() } else { ctx.me.to_owned() }),
+                // What a function pointer points to is the function, which is the pointer again.
+                "*" if types::is_call(&types::map_cpp_type(&types::strip_cv(inner.plain_type()), ctx)) => Ok(x),
                 "*" => Ok(format!("(*({x}))")),
+                // C gives `(Room){1, 2}` a place of its own, which lasts longer than the expression.
+                "&" if bare(inner).kind == "CompoundLiteralExpr" => Ok(format!("(&mut {x} as {})", types::map_cpp_type(node.plain_type(), ctx))),
                 "&" => {
                     let ty = types::map_cpp_type(node.plain_type(), ctx);
                     Ok(match pointee(&ty) {
@@ -904,7 +999,7 @@ pub fn draft_expr<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<String, String> 
             if node.inner().len() < 3 {
                 return Err("malformed ConditionalOperator".into());
             }
-            let c = draft_expr(node.inner()[0], ctx)?;
+            let c = self::truth(node.inner()[0], ctx)?;
             let t = draft_expr(node.inner()[1], ctx)?;
             let e = draft_expr(node.inner()[2], ctx)?;
             let either = &node.inner()[1..];
@@ -1025,7 +1120,7 @@ pub fn draft_expr<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<String, String> 
             if !ty.starts_with('[') && !ty.starts_with("Vec<") {
                 let given = node.inner();
                 return match given {
-                    [] => Ok(types::default_value_for(&ty)),
+                    _ if given.iter().all(|k| k.kind == "ImplicitValueInitExpr") => Ok(types::default_value_for(&ty)),
                     [one] if types::map_cpp_type(one.plain_type(), ctx) == ty || known::is_plain(&ty) || matches!(ty.as_str(), "String" | "&'static str") => draft_expr(one, ctx),
                     _ if ty.starts_with(super::library::MODULE) => {
                         let args = given.iter().map(|k| draft_expr(k, ctx)).collect::<Result<Vec<_>, _>>()?;

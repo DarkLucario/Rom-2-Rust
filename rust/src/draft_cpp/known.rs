@@ -193,6 +193,15 @@ impl<'a> Known<'a> {
             }
             todo.extend(n.kids.iter().map(|k| (*k, below.clone())));
         }
+        // `typedef struct { … } Name;`: in C the struct itself has no name at all, not even for Clang.
+        let nameless: HashMap<&str, (String, N<'a>)> = known.records.values().flatten().filter(|r| r.1.name().is_empty()).map(|r| (r.1.id, (r.0.rsplit_once("::").map_or(String::new(), |s| format!("{}::", s.0)), r.1))).collect();
+        for n in crate::ast::walk(root).filter(|n| n.kind == "TypedefDecl" && !n.is_implicit) {
+            let of = crate::ast::walk(n).flat_map(|t| t.part("ownedTagDecl").iter().chain(t.part("decl"))).find_map(|d| nameless.get(d.id));
+            // A pointer to such a struct is something else than the struct.
+            if let Some((scope, record)) = of.filter(|_| !n.plain_type().contains(['*', '[', '('])) && !known.records.contains_key(n.name()) {
+                known.records.insert(n.name().to_owned(), vec![(format!("{scope}{}", n.name()), *record)]);
+            }
+        }
         for n in crate::ast::walk(root) {
             if n.id.is_empty() || !matches!(n.kind, "FunctionDecl" | "CXXMethodDecl" | "CXXConstructorDecl") {
                 continue;
@@ -402,6 +411,12 @@ fn descend<'a>(ty: &str, field: &str, sum: &mut Vec<String>, ctx: &Ctx<'a>) -> R
 /// The fields that lead from an object of one class to the part of it that is `to`, and whether
 /// that part stands at the very start.
 pub fn base_path<'a>(from: &str, to: &str, ctx: &Ctx<'a>) -> Option<(Vec<String>, bool)> {
+    let (from, to) = both(from, to, ctx)?;
+    base_path_of(from, to, ctx)
+}
+
+/// The records of two types.
+fn both<'a>(from: &str, to: &str, ctx: &Ctx<'a>) -> Option<(N<'a>, N<'a>)> {
     let clean = |t: &str| types::strip_cv(t.trim_end_matches([' ', '*', '&']));
     // Several classes can have the short name: then the type that it is in Rust says which one.
     let find = |t: &str| {
@@ -414,8 +429,25 @@ pub fn base_path<'a>(from: &str, to: &str, ctx: &Ctx<'a>) -> Option<(Vec<String>
             ctx.known.places.record(says.plain_type(), scope)
         })
     };
-    let (from, to) = (find(from)?, find(to)?);
-    base_path_of(from, to, ctx)
+    Some((find(from)?, find(to)?))
+}
+
+/// A part `to` of a library that is itself in another part of that library: the fields up to the outer one, which has
+/// no parts here.
+pub fn library_path<'a>(from: &str, to: &str, ctx: &Ctx<'a>) -> Option<Vec<String>> {
+    let (mut at, to) = both(from, to, ctx)?;
+    let outside = |n: N<'a>| ctx.known.places.project && ctx.known.places.class(n.id).is_none();
+    let mut path = Vec::new();
+    while !outside(at) {
+        let (field, next) = at.bases().iter().find_map(|b| {
+            let of = ctx.known.base(at, b.plain_type())?;
+            base_path_of(of, to, ctx)?;
+            Some((base_field(b.plain_type(), ctx), of))
+        })?;
+        path.push(field);
+        at = next;
+    }
+    (at.id != to.id && !path.is_empty()).then_some(path)
 }
 
 pub fn base_path_of<'a>(from: N<'a>, to: N<'a>, ctx: &Ctx<'a>) -> Option<(Vec<String>, bool)> {

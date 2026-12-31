@@ -237,13 +237,14 @@ fn runs_alike(code: &str, names: &[&str]) {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().to_path_buf();
     let calls: String = names.iter().map(|n| format!("printf(\"{n} %u %u\\n\", n, {n}(n)); ")).collect();
+    let in_c = code.starts_with("// C\n");
     fs::write(root.join("unit.cpp"), code).unwrap();
     // The part of Boost that is not only headers.
     let parts = ["archive_exception", "basic_archive", "basic_iarchive", "basic_iserializer", "basic_oarchive", "basic_oserializer", "basic_pointer_iserializer", "basic_pointer_oserializer", "basic_serializer_map", "binary_oarchive", "extended_type_info", "extended_type_info_typeid", "void_cast", "stl_port", "utf8_codecvt_facet"];
     let parts: String = parts.iter().filter(|_| code.contains("<boost/archive/")).map(|p| format!("#include <libs/serialization/src/{p}.cpp>\n")).collect();
-    fs::write(root.join("start.cpp"), format!("#include \"unit.cpp\"\n{parts}#include <cstdio>\nextern \"C\" void original() {{ for (unsigned n = 0; n < 40; ++n) {{ {calls} }} std::fflush(stdout); }}\n")).unwrap();
+    fs::write(root.join("start.cpp"), format!("#include \"unit.cpp\"\n{parts}#include <stdio.h>\n{} void original() {{ for (unsigned n = 0; n < 40; ++n) {{ {calls} }} fflush(stdout); }}\n", if in_c { "" } else { "extern \"C\"" })).unwrap();
     let mut flags: Vec<std::ffi::OsString> = crate::listing::cpp_target_flags(&clang);
-    flags.push("-std=c++20".into());
+    flags.extend(if in_c { crate::cmd!["-x", "c", "-std=gnu17"] } else { crate::cmd!["-std=c++20"] });
     flags.push("-DBOOST_ALL_NO_LIB".into());
     flags.extend(crate::common::c_headers().into_iter().flat_map(|h| crate::cmd!["-isystem", h]));
     let kits = crate::common::c_headers().into_iter().filter(|h| code.contains("<windows.h>") && h.to_string_lossy().ends_with("ucrt")).flat_map(|h| ["um", "shared"].map(|k| std::path::Path::new(&h).with_file_name(k)));
@@ -307,6 +308,8 @@ fn runs_alike(code: &str, names: &[&str]) {
     let exe = root.join("port.exe");
     let made = std::process::Command::new("rustc").args(["--edition=2024", "-o"]).arg(&exe).arg(port.join("src/main.rs")).output().unwrap();
     let said = String::from_utf8_lossy(&made.stderr);
+    // C++ that Clang does not take explains a port that is not whole.
+    let original = if made.status.success() { original } else { original.join().map(|said| std::thread::spawn(|| said)).unwrap_or_else(|e| std::panic::resume_unwind(e)) };
     let wrong: Vec<&str> = said.split("\n\n").filter(|p| p.contains("error")).take(12).collect();
     assert!(made.status.success(), "{}\n{open}\n{draft}", wrong.join("\n\n"));
     let ran = std::process::Command::new(&exe).output().unwrap();
@@ -314,6 +317,128 @@ fn runs_alike(code: &str, names: &[&str]) {
     let (ours, theirs) = (String::from_utf8_lossy(&ran.stdout).replace('\r', ""), original.join().unwrap().replace('\r', ""));
     let differ: Vec<String> = ours.lines().zip(theirs.lines()).filter(|(a, b)| a != b).map(|(a, b)| format!("port {a}, original {b}")).take(10).collect();
     assert!(differ.is_empty() && ours.lines().count() == 40 * names.len() && ours.lines().count() == theirs.lines().count(), "{differ:?}\n{draft}");
+}
+
+#[test]
+fn c_runs_like_the_original() {
+    runs_alike(r#"// C
+#include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
+typedef unsigned u32; typedef unsigned char u8;
+typedef struct Room { u32 used; float half; struct Room* next; u32 (*change)(u32); } Room;
+typedef union _Both { struct { u8 command; u8 low; } header; struct { u8 command; u8 low; u32 all; } acknowledge; u32 raw[2]; } Both;
+typedef struct { size_t size; const char* text; } Buffer;
+static u32 twice(u32 n) { return n * 2 + 1; }
+static u32 length(const Buffer* b, u32 by) { return (u32)b->size * by + (b->text ? (u32)strlen(b->text) : 0); }
+u32 asks(u32 n) { int a = n > 5, b = !n, r = 0; float f = (float)(n % 3); if (n & 1) r += 1; if (f) r += 2; if (!(n % 4)) r += 4; if (a && n % 3 || b) r += 8; while (n) { n >>= 1; r += 16; if (r > 90 && a) break; } r += 3 * (a != 0) + (b == a) - (r > 40); do { r ^= 5; } while (r & 1); return (u32)(r ? r : -1) + (a ? 7u : 9u); }
+u32 rooms(u32 n) { Room one = {n, 0.5f, NULL, NULL}, two; Room* at = &one; two = one; two.next = &one; at = &two; if (n % 2) two.change = twice; if (two.change != NULL && at) two.used = (*two.change)(two.used); if (one.change) return 0; one = *at; one.half++; ++two.half; if (!one.next) return 1; return one.used * 4 + (u32)(one.half * 2) + (u32)(two.half * 2) + (at->next == &one) + (one.change == NULL); }
+u32 unions(u32 n) { Both b; Both* c = &b; b.raw[0] = 0; b.raw[1] = n * 77; c->header.command = (u8)n; c->acknowledge.low = 3; Both d = *c; d.acknowledge.all++; return c->acknowledge.command * 1000 + b.raw[0] % 1000 + d.raw[1]; }
+u32 labels(u32 n) { u32 r = 0; switch ((int)n - 3) { case -1: r = 5; break; case (int)10035L: case (int)10L: r = 6; case 2: r += 1; break; default: r = 9; } for (;;) { if (r++ > 12) goto out; if (!(r % 5) && n) goto done; } done: r += 100; out: return r + n; }
+typedef enum { SMALL = 1, WIDE = 4 } Kind;
+static void step_on(const u8** at, u8* to) { *to = **at; *at = *at + 1; (*at)++; }
+static int order(void* with, const void* a, const void* b) { return *(const u32*)a > *(const u32*)b ? 1 : -1; }
+static int pick(int (*f)(void*, void const*, void const*), u32 a, u32 b) { return f(NULL, &a, &b); }
+static Kind kind(u32 n) { return n > 6 ? WIDE : SMALL; }
+typedef struct { void (*stop)(void); u32 n; } Hooks;
+static Hooks hooks = { abort, 3 };
+static int with(void* add, void const* a, void const* b) { u32 x = *(const u32*)a + *(u32*)add, y = *(const u32*)b; return x < y ? -1 : x > y; }
+u32 chosen(u32 n) { u32 all[3] = {n % 7, 5, n % 3}, add = 0; Kind k = n & 1 ? WIDE : (Kind)0; qsort_s(all, 3, sizeof(u32), n > 4 ? with : order, &add); return all[0] + all[1] * 10 + all[2] * 100 + (k && n > 2 ? 1000 : 0) + (hooks.stop ? hooks.n : 0) * 10000; }
+u32 kinds(u32 n) { u8 all[4] = {5, 6, 7, 8}, got; const u8* at = all; step_on(&at, &got); Kind k = kind(n); _Bool yes = n & 2; u32 r = got + *at * 10 + k * 100 + yes; switch (n) { case (1 << 1) | (0 & 1): r += 1; break; case ((3u) + 1): r += 2; break; case WIDE + 5: r += 3; } return r + pick(n > 3 ? &order : order, n, 7) * 1000; }
+u32 literals(u32 n) { u32 r = length(&(Buffer){n, "abc"}, 3); Buffer all[2] = {{1, "x"}, {0}}; r += length(&all[1], 2) + length(all, 4); u8* p = malloc(n + 1); if (!p) return 0; memset(p, (int)n, n + 1); r += p[n / 2]; free(p); return r; }
+"#, &["asks", "rooms", "unions", "labels", "literals", "kinds", "chosen"]);
+}
+
+/// Tables of instructions as an emulator makes them: from lists of types, some of them inside a class that is a version itself.
+#[test]
+fn tables_of_instructions_run_like_the_original() {
+    runs_alike(r#"
+#include <algorithm>
+#include <functional>
+#include <vector>
+typedef unsigned short u16; typedef unsigned u32;
+constexpr unsigned intlog2(unsigned n) { return n % 2 ? (n == 1 ? 0 : 99) : 1 + intlog2(n / 2); }
+template <unsigned bits> struct Operand { static constexpr unsigned Bits = bits; protected: u16 storage{}; template <typename O, unsigned pos> friend struct At; template <typename O, u16 value> friend struct Const; };
+template <typename O, unsigned pos> struct At {
+    static constexpr unsigned Bits = O::Bits; static constexpr u16 Mask = (((1 << Bits) - 1) << pos) & 0xFFFF;
+    static constexpr bool NeedExpansion = pos == 16; static constexpr bool PassAsParameter = true; using FilterResult = O;
+    static constexpr O Extract(u16 opcode, u16 expansion) { O operand{}; if (NeedExpansion) operand.storage = expansion; else operand.storage = (u16)((opcode & Mask) >> pos); return operand; }
+};
+template <typename O, unsigned pos> struct AtNamed {
+    using BaseType = At<O, pos>; static constexpr u16 Mask = BaseType::Mask; static constexpr bool NeedExpansion = BaseType::NeedExpansion; static constexpr bool PassAsParameter = BaseType::PassAsParameter;
+    using FilterResult = typename BaseType::FilterResult::NameType; static constexpr auto Extract(u16 opcode, u16 expansion) { return BaseType::Extract(opcode, expansion).GetName(); }
+};
+template <typename O, u16 value> struct Const { static constexpr u16 Mask = 0; static constexpr bool NeedExpansion = false; static constexpr bool PassAsParameter = true; using FilterResult = O; static constexpr O Extract(u16, u16) { O operand{}; operand.storage = value; return operand; } };
+template <unsigned pos> struct Unused { static constexpr u16 Mask = 1 << pos; static constexpr bool NeedExpansion = false; static constexpr bool PassAsParameter = false; };
+template <typename E, E... names> struct EnumOperand : Operand<intlog2(sizeof...(names))> { using NameType = E; static constexpr E values[] = {names...}; constexpr E GetName() const { return values[this->storage]; } };
+enum class Step { Zero, Up, Down, Plus }; enum class Reg { a, b };
+struct Steps : EnumOperand<Step, Step::Zero, Step::Up, Step::Down, Step::Plus> {}; using StepAlias = EnumOperand<Step, Step::Plus, Step::Down, Step::Up, Step::Zero>;
+struct Regs : EnumOperand<Reg, Reg::a, Reg::b> {}; struct Imm : Operand<16> { constexpr u16 Get() const { return storage; } };
+template <typename... T> struct OperandList { template <typename T0> using prefix = OperandList<T0, T...>; };
+template <typename... T> struct FilterOperand;
+template <> struct FilterOperand<> { using result = OperandList<>; };
+template <bool keep, typename T0, typename... T> struct FilterHelper;
+template <typename T0, typename... T> struct FilterHelper<false, T0, T...> { using result = typename FilterOperand<T...>::result; };
+template <typename T0, typename... T> struct FilterHelper<true, T0, T...> { using result = typename FilterOperand<T...>::result::template prefix<T0>; };
+template <typename T0, typename... T> struct FilterOperand<T0, T...> { using result = typename FilterHelper<T0::PassAsParameter, T0, T...>::result; };
+template <typename V, typename L> struct Unfiltered;
+template <typename V, typename... T> struct Unfiltered<V, OperandList<T...>> { using type = typename V::instruction_return_type (V::*)(typename T::FilterResult...); };
+template <typename V, typename... T> struct VisitorFunction { using type = typename Unfiltered<V, typename FilterOperand<T...>::result>::type; };
+struct Rejector { u16 mask; u16 unexpected; bool Rejects(u16 i) const { return (i & mask) == unexpected; } };
+template <typename V> class Matcher {
+public:
+    using handler_return_type = typename V::instruction_return_type; using handler_function = std::function<handler_return_type(V&, u16, u16)>;
+    Matcher(const char* const name, u16 mask, u16 expected, bool expanded, handler_function func) : name{name}, mask{mask}, expected{expected}, expanded{expanded}, fn{std::move(func)} {}
+    static Matcher AllMatcher(handler_function func) { return Matcher("*", 0, 0, false, std::move(func)); }
+    bool NeedExpansion() const { return expanded; }
+    bool Matches(u16 i) const { return (i & mask) == expected && std::none_of(rejectors.begin(), rejectors.end(), [i](const Rejector& r) { return r.Rejects(i); }); }
+    Matcher Except(Rejector r) const { Matcher copy(*this); copy.rejectors.push_back(r); return copy; }
+    handler_return_type call(V& v, u16 i, u16 more = 0) const { return fn(v, i, more); }
+private:
+    const char* name; u16 mask; u16 expected; bool expanded; handler_function fn; std::vector<Rejector> rejectors;
+};
+template <typename V, u16 expected, typename... T> struct Creator {
+    template <typename L> struct Proxy;
+    using F = typename VisitorFunction<V, T...>::type;
+    template <typename... Ts> struct Proxy<OperandList<Ts...>> { F func; auto operator()(V& visitor, [[maybe_unused]] u16 opcode, [[maybe_unused]] u16 expansion) const { return (visitor.*func)(Ts::Extract(opcode, expansion)...); } };
+    static Matcher<V> Create(const char* name, F func) {
+        Proxy<typename FilterOperand<T...>::result> proxy{func};
+        constexpr u16 mask = (~T::Mask & ... & 0xFFFF); constexpr bool expanded = (T::NeedExpansion || ...);
+        return Matcher<V>(name, mask, expected, expanded, proxy);
+    }
+};
+template <typename V> std::vector<Matcher<V>> Table() {
+    return { Creator<V, 0>::Create("nop", &V::nop), Creator<V, 1>::Create("trap", &V::trap),
+        Creator<V, 8, AtNamed<Regs, 0>, Unused<1>>::Create("move", &V::move), Creator<V, 16, At<Steps, 0>, Const<Regs, 1>>::Create("step", &V::step).Except(Rejector{3, 2}),
+        Creator<V, 24, At<StepAlias, 0>, At<Imm, 16>>::Create("add", &V::add), Creator<V, 32, Const<StepAlias, 2>, At<Imm, 16>>::Create("add", &V::add) };
+}
+template <typename V> Matcher<V> Decode(u16 i) {
+    static const auto table = Table<V>();
+    const auto matches = [i](const auto& m) { return m.Matches(i); };
+    auto iter = std::find_if(table.begin(), table.end(), matches);
+    if (iter == table.end()) return Matcher<V>::AllMatcher([](V& v, u16 opcode, u16) { return v.undefined(opcode); });
+    return *iter;
+}
+struct Runs { using instruction_return_type = void; u32 sum = 1; void nop() { sum += 2; } void trap() { sum *= 3; } void move(Reg r) { sum += r == Reg::a ? 5 : 6; } void step(Steps s, Regs r) { sum += (u32)s.GetName() * 10 + (u32)r.GetName(); } void add(StepAlias s, Imm i) { sum += (u32)s.GetName() * 100 + i.Get(); } void undefined(u16 op) { sum += op * 1000; } };
+namespace { struct Says { using instruction_return_type = u32; u32 nop() { return 1; } u32 trap() { return 2; } u32 move(Reg r) { return 3 + (u32)r; } u32 step(Steps s, Regs r) { return 10 + (u32)s.GetName(); } u32 add(StepAlias s, Imm i) { return i.Get() * 7 + (u32)s.GetName(); } u32 undefined(u16 op) { return op; } }; }
+u32 runs(u32 n) { Runs r; for (u32 i = 0; i <= n; ++i) { auto m = Decode<Runs>((u16)i); m.call(r, (u16)i, m.NeedExpansion() ? (u16)(i * 3) : (u16)0); } return r.sum; }
+u32 says(u32 n) { Says s; return Decode<Says>((u16)n).call(s, (u16)n, 9); }
+namespace Deep { namespace { struct Config { u32 a; }; struct Makes { using instruction_return_type = Config; Config nop() { return {1}; } Config trap() { return {2}; } Config move(Reg r) { return {3u + (u32)r}; } Config step(Steps s, Regs r) { return {10}; } Config add(StepAlias s, Imm i) { return {i.Get()}; } Config undefined(u16 op) { return {op * 2u}; } }; }
+u32 make(u32 n) { Makes m; return Decode<Makes>((u16)n).call(m, (u16)n, 9).a; } }
+struct State { u16 one = 1, two = 2;
+    template <u16 State::*origin> class Shadow { public: void Store(State* s) { shadow = s->*origin; } void Restore(State* s) { s->*origin = shadow; } private: u16 shadow = 0; };
+    template <typename... S> class List : private S... { public: void Store(State* s) { (S::Store(s), ...); } void Restore(State* s) { (S::Restore(s), ...); } };
+    List<Shadow<&State::one>, Shadow<&State::two>> kept; };
+u32 makes(u32 n) { return Deep::make(n); }
+u32 shadows(u32 n) { State s; s.one = (u16)n; s.kept.Store(&s); s.one = 99; s.two = 98; s.kept.Restore(&s); return s.one * 100 + s.two; }
+template <u16 expected> struct High { static u32 Is(u16 n) { High<expected> h; return h.Has(n); } u32 Has(u16 n) { return n + expected; } };
+u32 high(u32 n) { return High<55233>::Is((u16)n) + High<10303>::Is((u16)n) * 3; }
+namespace Sound { class Mixer { public: Mixer(); ~Mixer(); int Run(int n); private: class Bend* bend; struct Late* late = nullptr; };
+class Bend { public: int by = 3; int Turn(int n) { return n * by; } }; struct Late { int at = 1; };
+Mixer::Mixer() { bend = new Bend; late = new Late; } Mixer::~Mixer() { delete bend; delete late; } int Mixer::Run(int n) { return bend->Turn(n) + late->at; } }
+class Outer { public: class Beside* beside = nullptr; int Get(); }; class Beside { public: int n = 4; }; int Outer::Get() { return beside->n; }
+u32 beside(u32 n) { Sound::Mixer m; Beside b; Outer o; o.beside = &b; return m.Run((int)(n % 99)) * 10 + o.Get(); }
+"#, &["runs", "says", "makes", "shadows", "high", "beside"]);
 }
 
 #[test]
@@ -1276,6 +1401,88 @@ u32 codes(u32 n) {
 }
 u32 chances(u32 n) { CryptoPP::AutoSeededRandomPool r; std::array<u8, 64> a{}; r.GenerateBlock(a.data(), 64); u32 zeros = 0; for (u8 b : a) zeros += b == 0; u32 w = r.GenerateWord32(n, n + 4); return u32(zeros < 9) + u32(w >= n && w <= n + 4) * 2 + u32(r.GenerateByte() < 256); }
 "#, &["digests", "counters", "chains", "codes", "chances"]);
+}
+
+#[test]
+#[ignore = "needs Crypto++: a folder in CRYPTOPP with `include` and `cryptopp.lib`"]
+fn keys_and_filters_run_like_the_original() {
+    runs_alike(r#"
+#include <array>
+#include <cstdint>
+#include <span>
+#include <string>
+#include <vector>
+#include <cryptopp/aes.h>
+#include <cryptopp/base64.h>
+#include <cryptopp/ccm.h>
+#include <cryptopp/eccrypto.h>
+#include <cryptopp/filters.h>
+#include <cryptopp/hex.h>
+#include <cryptopp/hmac.h>
+#include <cryptopp/integer.h>
+#include <cryptopp/nbtheory.h>
+#include <cryptopp/oids.h>
+#include <cryptopp/osrng.h>
+#include <cryptopp/pkcspad.h>
+#include <cryptopp/rsa.h>
+#include <cryptopp/sha.h>
+using u8 = std::uint8_t; using u32 = std::uint32_t; using CryptoPP::AES; using CryptoPP::lword;
+static u32 sum(const u8* p, std::size_t n) { u32 h = 7; for (std::size_t i = 0; i < n; ++i) h = h * 31 + p[i]; return h; }
+static std::vector<u8> data(u32 n, u32 by) { std::vector<u8> v(n); for (u32 i = 0; i < n; ++i) v[i] = u8((i + 1) * by + (i * i >> 3)); return v; }
+u32 numbers(u32 n) {
+    auto a = data(24 + n, 7), b = data(9, 11), m = data(20, 13 + n); CryptoPP::Integer x(a.data(), a.size()), y(b.data(), b.size(), CryptoPP::Integer::UNSIGNED, CryptoPP::BIG_ENDIAN_ORDER), z(m.data(), m.size());
+    std::vector<u8> out(20); CryptoPP::ModularExponentiation(x, y, z).Encode(out.data(), out.size()); u32 r = sum(out.data(), 20); CryptoPP::Integer w = x % z; w.Encode(out.data(), 20); return r ^ sum(out.data(), 20) * 3 ^ u32(x.BitCount()) ^ u32(y.MinEncodedSize()) * 64;
+}
+u32 rsas(u32 n) {
+    auto fit = [](const char* s) { std::vector<u8> v; CryptoPP::StringSource(s, true, new CryptoPP::HexDecoder(new CryptoPP::VectorSink(v))); return v; };
+    auto mod = fit("a7671944f213fce336d78a8d0112acab99c5e3604e052b563b5e06e98e27ca9ce8f9dc4e81285ada6aa9fd19536ad154827b9d4006516c02ab4d7d1821f1bc5e607174e1366721df0c735eca5ed2cb01020d3bf245c73706ebc59728732d0152cf509c4cc621aed36310024e63294ce126e6cfb5350ec450c809afd6ed120781"), exp = fit("010001"), d = fit("2435217b0f1d11a297771149a444c4c22cf56753aa2c660e35b305adb88894c35184d188cd58cc25d7d242a31aaeccee0976f1312aecab7efc4c3b555fea2842abc990b853b835ee1c4bd1ec866eeb285ae63b15b78225f20ced6ce8c04df436b711e1567b73aa730878af7fb8fd29dee2d751d14e65e4bd79117175a74c302d"); auto msg = data(n * 3, 5); CryptoPP::RSASS<CryptoPP::PKCS1v15, CryptoPP::SHA256>::PrivateKey priv; priv.Initialize(CryptoPP::Integer(mod.data(), mod.size()), CryptoPP::Integer(exp.data(), exp.size()), CryptoPP::Integer(d.data(), d.size()));
+    CryptoPP::RSASS<CryptoPP::PKCS1v15, CryptoPP::SHA256>::Signer signer(priv); CryptoPP::AutoSeededRandomPool rng; std::vector<u8> sig(signer.MaxSignatureLength()); signer.SignMessage(rng, msg.data(), msg.size(), sig.data());
+    CryptoPP::RSASS<CryptoPP::PKCS1v15, CryptoPP::SHA256>::PublicKey pub; pub.Initialize(CryptoPP::Integer(mod.data(), mod.size()), CryptoPP::Integer(exp.data(), exp.size())); CryptoPP::RSASS<CryptoPP::PKCS1v15, CryptoPP::SHA256>::Verifier verifier(pub);
+    bool good = verifier.VerifyMessage(msg.data(), msg.size(), sig.data(), sig.size()); u32 r = sum(sig.data(), sig.size()); sig[n] ^= 2; bool bad = verifier.VerifyMessage(msg.data(), msg.size(), sig.data(), sig.size());
+    u32 thrown = 0; try { CryptoPP::RSASS<CryptoPP::PKCS1v15, CryptoPP::SHA256>::PublicKey none; none.Initialize(CryptoPP::Integer(msg.data(), n % 8), CryptoPP::Integer(exp.data(), exp.size())); CryptoPP::RSASS<CryptoPP::PKCS1v15, CryptoPP::SHA256>::Verifier v(none); v.VerifyMessage(msg.data(), 1, sig.data(), sig.size()); } catch (const CryptoPP::Exception& e) { thrown = 1; }
+    return r * 8 + good * 4 + bad * 2 + thrown;
+}
+using Priv = CryptoPP::ECDSA<CryptoPP::EC2N, CryptoPP::SHA256>::PrivateKey; using Pub = CryptoPP::ECDSA<CryptoPP::EC2N, CryptoPP::SHA256>::PublicKey;
+static void open(const Priv& k, std::array<u8, 60>& xy) { Pub p; k.MakePublicKey(p); p.GetPublicElement().x.Encode(xy.data(), 30); p.GetPublicElement().y.Encode(xy.data() + 30, 30); }
+static CryptoPP::EC2N::Point point(const std::array<u8, 60>& xy) { return CryptoPP::EC2N::Point(CryptoPP::PolynomialMod2(xy.data(), 30), CryptoPP::PolynomialMod2(xy.data() + 30, 30)); }
+u32 curves(u32 n) {
+    if (n > 5) return n;
+    auto raw = data(30, 17 + n), msg = data(n * 9, 3); CryptoPP::AutoSeededRandomPool rng; CryptoPP::Integer x(raw.data(), raw.size()); CryptoPP::DL_GroupParameters_EC<CryptoPP::EC2N> params(CryptoPP::ASN1::sect233r1()); x = x % params.GetSubgroupOrder();
+    Priv a, b; a.Initialize(CryptoPP::ASN1::sect233r1(), x); b.Initialize(rng, CryptoPP::ASN1::sect233r1()); bool fine = a.Validate(rng, 3) && b.Validate(rng, 3); std::array<u8, 60> pa, pb; open(a, pa); open(b, pb);
+    CryptoPP::ECDSA<CryptoPP::EC2N, CryptoPP::SHA256>::Signer signer(a); std::array<u8, 60> sig; signer.SignMessage(rng, msg.data(), msg.size(), sig.data()); Pub pub; pub.Initialize(CryptoPP::ASN1::sect233r1(), point(pa));
+    CryptoPP::ECDSA<CryptoPP::EC2N, CryptoPP::SHA256>::Verifier verifier(pub); bool good = verifier.VerifyMessage(msg.data(), msg.size(), sig.data(), sig.size()); sig[n + 7] ^= 1; bool bad = verifier.VerifyMessage(msg.data(), msg.size(), sig.data(), sig.size());
+    CryptoPP::ECDH<CryptoPP::EC2N, CryptoPP::NoCofactorMultiplication>::Domain domain(CryptoPP::ASN1::sect233r1()); std::vector<u8> s1(domain.AgreedValueLength()), s2(domain.AgreedValueLength()), k(domain.PrivateKeyLength()), o(params.GetEncodedElementSize(true));
+    a.GetPrivateExponent().Encode(k.data(), k.size()); params.EncodeElement(true, point(pb), o.data()); bool one = domain.Agree(s1.data(), k.data(), o.data()); b.GetPrivateExponent().Encode(k.data(), k.size()); params.EncodeElement(true, point(pa), o.data()); bool two = domain.Agree(s2.data(), k.data(), o.data()); bool same = s1 == s2; o[5] ^= 1; bool wrong = domain.Agree(s2.data(), k.data(), o.data());
+    return (sum(pa.data(), 60) ^ u32(o.size())) * 128 + fine * 64 + good * 32 + bad * 16 + one * 8 + two * 4 + same * 2 + wrong;
+}
+template <bool E> class Other : public CryptoPP::CCM_Final<AES, 16, E> {
+public:
+    void UncheckedSpecifyDataLengths(lword h, lword m, lword f) override { CryptoPP::CCM_Base::UncheckedSpecifyDataLengths(h, (m + 15) / 16 * 16, f); CryptoPP::CCM_Base::m_messageLength = m; }
+};
+struct Own { using Encryption = Other<true>; using Decryption = Other<false>; };
+u32 seals(u32 n) {
+    auto key = data(16, 3), nonce = data(12, 5), v = data(n * 2, 9); std::vector<u8> out(v.size() + 16), back(v.size()); u32 r = 0;
+    try { Own::Encryption e; e.SetKeyWithIV(key.data(), 16, nonce.data(), 12); e.SpecifyDataLengths(0, v.size(), 0); CryptoPP::ArraySource as(v.data(), v.size(), true, new CryptoPP::AuthenticatedEncryptionFilter(e, new CryptoPP::ArraySink(out.data(), out.size()))); } catch (const CryptoPP::Exception& e) { r += 1; }
+    r += sum(out.data(), out.size()) * 8; if (n % 3 == 0) out[n / 2] ^= 4;
+    try { Own::Decryption d; d.SetKeyWithIV(key.data(), 16, nonce.data(), 12); d.SpecifyDataLengths(0, v.size(), 0); CryptoPP::AuthenticatedDecryptionFilter df(d, new CryptoPP::ArraySink(back.data(), back.size())); CryptoPP::ArraySource as(out.data(), out.size(), true, new CryptoPP::Redirector(df)); if (df.GetLastResult()) r += 2; } catch (const CryptoPP::Exception& e) { r += 4; }
+    return r;
+}
+u32 frames(u32 n) {
+    auto key = data(16, 3), nonce = data(13, 5), v = data(n * 3 + 1, 9), aad = data(22, 4); u32 r = 0; std::vector<u8> locked;
+    { CryptoPP::CCM<AES, 8>::Encryption d; d.SetKeyWithIV(key.data(), 16, nonce.data(), nonce.size()); d.SpecifyDataLengths(aad.size(), v.size(), 0); CryptoPP::AuthenticatedEncryptionFilter df(d); df.ChannelPut(CryptoPP::AAD_CHANNEL, aad.data(), aad.size()); df.ChannelMessageEnd(CryptoPP::AAD_CHANNEL); df.ChannelPut(CryptoPP::DEFAULT_CHANNEL, v.data(), v.size()); df.ChannelMessageEnd(CryptoPP::DEFAULT_CHANNEL); df.SetRetrievalChannel(CryptoPP::DEFAULT_CHANNEL); locked.resize(df.MaxRetrievable()); df.Get(locked.data(), locked.size()); }
+    r = sum(locked.data(), locked.size()); if (n % 4 == 1) locked.back() ^= 1;
+    try { CryptoPP::CCM<AES, 8>::Decryption d; d.SetKeyWithIV(key.data(), 16, nonce.data(), nonce.size()); d.SpecifyDataLengths(aad.size(), locked.size() - 8, 0); CryptoPP::AuthenticatedDecryptionFilter df(d, nullptr, CryptoPP::AuthenticatedDecryptionFilter::MAC_AT_END | CryptoPP::AuthenticatedDecryptionFilter::THROW_EXCEPTION);
+        df.ChannelPut(CryptoPP::AAD_CHANNEL, aad.data(), aad.size()); df.ChannelPut(CryptoPP::DEFAULT_CHANNEL, locked.data(), locked.size() - 8); df.ChannelPut(CryptoPP::DEFAULT_CHANNEL, locked.data() + locked.size() - 8, 8); df.ChannelMessageEnd(CryptoPP::AAD_CHANNEL); df.ChannelMessageEnd(CryptoPP::DEFAULT_CHANNEL); df.SetRetrievalChannel(CryptoPP::DEFAULT_CHANNEL);
+        std::vector<u8> back(df.MaxRetrievable()); df.Get(back.data(), back.size()); return r * 4 + (back == v); } catch (CryptoPP::Exception&) { return r * 4 + 2; }
+}
+u32 texts(u32 n) {
+    using namespace CryptoPP; using Name::EncodingLookupArray; using Name::InsertLineBreaks; using Name::Pad; using Name::PaddingByte;
+    auto v = data(n * 3 + n % 2, 21); std::string alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_", out, two; Base64Encoder encoder; AlgorithmParameters params = MakeParameters(EncodingLookupArray(), (const CryptoPP::byte*)alphabet.data())(InsertLineBreaks(), false)(Pad(), n % 5 == 0)(PaddingByte(), (CryptoPP::byte)'*');
+    encoder.IsolatedInitialize(params); encoder.Attach(new StringSink(out)); encoder.Put(v.data(), v.size()); encoder.MessageEnd(); std::string plain; StringSource s1(v.data(), v.size(), true, new Base64Encoder(new StringSink(plain))); StringSource s2(plain, true, new Base64Decoder(new StringSink(two)));
+    SecByteBlock key(0x20); for (std::size_t i = 0; i < key.size(); ++i) key.data()[i] = CryptoPP::byte(i * n); HMAC<SHA256> hmac(key, key.size()); std::array<u8, 32> code; hmac.CalculateDigest(code.data(), v.data(), v.size());
+    return sum(reinterpret_cast<const u8*>(out.data()), out.size()) ^ sum(reinterpret_cast<const u8*>(plain.data()), plain.size()) * 3 ^ sum(reinterpret_cast<const u8*>(two.data()), two.size()) * 5 ^ sum(code.data(), 32);
+}
+"#, &["numbers", "rsas", "curves", "seals", "frames", "texts"]);
 }
 
 #[test]

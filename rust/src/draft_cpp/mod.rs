@@ -15,8 +15,11 @@ mod archive;
 mod streams;
 mod wide;
 mod ranges;
+mod crypto;
 #[cfg(test)]
 mod ciphers_test;
+#[cfg(test)]
+mod locks_test;
 #[cfg(test)]
 mod half_test;
 mod files_free;
@@ -89,6 +92,8 @@ pub struct Ctx<'a> {
     /// The body of the function that is being drafted, and the labels in it whose code is being repeated.
     whole_body: Option<N<'a>>,
     following: Vec<&'a str>,
+    /// A label, the `if` around it and its jumps, and the name of the block that this `if` stands in.
+    joins: Vec<(&'a str, N<'a>, String)>,
     /// Finished arms of blocks with labels.
     arms: Vec<Vec<String>>,
     /// What `break` and `continue` are here, and how many names loops have so far.
@@ -105,6 +110,8 @@ pub struct Ctx<'a> {
     pub calls_here: HashMap<String, String>,
     /// A version of a lambda with `auto` -> the name of its closure.
     pub said_as: HashMap<&'a str, String>,
+    /// `impl Fn(A) -> R` for the variables that hold a lambda.
+    pub lambdas: HashMap<&'a str, String>,
     /// Parameters whose name stands twice in the list of a function: `args...` has one name in C++.
     locals: HashMap<&'a str, String>,
     labels: usize,
@@ -112,6 +119,8 @@ pub struct Ctx<'a> {
     me: &'static str,
     /// In a constructor itself, where `return;` gives the object.
     making: bool,
+    /// The next expression is only asked whether it is so. See `expr::truth`.
+    truth: bool,
     /// Variables that a lambda uses by reference, with the pointer to each.
     refs: HashMap<&'a str, String>,
     /// In the body of a function, where Rust can work out a type that has no name here.
@@ -156,16 +165,18 @@ impl<'a> Ctx<'a> {
             gotos: HashMap::new(),
             whole_body: None,
             following: Vec::new(),
+            joins: Vec::new(),
             arms: Vec::new(),
             on_break: None,
             on_continue: None,
             gives: None,
             constants: HashMap::new(), constants_here: HashMap::new(),
-            types_here: HashSet::new(), calls_here: HashMap::new(), said_as: HashMap::new(),
+            types_here: HashSet::new(), calls_here: HashMap::new(), said_as: HashMap::new(), lambdas: HashMap::new(),
             locals: HashMap::new(),
             labels: 0,
             me: "self",
             making: false,
+            truth: false,
             refs: HashMap::new(),
             body: false,
             parts: HashMap::new(),
@@ -177,7 +188,7 @@ impl<'a> Ctx<'a> {
     fn child(&self) -> Self {
         Self {
             known: self.known.clone(), expanding: self.expanding.clone(), scope: self.scope.clone(), inside: self.inside.clone(),
-            prefix: self.prefix.clone(), versions: self.versions, locals: self.locals.clone(), types_here: self.types_here.clone(), calls_here: self.calls_here.clone(), said_as: self.said_as.clone(), by_value: self.by_value.clone(), caught: self.caught.clone(), local_names: self.local_names.clone(),
+            prefix: self.prefix.clone(), versions: self.versions, locals: self.locals.clone(), types_here: self.types_here.clone(), calls_here: self.calls_here.clone(), said_as: self.said_as.clone(), lambdas: self.lambdas.clone(), by_value: self.by_value.clone(), caught: self.caught.clone(), local_names: self.local_names.clone(),
             constants: self.constants.clone(), constants_here: self.constants_here.clone(),
             me: self.me, making: self.making, refs: self.refs.clone(), body: self.body, parts: self.parts.clone(), pack: self.pack, pack_names: self.pack_names.clone(), ..Self::new()
         }
@@ -308,6 +319,7 @@ pub fn draft_unit<'a>(root: N<'a>, target_file: Option<&std::path::Path>) -> Dra
 
 pub(crate) fn index<'a>(root:N<'a>, home: Option<&places::Home>) -> Ctx<'a> {
     let mut ctx = Ctx::new();
+    templates::learn(root);
     templates::index_instantiations(root, &mut ctx);
     let mut known = known::Known::read(root, &ctx);
     known.places = places::Places::read(root, home, &known.before, &ctx.template_names);
@@ -322,6 +334,12 @@ pub(crate) fn index<'a>(root:N<'a>, home: Option<&places::Home>) -> Ctx<'a> {
         }
     }
     ctx.scope.clear();
+    drop(known);
+    // Only now is it known what `U32` in `U32 all[4]` stands for.
+    let plain: Vec<&str> = ctx.known.fields.iter().filter(|(_, f)| f.wrapped && f.said.ends_with(']') && known::is_plain(&types::map_held(f.said, &ctx))).map(|(id, _)| *id).collect();
+    if let Some(known) = std::rc::Rc::get_mut(&mut ctx.known) {
+        plain.into_iter().for_each(|id| if let Some(f) = known.fields.get_mut(id) { f.wrapped = false });
+    }
     ctx
 }
 
@@ -606,7 +624,7 @@ fn inside_local<'a>(node: N<'a>, scope: &str, prefix: &str, ctx: &mut Ctx<'a>) {
     if !scope.is_empty() {
         ctx.calls_here.insert(said.clone(), path.clone());
     }
-    for k in node.inner().iter().filter(|k| !k.is_implicit && !k.name().is_empty() && matches!(k.kind, "EnumDecl" | "CXXRecordDecl")) {
+    for k in node.inner().iter().filter(|k| !k.is_implicit && !k.name().is_empty() && matches!(k.kind, "EnumDecl" | "CXXRecordDecl" | "RecordDecl")) {
         inside_local(*k, &format!("{said}::"), &format!("{path}_"), ctx);
     }
 }
@@ -686,6 +704,10 @@ fn draft_type_alias<'a>(node: N<'a>, ctx: &mut Ctx<'a>) {
     // `typedef struct {...} Name;`: Clang calls the struct itself `Name`.
     let unnamed = crate::ast::walk(node).flat_map(|t| t.part("ownedTagDecl").iter().chain(t.part("decl"))).find(|d| d.name().is_empty() && !d.id.is_empty())
         .and_then(|d| ctx.known.places.class(d.id)).map(|c| c.path.clone());
+    // `typedef enum { … } Name;` in C, where the enum has no name either.
+    let number = crate::ast::walk(node).flat_map(|t| t.part("ownedTagDecl").iter().chain(t.part("decl"))).find(|d| d.kind == "EnumDecl" && d.name().is_empty())
+        .map(|_| own.as_ref().and_then(|path| ctx.known.places.enum_numbers.get(path)).map_or_else(|| "i32".to_owned(), |of| types::map_cpp_type(of, ctx)));
+    let unnamed = unnamed.or(number);
     let rust_ty = types::map_cpp_type(node.plain_type(), ctx);
     let rust_ty = if own.as_ref() == Some(&rust_ty) || rust_ty == name {
         match unnamed { Some(path) if path != rust_ty => path, _ => return }

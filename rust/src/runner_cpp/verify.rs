@@ -164,16 +164,20 @@ fn check_with(start: &str, dir: &Path, clang: &Path, flags: &[OsString], source:
     // Global objects of the unit are not set up: that may call what is missing
     // here, and the compared functions only use their own arguments. Windows
     // starts what is in its own section, and nothing reads this one.
+    let in_c = flags.windows(2).any(|f| f[0] == "-x" && f[1] == "c");
+    let (names, of) = if in_c { ("", "") } else { ("extern \"C\" ", "::") };
     let mut cpp = format!("{start}#include \"{path}\"\n");
     for (i, p) in pairs.iter().enumerate() {
         let args = if p.bits.len() == 2 { "x,y" } else { "x" };
-        cpp += &format!("extern \"C\" unsigned long long original{i}(unsigned long long x,unsigned long long y) {{return (unsigned long long)::{}({args});}}\n", p.qualified);
+        cpp += &format!("{names}unsigned long long original{i}(unsigned long long x,unsigned long long y) {{return (unsigned long long){of}{}({args});}}\n", p.qualified);
     }
     write_text(&dir.join("original.cpp"), &cpp)?;
     let mut cmd = crate::cmd![clang];
     cmd.extend_from_slice(flags);
+    if !in_c {
+        cmd.extend(crate::cmd!["-std=c++20"]);
+    }
     cmd.extend(crate::cmd![
-        "-std=c++20",
         "-O2",
         "-ffunction-sections",
         "-fdata-sections",

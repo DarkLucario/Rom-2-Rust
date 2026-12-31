@@ -61,7 +61,7 @@ fn given_back(of: &str, ctx: &Ctx<'_>) -> String {
     if of == "void" { "()".into() } else { types::map_held(of, ctx) }
 }
 
-const ALL: [&str; 16] = ["CppSaver", "CppLoader", "CppExport", "CppBytes", "CppStream", "CppTell", "CppFd", "CppFuture", "CppPromise", "CppTask", "CppTwist", "CppChance", "CppEven", "CppCrc", "CppRing", "CppSink"];
+const ALL: [&str; 17] = ["CppReads", "CppSaver", "CppLoader", "CppExport", "CppBytes", "CppStream", "CppTell", "CppFd", "CppFuture", "CppPromise", "CppTask", "CppTwist", "CppChance", "CppEven", "CppCrc", "CppRing", "CppSink"];
 
 /// If a type is one of them.
 pub fn is(ty: &str) -> bool {
@@ -110,7 +110,7 @@ pub fn made(ty: &str, said: &str, given: &[(String, String)]) -> Option<String> 
         // How the stream is opened changes nothing for a text.
         ("CppStream", [(_, is)]) if number(is) => format!("{name}::default()"),
         ("CppStream", [(text, is), ..]) => format!("unsafe {{ {name}::new({}) }}", letters(&format!("({text})"), is)?),
-        ("CppSaver" | "CppLoader", [(stream, is), ..]) if own(is) == "CppStream" => format!("{name}::new({})", super::expr::address(stream, "T &")),
+        ("CppSaver" | "CppLoader" | "CppReads", [(stream, is), ..]) if own(is) == "CppStream" => format!("{name}::new({})", super::expr::address(stream, "T &")),
         ("CppFd", [(fd, is), ..]) if is == "i32" => format!("{name}({fd}, {})", said.contains("sink")),
         ("CppTwist", [(seed, is)]) if number(is) => format!("{name}::new(({seed}) as u32)"),
         ("CppRing", [(most, is)]) if number(is) => format!("{turbo}::new(({most}) as usize)"),

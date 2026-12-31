@@ -115,7 +115,7 @@ pub fn parse_cpp_type(raw: &str) -> Result<CppType, String> {
 
 /// Splits a clang function type string like `int (const int &, double)` into `(ret, [params])`.
 /// Where the list of what a function takes begins. `Box<(lambda at a.cpp:1:2)>` and `decltype(a + b)` before it are types.
-fn opens(qual: &str) -> Option<usize> {
+pub(crate) fn opens(qual: &str) -> Option<usize> {
     let mut found = Vec::new();
     let mut open: Vec<(char, usize)> = Vec::new();
     for (i, c) in qual.char_indices() {

@@ -673,6 +673,7 @@ impl<'a> Places<'a> {
             let name = &raw[at..end];
             at = end;
             let version = raw[at..].starts_with('<');
+            let nested = raw[..at].matches('<').count() > raw[..at].matches('>').count();
             let after = out.ends_with("::"); // a part of what stands before it
             let mut around = scope;
             let known = loop {
@@ -682,7 +683,13 @@ impl<'a> Places<'a> {
                 } else if version {
                     if self.makes.contains_key(&full) { break Some(full) }
                 } else if let Some(number) = self.said.get(&full) {
-                    break Some(number.clone());
+                    if !nested {
+                        break Some(number.clone());
+                    }
+                    // Clang writes `Box<Row<Color::Red>>` as it is, without `Color` when that is no `enum class`.
+                    let whole = full.rsplit_once("::").map_or("", |s| s.0).rsplit_once("::").map_or("", |s| s.0);
+                    let short = format!("{whole}{}{}", if whole.is_empty() { "" } else { "::" }, name.rsplit("::").next().unwrap_or(name));
+                    break Some(if name.contains("::") && self.said.get(&short) == Some(number) { short } else { full });
                 } else if let Some(meant) = self.meant.get(&full).filter(|m| **m != name) {
                     break Some(self.said_in_full(&types::strip_cv(meant), around, depth + 1));
                 }
@@ -948,7 +955,8 @@ impl<'a> Reader<'a, '_> {
                 ..at.clone()
             },
             None => match self.places.namespaces.get(n.parent) {
-                Some((inside, scope)) => At { inside: inside.clone(), scope: scope.clone(), ..at.clone() },
+                // `class Next* next;` in a class: the first word of a class that stands beside it, not in it.
+                Some((inside, scope)) => At { inside: inside.clone(), scope: scope.clone(), prefix: String::new(), class: "", version: false },
                 None => at.clone(),
             },
         }

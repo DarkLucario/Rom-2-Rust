@@ -33,19 +33,73 @@ pub fn spec_name(node: N<'_>) -> String {
     format!("{}_{}", ident(node.name()), types::mangle_template_type(&arguments(node).join(", ")))
 }
 
-/// What a version of a template was made from.
-pub fn arguments(node: N<'_>) -> Vec<String> {
-    fn add(n: N<'_>, out: &mut Vec<String>) {
-        for a in n.inner().iter().filter(|a| a.kind == "TemplateArgument") {
-            match a.value {
-                Some(v) => out.push(v.to_owned()),
-                None if !a.plain_type().is_empty() => out.push(a.plain_type().to_owned()),
-                None => add(a, out),
+thread_local! {
+    /// The arguments of versions where Clang's listing says less than its types do. See `learn`.
+    static SAID: std::cell::RefCell<std::collections::HashMap<String, Vec<String>>> = std::cell::RefCell::default();
+}
+
+/// Clang writes the argument 55233 of a `u16` as -10303, and of `&Room::door` only `door`. Where a type names
+/// the version it says `Box<55233, &Room::door>`, and both have to give one name.
+pub fn learn(root: N<'_>) {
+    let mut whole: std::collections::HashMap<&str, String> = std::collections::HashMap::new();
+    let mut todo = vec![(root, String::new())];
+    while let Some((n, scope)) = todo.pop() {
+        let below = match n.kind {
+            "NamespaceDecl" if n.name().is_empty() => format!("{scope}(anonymous namespace)::"),
+            "NamespaceDecl" | "CXXRecordDecl" | "RecordDecl" if !n.name().is_empty() => format!("{scope}{}::", n.name()),
+            "FieldDecl" | "VarDecl" | "FunctionDecl" | "CXXMethodDecl" => { whole.insert(n.id, format!("{scope}{}", n.name())); continue }
+            "TranslationUnitDecl" | "LinkageSpecDecl" | "ClassTemplateDecl" => scope,
+            _ => continue,
+        };
+        todo.extend(n.inner().iter().map(|k| (*k, below.clone())));
+    }
+    let mut said = std::collections::HashMap::new();
+    for t in walk(root).filter(|n| n.kind == "ClassTemplateDecl") {
+        let takes: Vec<&str> = t.inner().iter().filter(|p| p.kind.starts_with("NonType") || p.kind.starts_with("Template")).map(|p| p.plain_type()).collect();
+        for v in t.inner().iter().filter(|v| v.kind == "ClassTemplateSpecializationDecl") {
+            let (mut all, mut other) = (Vec::new(), false);
+            for (i, a) in v.inner().iter().filter(|a| a.kind == "TemplateArgument").enumerate() {
+                let bits = match takes.get(i).or(takes.last()).map_or("", |t| t.trim_end_matches("...").trim()) {
+                    "unsigned char" | "char8_t" => 8, "unsigned short" | "char16_t" | "wchar_t" => 16, "unsigned int" | "unsigned long" | "char32_t" => 32, "unsigned long long" => 64, _ => 0,
+                };
+                let mut own = Vec::new();
+                add(*a, &mut own);
+                for one in &mut own {
+                    if bits > 0 && one.starts_with('-') && let Ok(n) = one.parse::<i128>() {
+                        *one = (n + (1i128 << bits)).to_string();
+                        other = true;
+                    }
+                }
+                if own.is_empty() && let Some(path) = a.part("decl").first().and_then(|d| whole.get(d.id)) {
+                    own.push(format!("&{path}"));
+                    other = true;
+                }
+                all.extend(own);
+            }
+            if other {
+                said.insert(v.id.to_owned(), all);
             }
         }
     }
+    SAID.with(|s| *s.borrow_mut() = said);
+}
+
+/// The values and types in one argument, which can be a list.
+fn add(a: N<'_>, out: &mut Vec<String>) {
+    match a.value {
+        Some(v) => out.push(v.to_owned()),
+        None if !a.plain_type().is_empty() => out.push(a.plain_type().to_owned()),
+        None => a.inner().iter().filter(|a| a.kind == "TemplateArgument").for_each(|a| add(*a, out)),
+    }
+}
+
+/// What a version of a template was made from.
+pub fn arguments(node: N<'_>) -> Vec<String> {
+    if let Some(said) = SAID.with(|s| s.borrow().get(node.id).cloned()) {
+        return said;
+    }
     let mut all = Vec::new();
-    add(node, &mut all);
+    node.inner().iter().filter(|a| a.kind == "TemplateArgument").for_each(|a| add(*a, &mut all));
     all
 }
 
@@ -167,8 +221,13 @@ pub fn draft_closure<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<String, Strin
     draft_closure_as(node, all.last().copied(), ctx)
 }
 
-/// `impl Fn(A) -> R` for a lambda that stands there.
+/// `impl Fn(A) -> R` for a lambda that stands there, or that has a name.
 pub fn says(node: N<'_>, ctx: &Ctx<'_>) -> Option<String> {
+    let node = super::expr::bare(node);
+    let named = super::expr::copied(node).unwrap_or(node);
+    if named.kind == "DeclRefExpr" {
+        return ctx.lambdas.get(named.refers()?.id).cloned();
+    }
     if node.kind != "LambdaExpr" {
         return None;
     }
@@ -298,7 +357,7 @@ pub fn draft_closure_as<'a>(node: N<'a>, version: Option<N<'a>>, ctx: &mut Ctx<'
                 continue;
             }
             let place = super::expr::draft_expr(of, ctx)?;
-            before.push(if types::is_const_qualified(var.plain_type()) { format!("let {name} = &raw const {place};") } else { format!("let {name} = (&raw const {place}).cast_mut();") });
+            before.push(if types::is_fixed(var.plain_type()) { format!("let {name} = &raw const {place};") } else { format!("let {name} = (&raw const {place}).cast_mut();") });
             bctx.refs.insert(var.id, name);
         } else if of.kind != "DeclRefExpr" && let Some(copied) = super::expr::copied(value) {
             let name = super::expr::draft_expr(copied, ctx)?;

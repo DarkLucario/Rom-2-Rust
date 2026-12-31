@@ -14,7 +14,7 @@ pub fn draft_placed<'a>(node: N<'a>, ctx: &mut Ctx<'a>) {
 fn draft_inner<'a>(node: N<'a>, ctx: &mut Ctx<'a>) {
     for k in node.inner().iter().filter(|k| !k.is_implicit) {
         match k.kind {
-            "CXXRecordDecl" if k.complete => draft_placed(k, ctx),
+            "CXXRecordDecl" | "RecordDecl" if k.complete => draft_placed(k, ctx),
             "EnumDecl" => super::draft_enum(k, ctx),
             "TypedefDecl" | "TypeAliasDecl" => super::draft_type_alias(k, ctx),
             "VarDecl" if k.init || k.inline || k.constexpr => super::draft_global_var(k, ctx),
@@ -477,7 +477,7 @@ fn inside_unnamed<'a>(class: N<'a>, id: &str, ctx: &Ctx<'a>) -> Option<(String, 
             }
             // Every version of a template has its own, though all stand at one place of the file.
             let here = types::unnamed_type(k.plain_type());
-            let mut own = record.inner().iter().copied().filter(|r| r.kind == "CXXRecordDecl" && r.complete && r.name().is_empty() && !around.contains(&r.id));
+            let mut own = record.inner().iter().copied().filter(|r| matches!(r.kind, "CXXRecordDecl" | "RecordDecl") && r.complete && r.name().is_empty() && !around.contains(&r.id));
             let own = own.find(|r| known::fields_of(r).iter().any(|(_, f)| f.id == id) || here.is_some() && known::fields_of(r).iter().any(|(_, f)| f.name().is_empty()));
             let of = own.or_else(|| ctx.known.records(k.plain_type()).into_iter().find(|r| !around.contains(&r.id)))?;
             let (below, ty) = go(of, id, &around, ctx)?;
@@ -524,7 +524,7 @@ fn draft_ctor<'a>(
     // `A(const A&) = default;`: Clang only writes down what it does where a file uses it.
     if node.is_defaulted && takes_its_own(node) && let Some(name) = params.first().and_then(|p| p.split(": ").next()) {
         let name = name.trim_start_matches("mut ");
-        let value = if given[0].plain_type().ends_with("&&") { format!("std::mem::take(&mut *{name})") } else { format!("(*{name}).clone()") };
+        let value = if given[0].plain_type().ends_with("&&") { format!("std::mem::take(&mut *({name} as *mut Self))") } else { format!("(*({name} as *const Self)).clone()") };
         ctx.leave_fn_scope(saved);
         return Some(vec![sig, format!("{pad}    unsafe {{ {value} }}"), format!("{pad}}}")]);
     }
@@ -788,9 +788,22 @@ fn draft_method<'a>(node: N<'a>, class_name: &str, ctx: &mut Ctx<'a>) -> Option<
     }
 }
 
+/// `typeid(T).name()`. Clang's listing leaves out the type, so it comes from the file itself.
+fn type_name<'a>(node: N<'a>, ctx: &Ctx<'a>) -> Result<String, String> {
+    let bytes = std::fs::read(node.begin.file).map_err(|_| "typeid in a file that cannot be read")?;
+    let text = String::from_utf8_lossy(bytes.get(node.begin.offset..).unwrap_or_default()).into_owned();
+    // In a macro the place is that of the macro.
+    let said = text.split(';').next().and_then(|t| t.split_once("typeid(")).and_then(|t| t.1.split_once(").name()")).map(|t| t.0.trim()).filter(|_| node.inner().is_empty()).ok_or("typeid of a value")?;
+    let is = ctx.known.places.sugar(said).unwrap_or(said);
+    Ok(format!("(b\"{is}\\0\".as_ptr() as *const i8)"))
+}
+
 pub fn draft_member_call<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<String, String> {
     let kids = node.inner();
     let callee = kids.first().ok_or("empty CXXMemberCallExpr")?;
+    if let ("name", [of]) = (callee.name(), callee.inner()) && expr::bare(of).kind == "CXXTypeidExpr" {
+        return type_name(expr::bare(of), ctx);
+    }
     let args = expr::arguments(callee,&kids[1..],ctx)?;
     // `(object->*method)(a)`
     let under = expr::bare(callee);
@@ -813,6 +826,19 @@ pub fn draft_member_call<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<String, S
             // To a pointer to a function.
             let made = expr::bare(base);
             return if made.kind == "LambdaExpr" { super::templates::draft_closure(made, ctx).map(|c| format!("Some({c})")) } else if types::lambda(base.plain_type(), ctx).is_some() { Err("pointer to a lambda that was kept".into()) } else { Ok(base_rs) };
+        }
+        // The library would ask the object for the method that does the work, and a class of the project has its own.
+        if let Some(asked) = super::crypto::asks(mname).filter(|_| !ctx.known.places.methods.contains_key(ctx.known.first(callee.decl_id))) {
+            let mut object = *base;
+            while matches!(object.kind, "ImplicitCastExpr" | "ParenExpr") && let [inner] = object.inner() {
+                object = *inner;
+            }
+            let class = types::strip_cv(object.plain_type().trim_end_matches(['*', '&', ' ']));
+            let own = ctx.known.records(&class).into_iter().flat_map(|r| r.inner().iter().copied()).find(|m| m.kind == "CXXMethodDecl" && m.name() == asked);
+            if let Some(own) = own && ctx.known.places.methods.contains_key(ctx.known.first(own.id)) {
+                let place = expr::object(object, callee.arrow, ctx)?;
+                return Ok(format!("{place}.{}({})", method_name(own.id, asked, ctx), args.join(", ")));
+            }
         }
         // A method that a type of the library has from a part of itself is still its own.
         let whole = whole(*base, ctx);
@@ -853,6 +879,12 @@ pub fn draft_member_call<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<String, S
             }
         }
         if ctx.known.places.project && !ctx.known.places.methods.contains_key(ctx.known.first(callee.decl_id)) && !ctx.known.places.own.contains(callee.decl_id) {
+            // A class of the project that is made of one of our types: a part of that which has no type here is that too.
+            let part = if ty.starts_with(super::library::MODULE) { made_of(whole, ctx) } else { None };
+            let (base_rs, ty) = match part {
+                Some(of) => (format!("(*((&raw const {base_rs}) as *mut {of}))"), of),
+                None => (base_rs, ty),
+            };
             let own = super::streams::is(&ty); // it knows itself what C++ would add
             let given: Vec<(String, N<'a>)> = args.into_iter().zip(kids[1..].iter().copied()).filter(|(_, n)| !own || n.kind != "CXXDefaultArgExpr").collect();
             return Ok(super::library::method((&base_rs, &ty, whole), mname, &given, node, ctx));
@@ -964,7 +996,7 @@ pub fn draft_operator_call<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<String,
     if op_str == "operator()" && !args.is_empty() && !own {
         // An object of a library that can be called.
         let ty = types::map_cpp_type(&types::strip_cv(kids[1].plain_type().trim_end_matches(['&', ' '])), ctx);
-        if ctx.known.places.project && ty.starts_with(super::library::MODULE) {
+        if ctx.known.places.project && (ty.starts_with(super::library::MODULE) || super::crypto::is(&ty)) {
             let given: Vec<(String, N<'a>)> = args[1..].iter().cloned().zip(kids[2..].iter().copied()).collect();
             return Ok(super::library::method((&args[0], &ty, kids[1]), op_str, &given, node, ctx));
         }
@@ -1304,6 +1336,11 @@ pub fn draft_construct<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<String, Str
     if node.inner().is_empty() && known::is_plain(&ty) && !ty.starts_with('[') {
         return Ok(types::default_value_for(&ty));
     }
+    // A lambda with a name is copied, or its last use moves it.
+    if node.plain_type().contains("(lambda at ") && !node.plain_type().contains('<') && let [one] = node.inner() {
+        let of = expr::draft_expr(one, ctx)?;
+        return Ok(if one.category == "lvalue" { format!("({of}).clone()") } else { of });
+    }
     let deque = ty.starts_with("std::collections::VecDeque<");
     // `std::unique_ptr<u8[]>(new u8[n])`: a list that is as long.
     if ty.starts_with("Vec<") && types::strip_cv(node.plain_type()).starts_with("std::unique_ptr<") && let [one, ..] = node.inner() && let of = expr::bare(one) && of.kind == "CXXNewExpr"
@@ -1338,6 +1375,18 @@ pub fn draft_construct<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<String, Str
         }
         let given = args.iter().map(|a| expr::draft_expr(a, ctx)).collect::<Result<Vec<_>, _>>()?;
         return super::keys::cipher_made(&ty, &given).ok_or_else(|| format!("{ty} made from {} parts", given.len()));
+    }
+    if super::crypto::is(&ty) {
+        let args: Vec<N<'a>> = node.inner().iter().filter(|a| a.kind != "CXXDefaultArgExpr").map(|a| whole(*a, ctx)).collect();
+        let mut given = Vec::new();
+        for a in &args {
+            given.push((expr::draft_expr(a, ctx)?, types::map_cpp_type(&types::strip_cv(a.plain_type().trim_end_matches(['&', ' '])), ctx)));
+        }
+        if let ([source], [(value, of)]) = (args.as_slice(), given.as_slice()) && *of == ty && !matches!(super::keys::own_name(&ty), Some("CppPipe")) {
+            return Ok(taken(value, *source));
+        }
+        let said = types::strip_cv(node.plain_type());
+        return super::crypto::made(&said, &ty, &given).ok_or_else(|| format!("{said} made from {:?}", given.iter().map(|g| &g.1).collect::<Vec<_>>()));
     }
     if super::streams::is(&ty) {
         return library_object(&ty, node.plain_type(), node.inner(), ctx);
@@ -1757,6 +1806,23 @@ fn shown<'a>(node: N<'a>, ctx: &Ctx<'a>) -> Option<String> {
     super::keys::place(&ty).or_else(plain).map(str::to_owned)
 }
 
+/// The type of ours that an object of a class of the project begins with, where `node` is another part of that.
+fn made_of<'a>(node: N<'a>, ctx: &Ctx<'a>) -> Option<String> {
+    let mut object = node;
+    while matches!(object.kind, "ImplicitCastExpr" | "ParenExpr") && let [inner] = object.inner() {
+        object = *inner;
+    }
+    let mut class = *ctx.known.records(&types::strip_cv(object.plain_type().trim_end_matches(['*', '&', ' ']))).first()?;
+    loop {
+        let base = class.bases().first()?.plain_type();
+        let of = types::map_cpp_type(base, ctx);
+        if super::keys::own_name(&of).is_some_and(|n| n.starts_with("Cpp")) {
+            return Some(of);
+        }
+        class = ctx.known.base(class, base)?;
+    }
+}
+
 /// The object of the library of which `node` is only a part.
 fn whole<'a>(node: N<'a>, ctx: &Ctx<'a>) -> N<'a> {
     let mut at = node;
@@ -1768,10 +1834,32 @@ fn whole<'a>(node: N<'a>, ctx: &Ctx<'a>) -> N<'a> {
     at
 }
 
+/// The `operator()` of a class of the project that takes `gets`: its name in Rust, what it takes and what it gives.
+fn calls<'a>(node: N<'a>, path: &str, gets: &[String], ctx: &Ctx<'a>) -> Option<(String, Vec<String>, String)> {
+    let class = ctx.known.places.path_class(path).map(|c| c.node).or_else(|| ctx.known.records(&types::strip_cv(node.plain_type().trim_end_matches(['&', ' ']))).first().copied())?;
+    let all: Vec<_> = class.inner().iter().flat_map(|m| if m.kind == "FunctionTemplateDecl" { m.inner().iter().copied().filter(|v| super::templates::is_version(v)).collect() } else { vec![*m] })
+        .filter(|m| m.kind == "CXXMethodDecl" && m.name() == "operator()").filter_map(|m| {
+            let (gives, takes) = crate::compare_cpp::split_fn_signature(m.plain_type())?;
+            Some((method_name(m.id, "operator()", ctx), takes.iter().map(|t| types::map_held(t, ctx)).collect::<Vec<_>>(), types::map_held(&gives, ctx)))
+        }).filter(|m| m.1.len() == gets.len()).collect();
+    all.iter().find(|m| m.1 == gets).or(all.first().filter(|_| all.len() == 1)).cloned()
+}
+
 /// A `std::function` that holds `value`.
 fn function<'a>(ty: &str, node: N<'a>, value: &str, ctx: &Ctx<'a>) -> String {
     let from = types::map_cpp_type(&types::strip_cv(node.plain_type().trim_end_matches(['&', ' '])), ctx);
     let held = ty.strip_prefix("Option<").and_then(|t| t.strip_suffix('>')).unwrap_or(ty);
+    // What a call gets and gives.
+    let says = |t: &str| {
+        let t = t.strip_prefix(types::FUNCTION)?.strip_prefix('(')?.strip_suffix(">>")?;
+        let (mut depth, mut end) = (1, 0);
+        for (i, c) in t.char_indices() {
+            match c { '(' => depth += 1, ')' => depth -= 1, _ => {} }
+            if depth == 0 { end = i; break }
+        }
+        let params: Vec<String> = types::split_top(&t[..end], ",").into_iter().map(|p| p.trim().to_owned()).filter(|p| !p.is_empty()).collect();
+        Some((params, t[end + 1..].trim_start_matches(" -> ").to_owned()))
+    };
     if from == ty {
         taken(value, node)
     } else if value.starts_with("std::ptr::null") || value == "None" {
@@ -1780,22 +1868,20 @@ fn function<'a>(ty: &str, node: N<'a>, value: &str, ctx: &Ctx<'a>) -> String {
         format!("{value}.map(|f| std::sync::Arc::new(f) as {held})")
     } else if from.starts_with(types::FUNCTION) {
         // One that takes or gives something a little different.
-        let says = |t: &str| {
-            let t = t.strip_prefix(types::FUNCTION)?.strip_prefix('(')?.strip_suffix(">>")?;
-            let (mut depth, mut end) = (1, 0);
-            for (i, c) in t.char_indices() {
-                match c { '(' => depth += 1, ')' => depth -= 1, _ => {} }
-                if depth == 0 { end = i; break }
-            }
-            let params: Vec<String> = types::split_top(&t[..end], ",").into_iter().map(|p| p.trim().to_owned()).filter(|p| !p.is_empty()).collect();
-            Some((params, t[end + 1..].trim_start_matches(" -> ").to_owned()))
-        };
         let (Some((has, gives)), Some((gets, wanted))) = (says(&from), says(ty)) else { return format!("Some(std::sync::Arc::new({value}) as {held})") };
         let names: Vec<String> = (0..gets.len()).map(|i| format!("p{i}")).collect();
         let given: Vec<String> = names.iter().zip(gets.iter().zip(&has)).map(|(n, (from, to))| part(n.clone(), from, to, ctx)).collect();
         let call = format!("(f.as_ref().unwrap())({})", given.join(", "));
         let call = if wanted.is_empty() { format!("{{ {call}; }}") } else { part(call, &gives, &wanted, ctx) };
         format!("{{ let f = {}; Some(std::sync::Arc::new(move |{}| {call}) as {held}) }}", taken(value, node), names.iter().zip(&gets).map(|(n, t)| format!("{n}: {t}")).collect::<Vec<_>>().join(", "))
+    } else if let Some((gets, wanted)) = says(ty) && !from.starts_with(super::library::MODULE)
+        && let Some((name, has, gives)) = calls(node, &from, &gets, ctx) {
+        // An object of a class with an `operator()`. That one may change the object.
+        let given: Vec<String> = gets.iter().zip(&has).enumerate().map(|(i, (from, to))| part(format!("p{i}"), from, to, ctx)).collect();
+        let call = format!("(*(&raw const f).cast_mut()).{name}({})", given.join(", "));
+        let call = if wanted.is_empty() { format!("{{ {call}; }}") } else { part(call, &gives, &wanted, ctx) };
+        let names: Vec<String> = gets.iter().enumerate().map(|(i, t)| format!("p{i}: {t}")).collect();
+        format!("{{ let f = {}; Some(std::sync::Arc::new(move |{}| unsafe {{ {call} }}) as {held}) }}", taken(value, node), names.join(", "))
     } else if from.starts_with(super::library::MODULE) && !node.plain_type().contains("std::_Bind") {
         // An object of a library that can be called.
         super::library::construct(ty, &[node], &[value.to_owned()], ctx)

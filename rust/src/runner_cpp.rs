@@ -437,6 +437,8 @@ pub fn trial(project: &Path, to: &Path, only: Option<&Path>) -> Res<String> {
         fs::create_dir_all(to.join(starts::OWN)).map_err(|e| e.to_string())?;
         fs::copy(f.path(), to.join(starts::OWN).join(f.file_name())).map_err(|e| e.to_string())?;
     }
+    // Cards of files that the pipeline adds itself, and that are drafted here already.
+    let before: Vec<(String, String)> = load(&cards).map(|(data, _)| crate::cards::cards(&data).iter().map(|c| (text(c, "id").to_owned(), text(c, "file").to_owned())).collect()).unwrap_or_default();
     fs::copy(from.join("cards.json"), cards.join(DATA).join("cards.json")).map_err(|e| e.to_string())?;
     let state = cards.join(DATA).join("status.json");
     if let Some(only) = only {
@@ -444,8 +446,9 @@ pub fn trial(project: &Path, to: &Path, only: Option<&Path>) -> Res<String> {
         let again: BTreeSet<String> = list.lines().map(|l| headers::norm(l.trim())).filter(|l| !l.is_empty()).collect();
         let data = load(&cards)?.0;
         // Only this folder's own state, which no project ever reads.
-        let status: serde_json::Map<String, Value> = crate::cards::cards(&data).iter().filter(|c| !again.contains(&headers::norm(text(c, "file"))))
-            .map(|c| (text(c, "id").to_owned(), json!({"state": "partial", "verifier": DRAFTER}))).collect();
+        let all = crate::cards::cards(&data);
+        let status: serde_json::Map<String, Value> = all.iter().map(|c| (text(c, "id").to_owned(), text(c, "file").to_owned())).chain(before).filter(|c| !again.contains(&headers::norm(&c.1)))
+            .map(|c| (c.0, json!({"state": "partial", "verifier": DRAFTER}))).collect();
         write_text(&state, &serde_json::to_string(&status).map_err(|e| e.to_string())?)?;
     } else {
         write_text(&state, "{}")?;
@@ -482,7 +485,7 @@ pub fn check_unit(work: &Path, file: &Path, to: Option<&Path>) -> Res<String> {
             let Some((from, _)) = headers::assign(&[key.clone()].into(), &reach, &BTreeSet::new(), &tried).pop_first() else { break };
             tried.entry(key.clone()).or_insert_with(BTreeSet::new).insert(from.clone());
             let cfg = graph.find_unit_for_file(&root.join(&names[&from]), &root).ok_or("missing CMake unit")?;
-            let unit = Unit {rel:names[&from].clone(),cids:vec![],flags:listing::cpp_flags_from_unit(cfg,&clang),main:false,headers:vec![rel.clone()]};
+            let unit = Unit {rel:names[&from].clone(),cids:vec![],flags:libraries::as_said(&names[&from],listing::cpp_flags_from_unit(cfg,&clang)),main:false,headers:vec![rel.clone()]};
             match analyze_alone(&unit,&files,&clang,&root,&cache,Some(&evidence),limit) {
                 Ok(d) => match d.headers.first() {
                     Some(h) => {keep(&h.code)?; return Ok(json!({"source":rel,"from":unit.rel,"drafted":h.items,"deferred":h.deferred,"checks":h.checks,"unchecked":h.unchecked,"android_ast":d.android_ast}).to_string())},
@@ -494,7 +497,8 @@ pub fn check_unit(work: &Path, file: &Path, to: Option<&Path>) -> Res<String> {
         return Err(why);
     }
     let cfg = graph.find_unit_for_file(&root.join(&rel), &root).ok_or("missing CMake unit")?;
-    let unit = Unit {rel, cids:vec![],flags:listing::cpp_flags_from_unit(cfg,&clang),main:true,headers:vec![]};
+    let flags = libraries::as_said(&rel, listing::cpp_flags_from_unit(cfg,&clang));
+    let unit = Unit {rel, cids:vec![],flags,main:true,headers:vec![]};
     let d = analyze_alone(&unit,&files,&clang,&root,&cache,Some(&evidence),limit)?;
     keep(&d.code)?;
     Ok(json!({"source":unit.rel,"drafted":d.items,"deferred":d.deferred,"checks":d.checks,"android_ast":d.android_ast}).to_string())
@@ -703,7 +707,7 @@ pub fn run_cpp_cards(
         if let Some(ref g) = graph
             && let Some(unit) = g.find_unit_for_file(&abs, &source_root)
         {
-            listing::cpp_flags_from_unit(unit, &clang_pp_exe)
+            libraries::as_said(rel, listing::cpp_flags_from_unit(unit, &clang_pp_exe))
         } else {
             compare_cpp::flags_for_file(&abs, cc_path.as_deref(), Some(&source_root), &clang_pp_exe)
                 .0

@@ -33,7 +33,7 @@ pub fn strip_cv(raw: &str) -> String {
     let mut out: Vec<&str> = Vec::new();
     for word in raw.split_whitespace() {
         let qualifier = matches!(word, "const" | "volatile" | "constexpr" | "__restrict" | "restrict" | "_Nonnull" | "_Nullable" | "_Null_unspecified");
-        if !(qualifier && depth <= 0) && !matches!(word, "struct" | "class" | "enum" | "typename") {
+        if !(qualifier && depth <= 0) && !matches!(word, "struct" | "union" | "class" | "enum" | "typename") {
             out.push(word);
         }
         depth += word.matches('<').count() as i32 - word.matches('>').count() as i32;
@@ -192,7 +192,8 @@ fn clean_type_name(raw: &str, ctx: &Ctx<'_>) -> String {
         }
     }
     if let Some(inner) = base.strip_prefix("std::function<").and_then(|s| s.strip_suffix('>'))
-        && let Some(call) = map_basic(&inner.replacen('(', "(*)(", 1), ctx).strip_prefix("Option<fn").and_then(|t| t.strip_suffix('>')) {
+        && let Some(open) = crate::compare_cpp::opens(inner)
+        && let Some(call) = map_basic(&format!("{}(*){}", &inner[..open], &inner[open..]), ctx).strip_prefix("Option<fn").and_then(|t| t.strip_suffix('>')) {
         return format!("{FUNCTION}{call}>>");
     }
     if let Some(call) = lambda(&base, ctx) {
@@ -478,7 +479,7 @@ pub fn map_basic(raw: &str, ctx: &Ctx<'_>) -> String {
     if let Some((result, mark, rest)) = around(t) {
         if rest.starts_with('[') {
             let inner = map_basic(&format!("{result}{rest}"), ctx);
-            let is_c = is_const_qualified(result);
+            let is_c = is_fixed(result);
             return match (mark.starts_with('*'), is_c) {
                 (true, true) => format!("*const {inner}"),
                 (true, false) => format!("*mut {inner}"),
@@ -515,7 +516,7 @@ pub fn map_basic(raw: &str, ctx: &Ctx<'_>) -> String {
         return if is_c { format!("&{mapped}") } else { format!("&mut {mapped}") };
     }
     if let Some(inner) = t.strip_suffix('*').map(str::trim) {
-        let is_c = is_const_qualified(inner);
+        let is_c = is_fixed(inner);
         let mapped = map_basic(inner, ctx);
         if is_call(&mapped) && !inner.contains("(*") && !inner.contains("::*)") {
             return mapped;
@@ -524,7 +525,7 @@ pub fn map_basic(raw: &str, ctx: &Ctx<'_>) -> String {
     }
     match strip_cv(t).as_str() {
         "void" => "()".into(),
-        "bool" => "bool".into(),
+        "bool" | "_Bool" => "bool".into(),
         "char16_t" => "u16".into(),
         "char32_t" => "u32".into(),
         "char8_t" => "u8".into(),

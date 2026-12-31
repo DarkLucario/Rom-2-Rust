@@ -85,3 +85,24 @@ pub fn cpp_crc(all: &[u8], bits: u32, by: u64, first: u64, last: u64, turn_in: b
     }
     (if turn_out { sum.reverse_bits() >> (64 - bits) } else { sum } ^ last) & mask
 }
+
+/// Sorts with C's own question "does a come after b". Rust's sort may stop the program when the answers do not fit together.
+pub fn cpp_ordered<T: Copy>(all: &mut [T], after: &mut dyn FnMut(T, T) -> bool) {
+    if all.len() < 2 {
+        return;
+    }
+    let half = all.len() / 2;
+    cpp_ordered(&mut all[..half], after);
+    cpp_ordered(&mut all[half..], after);
+    let (a, b) = (all[..half].to_vec(), all[half..].to_vec());
+    let (mut i, mut j) = (0, 0);
+    for to in all.iter_mut() {
+        if j == b.len() || (i < a.len() && !after(a[i], b[j])) {
+            *to = a[i];
+            i += 1;
+        } else {
+            *to = b[j];
+            j += 1;
+        }
+    }
+}

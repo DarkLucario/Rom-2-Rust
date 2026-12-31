@@ -12,7 +12,7 @@ pub const MODULE: &str = "crate::cpp::library";
 
 /// A variable that C++ makes when the program starts. Rust makes it when it is used first.
 /// The text of `own.rs`, which goes into every port.
-pub const OWN: &str = concat!(include_str!("own.rs"), include_str!("holds.rs"), include_str!("says.rs"), include_str!("waits.rs"), include_str!("half.rs"), include_str!("picks.rs"), include_str!("spans.rs"), include_str!("clib.rs"), include_str!("flows.rs"), include_str!("files.rs"), include_str!("saves.rs"), include_str!("ciphers.rs"), include_str!("sums.rs"));
+pub const OWN: &str = concat!(include_str!("own.rs"), include_str!("holds.rs"), include_str!("says.rs"), include_str!("waits.rs"), include_str!("half.rs"), include_str!("picks.rs"), include_str!("spans.rs"), include_str!("clib.rs"), include_str!("flows.rs"), include_str!("files.rs"), include_str!("saves.rs"), include_str!("ciphers.rs"), include_str!("locks.rs"), include_str!("sums.rs"));
 
 pub const GLOBAL: &str = "
 pub struct CppGlobal<T> {
@@ -259,7 +259,11 @@ pub fn same(param: &str, arg: &str, ctx: &Ctx<'_>) {
     if !ctx.known.places.project {
         return;
     }
-    let clean = |t: &str| types::map_cpp_type(&types::strip_cv(t.trim().trim_end_matches(['&', ' '])), ctx);
+    // What a function takes keeps its `const`.
+    let clean = |t: &str| {
+        let t = t.trim().trim_end_matches(['&', ' ']);
+        types::map_cpp_type(&if t.contains("(*)(") { t.to_owned() } else { types::strip_cv(t) }, ctx)
+    };
     let (a, b) = (clean(param), clean(arg));
     let (mut a, mut b) = (a.as_str(), b.as_str());
     while let (Some(x), Some(y)) = (a.strip_prefix("*mut ").or_else(|| a.strip_prefix("*const ")), b.strip_prefix("*mut ").or_else(|| b.strip_prefix("*const "))) {
@@ -316,7 +320,8 @@ pub fn system<'a>(target: N<'a>, ctx: &Ctx<'a>) {
     let Some(path) = ctx.known.places.value(ctx.known.first(target.id)).or_else(|| ctx.known.places.value(target.id)) else { return };
     if target.kind == "VarDecl" && let Some(path) = path.strip_prefix("(*").and_then(|p| p.strip_suffix(".at())")).filter(|p| p.contains("::names::")) {
         let ty = types::map_held(target.plain_type(), ctx);
-        only_declared(path, ctx, |flat| format!("pub static {flat}: CppGlobal<{ty}> = CppGlobal::new(|| unimplemented!(\"{flat}\"));"));
+        let value = super::crypto::value(target.name(), &ty);
+        only_declared(path, ctx, |flat| format!("pub static {flat}: CppGlobal<{ty}> = CppGlobal::new(|| {});", value.map_or_else(|| format!("unimplemented!(\"{flat}\")"), str::to_owned)));
     }
     if target.kind != "FunctionDecl" || !ctx.known.places.plain.contains(target.id) || !path.contains("::names::") {
         return;
@@ -368,7 +373,7 @@ pub fn over<'a>(kids: &[N<'a>], call: N<'a>, ctx: &mut Ctx<'a>) -> Option<Result
     let mut given = vec![format!("*const {all}")];
     for a in &args[1..] {
         let ty = types::map_cpp_type(&types::strip_cv(a.plain_type().trim_end_matches(['&', ' '])), ctx);
-        let ty = Some(&ty).filter(|t| t.contains("lambda")).and_then(|_| super::templates::says(super::expr::bare(*a), ctx)).unwrap_or(ty);
+        let ty = Some(&ty).filter(|t| t.contains("lambda")).and_then(|_| super::templates::says(*a, ctx)).unwrap_or(ty);
         given.push(if a.category == "lvalue" && !ty.starts_with(types::FUNCTION) && !ty.starts_with("impl ") { format!("*const {ty}") } else { ty });
     }
     let result = types::map_held(call.plain_type(), ctx);
@@ -407,7 +412,7 @@ fn with_own(name: &str, given: &[String], result: &str, ctx: &Ctx<'_>) -> Option
         let (mut now, mut is) = (value.to_owned(), from.to_owned());
         if !number(from) {
             let gives = |m: &super::places::Method<'_>| types::map_cpp_type(m.node.plain_type().split_once('(').map_or("", |t| t.0), ctx);
-            let way = of(from, &|m| m.node.kind == "CXXConversionDecl" && number(&gives(m)))?;
+            let way = of(from, &|m| m.node.kind == "CXXConversionDecl" && gives(m) == to).or_else(|| of(from, &|m| m.node.kind == "CXXConversionDecl" && number(&gives(m))))?;
             is = plainly(&ctx.known.places.methods.values().find(|m| m.name == way && ctx.known.places.path_class(from).is_some_and(|c| c.node.id == m.class)).map(gives)?, ctx);
             now = format!("(*(&raw const {value}).cast_mut()).{way}()");
         }
@@ -472,7 +477,7 @@ pub fn function<'a>(callee: N<'a>, args: &[N<'a>], call: Option<N<'a>>, ctx: &Ct
             _ => ty,
         };
         // What a lambda takes and gives is known where it stands.
-        args.get(i).filter(|_| ty.contains("lambda")).and_then(|a| super::templates::says(super::expr::bare(*a), ctx)).unwrap_or_else(|| taken(ty))
+        args.get(i).filter(|_| ty.contains("lambda")).and_then(|a| super::templates::says(*a, ctx)).unwrap_or_else(|| taken(ty))
     }).collect();
     for (p, a) in params.iter().zip(args) {
         same(p, a.plain_type(), ctx);
@@ -538,7 +543,7 @@ pub fn method<'a>(object: (&str, &str, N<'a>), name: &str, args: &[(String, N<'a
         // A text that stands there is no table of letters.
         let ty = if value.starts_with('"') { "&'static str".to_owned() } else { kind_of(*n, ctx) };
         // A number that the method changes.
-        if n.category == "lvalue" && super::known::is_plain(&ty) && takes.get(i).is_some_and(|t| t.ends_with('&') && !t.ends_with("&&") && !types::is_const_qualified(t.trim_end_matches(['&', ' ']))) {
+        if n.category == "lvalue" && super::known::is_plain(&ty) && takes.get(i).is_some_and(|t| t.ends_with('&') && !t.ends_with("&&") && !types::is_fixed(t.trim_end_matches(['&', ' ']))) {
             given.push(format!("*mut {ty}"));
             said.push(format!("(&raw const {value}).cast_mut()"));
             continue;
@@ -550,7 +555,7 @@ pub fn method<'a>(object: (&str, &str, N<'a>), name: &str, args: &[(String, N<'a
         }
         let lent = n.category == "lvalue" && !super::known::is_plain(&ty) && !ty.starts_with('&');
         // What a lambda takes and gives is known where it stands.
-        let says = Some(()).filter(|_| ty.contains("lambda")).and_then(|()| super::templates::says(super::expr::bare(*n), ctx));
+        let says = Some(()).filter(|_| ty.contains("lambda")).and_then(|()| super::templates::says(*n, ctx));
         given.push(says.unwrap_or_else(|| taken(if lent { format!("&{ty}") } else { ty })));
         said.push(if lent { format!("&{value}") } else { value.clone() });
     }
@@ -568,6 +573,7 @@ pub fn method<'a>(object: (&str, &str, N<'a>), name: &str, args: &[(String, N<'a
     let name = if ty.starts_with(MODULE) && args.is_empty() && matches!(name.rsplit('_').next(), Some("get" | "as")) {
         short(&format!("{name}_{}", types::mangle_template_type(&result.replace("crate::cpp::", "").replace("*const", "ptr").replace("*mut", "mut"))))
     } else { name };
+    let name = if owner.starts_with("cpp_own_CppEven") { format!("{name}_{result}") } else { name };
     let name = match super::keys::own_name(result.trim_start_matches("*mut ").trim_start_matches("*const ")) {
         Some("CppTime" | "CppWhen" | "CppBit") => short(&format!("{name}_{}", types::mangle_template_type(&result.replace("crate::cpp::", "").replace("*const", "ptr").replace("*mut", "mut")))),
         _ => name,
@@ -596,7 +602,7 @@ fn kind_of<'a>(n: N<'a>, ctx: &Ctx<'a>) -> String {
     let Some(of) = of else { return ty };
     let all = types::map_cpp_type(&types::strip_cv(super::expr::bare(of).plain_type().trim_end_matches(['&', ' '])), ctx);
     match all.strip_prefix("Vec<").and_then(|t| t.strip_suffix('>')).or_else(|| all.strip_prefix('[').and_then(|t| t.rsplit_once(';')).map(|t| t.0.trim())) {
-        Some(e) => format!("*{} {e}", if types::is_const_qualified(super::expr::bare(of).plain_type()) || ty.starts_with("*const") { "const" } else { "mut" }),
+        Some(e) => format!("*{} {e}", if types::is_fixed(super::expr::bare(of).plain_type()) || ty.starts_with("*const") { "const" } else { "mut" }),
         None => ty,
     }
 }
@@ -818,6 +824,10 @@ pub fn value<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Option<String> {
         _ => {}
     }
     let mut ty = types::map_cpp_type(target.plain_type().trim_end_matches(['&', ' ']), ctx);
+    // A library says its own types without its name.
+    if let Some(short) = ty.strip_prefix(MODULE).and_then(|t| t.strip_prefix("::")) && ctx.known.places.foreign.contains(&format!("CryptoPP::{short}")) && let Some(own) = super::crypto::class(short, ctx) {
+        ty = own;
+    }
     // The library only calls it by its last name there.
     if ty.starts_with(MODULE) && !target.plain_type().contains("::") && let is = types::map_cpp_type(&types::strip_cv(node.plain_type().trim_end_matches(['&', ' '])), ctx) && is.starts_with(MODULE) {
         ty = is;
@@ -847,6 +857,7 @@ pub fn value<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Option<String> {
     }
     // Many have a `value`.
     let name = short(&format!("{}_{}", target.name(), types::mangle_template_type(&ty.replace("crate::cpp::", "").replace("*const", "ptr").replace("*mut", "mut"))));
-    note(ctx, &name, format!("/// `{}`\npub static {name}: CppGlobal<{ty}> = CppGlobal::new(|| unimplemented!(\"{name}\"));", target.plain_type()));
+    let value = super::crypto::value(target.name(), &ty).map_or_else(|| format!("unimplemented!(\"{name}\")"), str::to_owned);
+    note(ctx, &name, format!("/// `{}`\npub static {name}: CppGlobal<{ty}> = CppGlobal::new(|| {value});", target.plain_type()));
     Some(format!("(*{MODULE}::{name}.at())"))
 }
