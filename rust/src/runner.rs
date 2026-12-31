@@ -1034,7 +1034,7 @@ pub fn run(root: &Path, args: &[String], ask: &Ask) -> Res<String> {
     let _lock = crate::flame::Alone::wait(&here.join("run.lock"), 1, Duration::ZERO, || ()).map_err(|_| "A run is working on this project already.")?;
     let _ = std::fs::remove_file(here.join("stop"));
     if crate::runner_cpp::is_cpp_project(&data) {
-        return crate::runner_cpp::run_cpp_cards(&dest, &project, o.cards, o.at_once);
+        return crate::runner_cpp::run_cpp_cards(&dest, &project, o.cards, o.at_once, None);
     }
     let entry = args.iter().any(|x| x == "--after-reboot").then(|| after_reboot(root, &dest, args)).transpose()?;
     batch::lower_priority();

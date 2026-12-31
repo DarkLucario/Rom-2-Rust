@@ -27,7 +27,7 @@ pub(super) fn norm(path: &str) -> String {
     out.join("/")
 }
 
-fn included(text: &str) -> impl Iterator<Item = &str> {
+pub(super) fn included(text: &str) -> impl Iterator<Item = &str> {
     text.lines().filter_map(|line| {
         let rest = line.trim_start().strip_prefix('#')?.trim_start().strip_prefix("include")?.trim_start();
         let end = match rest.chars().next()? {

@@ -229,7 +229,7 @@ fn order(cards: &mut [Value]) -> Vec<String> {
 
 /// One card, and its code without comments and texts.
 #[allow(clippy::too_many_arguments)]
-fn card(cid: &str, rel: &str, lines: &[&str], a: usize, b: usize, limit: usize, recovered: bool) -> (Value, String) {
+pub(crate) fn card(cid: &str, rel: &str, lines: &[&str], a: usize, b: usize, limit: usize, recovered: bool) -> (Value, String) {
     let (ext, body) = (ending(Path::new(rel)), lines[a - 1..b].join("\n"));
     let code = if INDENT_LANGS.contains(&ext.as_str()) { body.clone() } else { strip(&body) };
     let mut names: Vec<String> = defines(&code, &ext).into_iter().collect();

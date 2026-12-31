@@ -114,13 +114,43 @@ pub fn parse_cpp_type(raw: &str) -> Result<CppType, String> {
 }
 
 /// Splits a clang function type string like `int (const int &, double)` into `(ret, [params])`.
-pub fn split_fn_signature(qual: &str) -> Option<(&str, Vec<&str>)> {
-    let open = qual.find('(')?;
-    let close = qual.rfind(')')?;
-    if close < open {
-        return None;
+/// Where the list of what a function takes begins. `Box<(lambda at a.cpp:1:2)>` and `decltype(a + b)` before it are types.
+fn opens(qual: &str) -> Option<usize> {
+    let mut found = Vec::new();
+    let mut open: Vec<(char, usize)> = Vec::new();
+    for (i, c) in qual.char_indices() {
+        match c {
+            '<' if !qual[..i].ends_with("operator") => open.push((c, i)),
+            '(' => {
+                let name = ["(anonymous", "(unnamed", "(lambda"].iter().any(|w| qual[i..].starts_with(w));
+                if open.is_empty() && !name && !qual[..i].ends_with("decltype") {
+                    found.push(i);
+                    break;
+                }
+                open.push((c, i));
+            }
+            '>' if !qual[..i].ends_with('-') && open.last().is_some_and(|o| o.0 == '<') => { open.pop(); }
+            ')' => {
+                while let Some((o, _)) = open.pop() && o != '(' {}
+            }
+            _ => {}
+        }
     }
-    let ret = qual[..open].trim();
+    found.first().copied().or_else(|| qual.find('('))
+}
+
+pub fn split_fn_signature(qual: &str) -> Option<(&str, Vec<&str>)> {
+    let open = opens(qual)?;
+    // `auto (A) -> decltype(f(x))` says what it gives at the end.
+    let mut depth = 0;
+    let close = open + qual[open..].char_indices().find(|(_, c)| {
+        match c { '(' => depth += 1, ')' => depth -= 1, _ => {} }
+        depth == 0
+    })?.0;
+    let ret = match (qual[..open].trim(), qual[close..].split_once("->")) {
+        ("auto", Some((_, later))) => later.trim(),
+        (ret, _) => ret,
+    };
     let inner = qual[open + 1..close].trim();
     if inner.is_empty() || inner == "void" {
         return Some((ret, Vec::new()));

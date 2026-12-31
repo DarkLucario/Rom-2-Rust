@@ -130,6 +130,15 @@ Ghidra waits for memory too: for its heap (2 GB, or what `GHIDRA_HEADLESS_MAXMEM
 
 The project keeps up to 3 GiB of compressed Clang listings in `cards\.rom2rust\cpp-ast`. A retry checks the compiler, flags, source and preprocessed headers before reuse. A cache hit still runs the current Rust translator. See `REPORT.md` for worker and cache counts.
 
+At the end all drafts are compiled together. A draft that compiles is not proven: only a comparison with the original does that. To look at one file, or to compile again without a new conversion:
+
+```powershell
+.\rom2rust check-cpp ..\my-project\cards src\folder\file.cpp draft.rs
+.\rom2rust compile-cpp ..\my-project
+```
+
+What the translator cannot write yet keeps its name and signature, and stops the program with "not translated yet" and the reason when something uses it. `REPORT.md` counts those apart.
+
 ## 7. A game of which you only have the ROM
 
 This works by itself for **Game Boy Advance** games. It needs Ghidra and Java.
