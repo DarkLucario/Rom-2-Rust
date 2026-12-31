@@ -276,7 +276,7 @@ impl<'a> Ctx<'a> {
         if self.out.iter().any(|l| l.contains("crate::CppGlobal")) {
             self.out.push(library::GLOBAL.to_owned());
         }
-        if ["CppShared", "CppUnique", "CppWeak", "CppKnown", "CppThrown", "cpp_here", "cpp_with", "cpp_place", "cpp_new", "cpp_letters", "cpp_view", "cpp_wide", "cpp_length", "cpp_between", "CppSpan", "CppBit", "CppBack", "CppRange"].iter().any(|p| self.out.iter().any(|l| l.contains(&format!("crate::{p}")))) {
+        if ["CppShared", "CppUnique", "CppWeak", "CppKnown", "CppThrown", "cpp_here", "cpp_with", "cpp_place", "cpp_settle", "cpp_made", "cpp_new", "cpp_letters", "cpp_view", "cpp_wide", "cpp_length", "cpp_between", "CppSpan", "CppBit", "CppBack", "CppRange"].iter().any(|p| self.out.iter().any(|l| l.contains(&format!("crate::{p}")))) {
             self.out.push(library::OWN.to_owned());
         }
         DraftReport {

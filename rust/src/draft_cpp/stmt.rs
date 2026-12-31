@@ -155,7 +155,7 @@ pub fn draft_stmt<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<(), String> {
             } else if ctx.in_try {
                 ctx.push("return Some(());");
             } else if ctx.making {
-                ctx.push(if ctx.me == "this" { "return this;" } else { "return unsafe { std::ptr::read(this) };" });
+                ctx.push(if ctx.me == "this" { "return this;".into() } else { format!("return unsafe {{ {}(this) }};", ctx.own("cpp_made")) });
             } else {
                 ctx.push("return;");
             }
@@ -443,7 +443,7 @@ fn draft_local_var<'a>(decl: N<'a>, name: &str, ctx: &mut Ctx<'a>) -> Result<(),
             if val.contains(&format!("{at})")) {
                 // The object is made where it stands. Until then nothing reads it.
                 ctx.push(format!("let mut {name}: {ty} = unsafe {{ std::mem::MaybeUninit::zeroed().assume_init() }};"));
-                ctx.push(format!("unsafe {{ (&raw mut {name}).write({val}); }}"));
+                ctx.push(format!("unsafe {{ {} }}", super::class::put(&at, &val, ctx)));
                 return Ok(());
             }
         }

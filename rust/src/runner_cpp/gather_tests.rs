@@ -920,7 +920,15 @@ u32 until(u32 n) {
     std::thread t([&] { e.Set(); }); r = r * 2 + e.Until(steady_clock::now() + seconds(20)); t.join();
     std::mutex m; std::condition_variable c; std::unique_lock<std::mutex> lock(m); return r * 2 + (c.wait_until(lock, system_clock::now() + microseconds(200)) == std::cv_status::timeout);
 }
-"#, &["worked", "counted", "timed", "until"]);
+class Crew { public: explicit Crew(u32 n) { for (u32 i = 0; i < n; ++i) all.emplace_back([this, i] { std::unique_lock lock{door}; bell.wait(lock, [this] { return open; }); sum += i + 1; }); }
+    u32 Done() { { std::scoped_lock lock{door}; open = true; } bell.notify_all(); for (auto& t : all) t.join(); return sum; }
+    private: std::mutex door; std::condition_variable bell; bool open = false; std::atomic<u32> sum{0}; std::vector<std::thread> all; };
+struct Ship { u32 load; Crew crew; Crew more{2}; explicit Ship(u32 n) : load{n}, crew{n % 4 + 1} {} };
+struct Sign { std::string_view name; Crew crew; Sign(u32 n, std::string_view s) : name{s}, crew{n} {} };
+namespace Other { struct Bell { virtual ~Bell() = default; }; } struct Bell { std::mutex door; u32 rung = 7; };
+u32 signs(u32 n) { auto s = std::make_unique<Sign>(n % 3 + 1, "Night crew"); Bell b; Other::Bell c; std::scoped_lock lock{b.door}; return s->crew.Done() * 100 + u32(s->name.size()) + b.rung; }
+u32 crews(u32 n) { Ship one{n}; auto two = std::make_unique<Ship>(n + 1); u32 r = one.crew.Done() * 10 + one.more.Done(); return r * 100 + two->crew.Done() + two->more.Done(); }
+"#, &["worked", "counted", "timed", "until", "crews", "signs"]);
 }
 
 #[test]

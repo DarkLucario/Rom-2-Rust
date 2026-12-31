@@ -247,12 +247,33 @@ impl CppThrown {
 }
 
 // Where an object will stand. In C++ a constructor runs at that place, so that it can hand out the address of what
-// it makes. Here it gives its value back: the caller says the place, the constructor works there, and what it gives
-// back is put at the same place again.
+// it makes. Here the caller says the place and the constructor works there. What it gives back is only a copy: threads
+// that it started may already have changed the object, so `cpp_settle` lets go of a copy of what stands there.
 thread_local!(static CPP_PLACE: std::cell::Cell<(*mut (), &'static str)> = const { std::cell::Cell::new((std::ptr::null_mut(), "")) });
+
+thread_local!(static CPP_MADE: std::cell::Cell<(*mut (), &'static str)> = const { std::cell::Cell::new((std::ptr::null_mut(), "")) });
+
+/// The end of a constructor: its object, and where it stands.
+///
+/// # Safety
+/// The object is whole.
+pub unsafe fn cpp_made<T>(this: *mut T) -> T {
+    CPP_MADE.set((this.cast(), std::any::type_name::<T>()));
+    unsafe { std::ptr::read(this) }
+}
+
+/// Puts an object at its place, unless its constructor made it right there.
+///
+/// # Safety
+/// There is room at `at`.
+pub unsafe fn cpp_settle<T>(at: *mut T, value: T) {
+    let (made, what) = CPP_MADE.replace((std::ptr::null_mut(), ""));
+    if made == at.cast() && what == std::any::type_name::<T>() { std::mem::forget(value) } else { unsafe { at.write(value) } }
+}
 
 /// The constructor that is called next makes its object there.
 pub fn cpp_place<T>(at: *mut T) {
+    CPP_MADE.set((std::ptr::null_mut(), ""));
     CPP_PLACE.set((at.cast(), std::any::type_name::<T>()));
 }
 
@@ -272,7 +293,7 @@ pub fn cpp_here<T>(room: &mut std::mem::MaybeUninit<T>) -> *mut T {
 pub fn cpp_new<T>(make: impl FnOnce(*mut T) -> T) -> *mut T {
     let at = Box::into_raw(Box::<T>::new_uninit()).cast::<T>();
     let value = make(at);
-    unsafe { at.write(value) };
+    unsafe { cpp_settle(at, value) };
     at
 }
 

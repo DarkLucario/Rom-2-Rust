@@ -365,10 +365,11 @@ pub fn draft_try<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<(), String> {
     ctx.push(if leaves { "    #[allow(unreachable_code)] None" } else { "    None::<()>" });
     ctx.push("})) {");
     ctx.indent += 1;
+    let made = format!("Ok(Some(())) => return unsafe {{ {}(this) }},", ctx.own("cpp_made"));
     ctx.push(match (leaves, ctx.in_try, ctx.making) {
         (false, ..) => "Ok(_) => {}",
         (_, true, _) => "Ok(Some(__v)) => return Some(__v),",
-        (_, _, true) if ctx.me != "this" => "Ok(Some(())) => return unsafe { std::ptr::read(this) },",
+        (_, _, true) if ctx.me != "this" => &made,
         (_, _, true) => "Ok(Some(())) => return this,",
         _ => "Ok(Some(__v)) => return __v,",
     });

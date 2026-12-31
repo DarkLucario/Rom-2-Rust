@@ -329,7 +329,7 @@ fn draft_default<'a>(class: N<'a>, name: &str, fields: &[(String, String)], own:
 fn write_default_in_place<'a>(class: N<'a>, name: &str, fields: &[(String, String)], own: &std::collections::HashMap<String, N<'a>>, ctx: &mut Ctx<'a>) {
     let said = said_types(class, ctx);
     let mut lines = Vec::new();
-    let tables = fields.iter().any(|f| f.0 == "vptr") || dispatch::real(name, ctx).is_some();
+    let tables = dispatch::dynamic(class, ctx);
     let bases = usize::from(fields.iter().any(|f| f.0 == "vptr")) + class.bases().iter().filter(|b| !b.plain_type().is_empty()).count();
     for (i, (fname, fty)) in fields.iter().enumerate() {
         if i == bases && tables {
@@ -342,7 +342,7 @@ fn write_default_in_place<'a>(class: N<'a>, name: &str, fields: &[(String, Strin
             None => Ok(default_at(fty, said.get(fname), &at, ctx)),
         };
         match value {
-            Ok(v) => lines.push(format!("({at}).write({v});")),
+            Ok(v) => lines.push(put(&at, &v, ctx)),
             Err(reason) => {
                 ctx.deferred.push((format!("{name}::{fname}"), reason));
                 return;
@@ -361,7 +361,7 @@ fn write_default_in_place<'a>(class: N<'a>, name: &str, fields: &[(String, Strin
     for line in lines {
         ctx.push(format!("            {line}"));
     }
-    ctx.push("            std::ptr::read(this)");
+    ctx.push(format!("            {}(this)", ctx.own("cpp_made")));
     ctx.push("        }");
     ctx.push("    }");
     ctx.push("}");
@@ -435,6 +435,11 @@ fn call_new(path: &str, mut args: Vec<String>, at: Option<String>, ctx: &Ctx<'_>
         }
         (Some(at), None) => format!("{{ {}({at}); {path}() }}", ctx.own("cpp_place")),
     }
+}
+
+/// Puts an object at its place, unless its constructor made it right there.
+pub fn put(at: &str, value: &str, ctx: &Ctx<'_>) -> String {
+    if value.contains("cpp_with(") || value.contains("cpp_place(") { format!("{}({at}, {value});", ctx.own("cpp_settle")) } else { format!("({at}).write({value});") }
 }
 
 /// The start of a function that makes its object where the caller wants it.
@@ -614,7 +619,7 @@ fn draft_ctor<'a>(
     if let Some(made) = other {
         if place {
             out.extend(makes_in_place(ctx).iter().map(|l| format!("{pad}    {l}")));
-            out.push(format!("{pad}    unsafe {{ (&raw mut *this).write({made}); }}"));
+            out.push(format!("{pad}    unsafe {{ {} }}", put("&raw mut *this", &made, ctx)));
         } else {
             out.push(format!("{pad}    let mut this: Self = unsafe {{ {made} }};"));
         }
@@ -635,7 +640,7 @@ fn draft_ctor<'a>(
             }
             let at = format!("&raw mut (*this).{fname}");
             let value = if fname == "vptr" && has_vtable { "std::ptr::null()".to_owned() } else { inits.get(fname).cloned().unwrap_or_else(|| default_at(fty, said.get(fname), &at, ctx)) };
-            out.push(format!("{pad}        ({at}).write({value});"));
+            out.push(format!("{pad}        {}", put(&at, &value, ctx)));
         }
         if first == fields.len() && has_vtable {
             out.push(format!("{pad}        this.cpp_tables();"));
@@ -662,7 +667,7 @@ fn draft_ctor<'a>(
     for (fname, _) in &fields[first_late..] {
         if let Some(value) = inits.get(fname) {
             // Without a drop of what stood there, which never was an object in C++.
-            out.push(format!("{pad}    unsafe {{ (&raw mut this.{fname}).write({value}); }}"));
+            out.push(format!("{pad}    unsafe {{ {} }}", put(&format!("&raw mut this.{fname}"), value, ctx)));
         }
     }
     }
@@ -689,7 +694,7 @@ fn draft_ctor<'a>(
             out.push(line);
         }
     }
-    out.push(format!("{pad}    {}", if place { "unsafe { std::ptr::read(this) }" } else { "this" }));
+    out.push(format!("{pad}    {}", if place { format!("unsafe {{ {}(this) }}", ctx.own("cpp_made")) } else { "this".into() }));
     out.push(format!("{pad}}}"));
     ctx.leave_fn_scope(saved);
     Some(out)
@@ -2131,6 +2136,9 @@ fn argument<'a>(node: N<'a>, said: &str, ctx: &mut Ctx<'a>) -> Result<String, St
     if from == to {
         return Ok(if known::is_plain(&to) { value } else { taken(&value, node) });
     }
+    if expr::bare(node).kind == "StringLiteral" && matches!(to.as_str(), "&'static str" | "String") && let Some(text) = text(node, &value, ctx) {
+        return Ok(if to == "String" { format!("String::from({text})") } else { text });
+    }
     if expr::bare(node).kind == "StringLiteral" && to.starts_with("*const ") {
         return Ok(expr::c_string(&value, &to));
     }
@@ -2261,7 +2269,7 @@ pub fn draft_new<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<String, String> {
             Some(init) => value_at(*init, made, "__at".into(), ctx)?,
             None => types::default_value_for(&ty),
         };
-        return Ok(format!("{{ let __at = ({}).cast::<{ty}>(); __at.write({value}); __at }}", expr::draft_expr(place, ctx)?));
+        return Ok(format!("{{ let __at = ({}).cast::<{ty}>(); {} __at }}", expr::draft_expr(place, ctx)?, put("__at", &value, ctx)));
     }
     let Some(inner) = node.inner().first() else {
         let ty = types::map_cpp_type(made, ctx);

@@ -108,7 +108,9 @@ pub fn placed_record<'a>(record: N<'a>, ctx: &Ctx<'a>) -> bool {
         return *is;
     }
     ctx.known.placed.borrow_mut().insert(record.id.to_owned(), false);
-    let holds = |t: &str| t.contains(['*', '&']) || t.contains("_ptr<") || t.contains("function<");
+    // What C++ itself never moves. The threads of an object know where it stands.
+    let still = ["std::mutex", "std::recursive_mutex", "std::shared_mutex", "std::timed_mutex", "std::condition_variable", "std::atomic", "std::thread", "std::jthread", "std::once_flag"];
+    let holds = |t: &str| t.contains(['*', '&']) || t.contains("_ptr<") || t.contains("function<") || still.iter().any(|s| t.contains(s));
     let is = super::dispatch::dynamic(record, ctx)
         || record.bases().iter().any(|b| ctx.known.base(record, b.plain_type()).is_some_and(|b| placed_record(b, ctx)))
         || fields_of(record).iter().any(|(_, f)| holds(f.plain_type()) || placed(f.plain_type(), ctx));
