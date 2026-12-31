@@ -1,4 +1,5 @@
 use crate::{
+    ast,
     bytes::hex,
     common::Res,
     leash::{Out, Program},
@@ -15,7 +16,10 @@ use std::{
 };
 
 const LIMIT: u64 = 3 << 30;
+/// All entries together. A project of 400 files needs about half of it.
+const KEPT: u64 = 8 << 30;
 
+// An error is what the preprocessor says: such a file has no listing either.
 // Re-preprocess on every lookup. This includes transitive system headers, forced
 // includes and changes in include resolution, even if timestamps were preserved.
 fn key(
@@ -24,26 +28,31 @@ fn key(
     source: &Path,
     root: &Path,
     scratch: &Path,
-) -> Option<String> {
+) -> Res<Option<String>> {
     let expanded = scratch.join("expanded.ii");
     let done = Program::new(clang)
         .args(["-x", "c++"])
         .args(flags)
-        .args(["-E", "-dD", "-CC", "-o"])
+        .args(["-E", "-dD", "-o"])
         .args([expanded.as_path(), source])
         .folder(root)
-        .out(Out::Nothing)
+        .out(Out::Kept)
         .at_most(Duration::from_secs(90))
-        .run()
-        .ok()?;
-    if done.code != 0 {
-        return None;
+        .run();
+    match done {
+        Ok(done) if done.code == 0 => Ok(digest(clang, flags, source, root, &expanded)),
+        Ok(done) if !done.err.is_empty() => Err(String::from_utf8_lossy(&done.err).into_owned()),
+        _ => Ok(None),
     }
+}
+
+fn digest(clang: &Path, flags: &[OsString], source: &Path, root: &Path, expanded: &Path) -> Option<String> {
     let compiler = clang.metadata().ok()?;
     let mut hash = Sha256::new();
     hash.update(include_bytes!("../listing.rs"));
+    hash.update(include_bytes!("../ast.rs"));
     hash.update(format!(
-        "v1 {} {:?}",
+        "v2 {} {:?}",
         compiler.len(),
         compiler.modified().ok()
     ));
@@ -54,7 +63,7 @@ fn key(
         hash.update(arg.as_encoded_bytes());
         hash.update([0]);
     }
-    for path in [source, &expanded] {
+    for path in [source, expanded] {
         let mut f = fs::File::open(path).ok()?;
         let mut buf = [0u8; 65536];
         loop {
@@ -69,7 +78,7 @@ fn key(
     Some(hex(&hash.finalize()))
 }
 
-fn load(file: &Path) -> Option<Vec<u8>> {
+pub(super) fn load(file: &Path) -> Option<Vec<u8>> {
     let mut input = fs::File::open(file).ok()?;
     let mut size = [0; 8];
     input.read_exact(&mut size).ok()?;
@@ -93,7 +102,7 @@ fn load(file: &Path) -> Option<Vec<u8>> {
     Some(raw)
 }
 
-fn store(file: &Path, raw: &[u8]) -> io::Result<()> {
+pub(super) fn store(file: &Path, raw: &[u8]) -> io::Result<()> {
     if raw.is_empty() || raw.len() as u64 > LIMIT {
         return Ok(());
     }
@@ -105,7 +114,9 @@ fn store(file: &Path, raw: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn listing(
+/// The tree of a file without the parts of system headers that it does not use, packed. That is what
+/// is kept: reading the listing itself again takes gigabytes of memory and most of the time.
+pub(super) fn tree(
     clang: &Path,
     flags: &[OsString],
     source: &Path,
@@ -113,15 +124,21 @@ pub(super) fn listing(
     scratch: &Path,
     cache: &Path,
 ) -> Res<(Vec<u8>, bool)> {
-    let entry = key(clang, flags, source, root, scratch).map(|k| cache.join(format!("{k}.ast.gz")));
-    if let Some(raw) = entry.as_deref().and_then(load) {
-        return Ok((raw, true));
+    let entry = key(clang, flags, source, root, scratch)?.map(|k| cache.join(format!("{k}.ast.gz")));
+    if let Some(packed) = entry.as_deref().and_then(load) {
+        return Ok((packed, true));
     }
     let raw = listing::cpp_listing(clang, flags, source, root, scratch)?;
+    let packed = {
+        let arena = bumpalo::Bump::new();
+        let whole = ast::read_filtered(&raw, &arena, Some(root))?;
+        ast::pack(ast::prune_system_headers(whole, root, &arena).0)
+    };
+    drop(raw);
     if let Some(file) = entry {
-        let _ = store(&file, &raw);
+        let _ = store(&file, &packed);
     }
-    Ok((raw, false))
+    Ok((packed, false))
 }
 
 // The coordinator runs this only between waves, never during a cache read.
@@ -137,7 +154,7 @@ pub(super) fn trim(cache: &Path) {
         })
         .collect();
     files.sort_by_key(|f| std::cmp::Reverse(f.0));
-    let mut left = LIMIT;
+    let mut left = KEPT;
     for (_, size, file) in files {
         if size <= left {
             left -= size;
@@ -157,7 +174,7 @@ fn reuse_and_invalidate_cpp_listings() {
     fs::write(root.join("outer.h"), "#include \"nested.h\"").unwrap();
     fs::write(&header, "#define VALUE 42").unwrap();
     let clang = crate::common::clang_pp().unwrap();
-    let run = |flags: &[OsString]| listing(&clang, flags, &src, root, root, root).unwrap();
+    let run = |flags: &[OsString]| tree(&clang, flags, &src, root, root, root).unwrap();
     let (first, hit) = run(&[]);
     assert!(!hit);
     assert_eq!(run(&[]), (first.clone(), true));
@@ -166,6 +183,8 @@ fn reuse_and_invalidate_cpp_listings() {
     assert!(!run(&["-DOTHER".into()]).1);
     fs::write(&src, "int x;").unwrap();
     assert!(!run(&[]).1);
+    fs::write(&src, "#error Unsupported configuration\n").unwrap();
+    assert!(tree(&clang, &[], &src, root, root, root).unwrap_err().contains("Unsupported configuration"));
     let entry = root.join("broken.ast.gz");
     store(&entry, &first).unwrap();
     fs::OpenOptions::new()

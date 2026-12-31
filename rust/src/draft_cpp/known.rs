@@ -1,6 +1,6 @@
 //! What a use does not say itself: default arguments, default member values, the names given to
 //! unnamed members, and what `offsetof` was asked. It is collected once from the whole unit.
-use super::{Ctx, expr, types};
+use super::{Ctx, expr, places::Places, types};
 use crate::ast::N;
 use crate::types::{ident, plain_name};
 use std::cell::OnceCell;
@@ -8,11 +8,66 @@ use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 /// How a field is reached in Rust.
-pub struct Field {
+pub struct Field<'a> {
     pub name: String,
+    /// Its type, as Clang says it.
+    pub said: &'a str,
     pub in_union: bool,
     /// Not a plain number or pointer, so a union keeps it in `ManuallyDrop`.
     pub wrapped: bool,
+    /// A reference in C++, a pointer here.
+    pub held: bool,
+}
+
+/// The type of something. For `for (auto& p : map)` and `it->second` Clang only says `value_type &`:
+/// what that is stands in the type of the iterator, or of what the variable is made from.
+pub fn said<'a>(node: N<'a>) -> std::borrow::Cow<'a, str> {
+    let node = if matches!(node.kind, "VarDecl" | "DecompositionDecl") { node } else { expr::bare(node) };
+    let ty = node.plain_type();
+    // `const Buffer &` for `const auto&`: several classes can have that name, and what it is made from says which one it is.
+    if node.kind == "VarDecl" && let Some(short) = ty.strip_suffix('&').map(|t| t.trim_end().trim_start_matches("const ")).filter(|t| !t.is_empty() && t.chars().all(|c| c.is_alphanumeric() || c == '_'))
+        && let Some(is) = node.inner().iter().find(|k| !k.kind.ends_with("Attr")).map(|i| i.plain_type().trim_end_matches(['&', ' ']).trim_start_matches("const "))
+        && is.strip_suffix(short).is_some_and(|s| s.ends_with("::")) {
+        return ty.replacen(short, is, 1).into();
+    }
+    let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | ':'));
+    let Some((at, name)) = ["value_type", "element_type", "mapped_type", "_Tp"].into_iter().find_map(|name| ty.find(name).map(|at| (at, name)))
+        .filter(|(at, name)| !word(ty[..*at].chars().next_back()) && !word(ty[at + name.len()..].chars().next())) else { return ty.into() };
+    let is = match node.kind {
+        "VarDecl" | "DecompositionDecl" => node.inner().iter().find(|k| !k.kind.ends_with("Attr") && k.kind != "BindingDecl").map(|init| types::strip_cv(init.plain_type().trim_end_matches(['&', ' ']))).filter(|t| !t.contains(name)),
+        "CXXOperatorCallExpr" | "CXXMemberCallExpr" => {
+            let object = if node.kind == "CXXMemberCallExpr" { node.inner().first().and_then(|m| m.inner().first()) } else { node.inner().get(1) };
+            object.and_then(|o| {
+                let of = o.plain_type();
+                if name == "mapped_type" {
+                    let args = of.split_once('<')?.1.trim_end_matches(['&', ' ']).trim_end_matches(" const").strip_suffix('>')?;
+                    return types::split_top(args, ",").get(1).map(|t| t.trim().to_owned());
+                }
+                if matches!(name, "element_type" | "_Tp") {
+                    // A pointer of the library, whose first argument it is.
+                    let (_, args) = of.split_once('<')?;
+                    return types::split_top(args.trim_end_matches(['&', ' ', '*']).trim_end_matches(" const").strip_suffix('>')?, ",").first().map(|t| t.trim().to_owned());
+                }
+                let rest = &of[of.find("imple_types<")? + "imple_types<".len()..];
+                let mut depth = 1;
+                let end = rest.find(|c| { match c { '<' => depth += 1, '>' => depth -= 1, _ => {} } depth == 0 })?;
+                Some(rest[..end].trim().to_owned())
+            })
+        }
+        _ => None,
+    };
+    match is {
+        // `const value_type` is `T *const` when it is a pointer.
+        Some(is) if is.trim_end_matches("const").ends_with('*') && ty[..at].trim() == "const" => format!("{}const{}", is.trim_end_matches("const"), &ty[at + name.len()..]).into(),
+        Some(is) => format!("{}{is}{}", &ty[..at], &ty[at + name.len()..]).into(),
+        None => ty.into(),
+    }
+}
+
+/// The function that a call names.
+pub fn callee<'a>(node: N<'a>) -> Option<&'a str> {
+    let node = expr::bare(node);
+    node.refers().map(|r| r.id).or(Some(node.decl_id)).filter(|id| !id.is_empty())
 }
 
 type Macro = (Vec<String>, String);
@@ -22,12 +77,43 @@ pub struct Known<'a> {
     /// The value of a parameter, under the first declaration of its function.
     defaults: HashMap<(&'a str, usize), N<'a>>,
     /// A declaration and the one before it.
-    before: HashMap<&'a str, &'a str>,
+    pub before: HashMap<&'a str, &'a str>,
     /// Short name -> full name and record.
     records: HashMap<String, Vec<(String, N<'a>)>>,
-    pub fields: HashMap<&'a str, Field>,
+    pub fields: HashMap<&'a str, Field<'a>>,
+    pub places: Places<'a>,
+    /// What is used of libraries.
+    pub needs: std::cell::RefCell<super::library::Needs>,
     files: BTreeSet<&'a str>,
     macros: OnceCell<HashMap<String, Option<Macro>>>,
+    /// Classes whose objects have to be made where they will stand. See `placed`.
+    placed: std::cell::RefCell<HashMap<String, bool>>,
+}
+
+/// True for a class whose objects can know their own address, or that of a part: they hold pointers, or a table of
+/// virtual methods. Only what the class itself says counts, which is the same in every file that makes one.
+pub fn placed<'a>(ty: &str, ctx: &Ctx<'a>) -> bool {
+    let ty = types::strip_cv(ty);
+    if ty.ends_with(['*', '&', ']']) || ty.starts_with("std::") {
+        return false;
+    }
+    ctx.known.records(&ty).first().is_some_and(|r| placed_record(r, ctx))
+}
+
+pub fn placed_record<'a>(record: N<'a>, ctx: &Ctx<'a>) -> bool {
+    if record.tag == "union" || ctx.known.places.class(record.id).is_none() {
+        return false;
+    }
+    if let Some(is) = ctx.known.placed.borrow().get(record.id) {
+        return *is;
+    }
+    ctx.known.placed.borrow_mut().insert(record.id.to_owned(), false);
+    let holds = |t: &str| t.contains(['*', '&']) || t.contains("_ptr<") || t.contains("function<");
+    let is = super::dispatch::dynamic(record, ctx)
+        || record.bases().iter().any(|b| ctx.known.base(record, b.plain_type()).is_some_and(|b| placed_record(b, ctx)))
+        || fields_of(record).iter().any(|(_, f)| holds(f.plain_type()) || placed(f.plain_type(), ctx));
+    ctx.known.placed.borrow_mut().insert(record.id.to_owned(), is);
+    is
 }
 
 pub fn is_plain(ty: &str) -> bool {
@@ -98,8 +184,9 @@ impl<'a> Known<'a> {
                     known.records.entry(name).or_default().push((full, n));
                     for (name, f) in fields_of(n) {
                         let in_union = n.tag == "union";
-                        let wrapped = in_union && !is_plain(&types::map_cpp_type(f.plain_type(), ctx));
-                        known.fields.insert(f.id, Field { name, in_union, wrapped });
+                        let wrapped = in_union && !is_plain(&types::map_held(f.plain_type(), ctx));
+                        let held = types::held(f.plain_type()).is_some();
+                        known.fields.insert(f.id, Field { name, said: f.plain_type(), in_union, wrapped, held });
                     }
                 }
                 _ => {}
@@ -120,7 +207,7 @@ impl<'a> Known<'a> {
         known
     }
 
-    fn first(&self, id: &'a str) -> &'a str {
+    pub fn first<'i>(&self, id: &'i str) -> &'i str where 'a: 'i {
         let mut at = id;
         for _ in 0..1000 {
             match self.before.get(at) { Some(b) => at = b, None => break }
@@ -128,13 +215,29 @@ impl<'a> Known<'a> {
         at
     }
 
+    /// The class that `class` is made of, as it says it.
+    pub fn base(&self, class: N<'a>, said: &str) -> Option<N<'a>> {
+        let scope = self.places.class(class.id).map(|c| format!("{}::", c.full)).unwrap_or_default();
+        // A class of another library can have the same name as its base, but is never its own base.
+        said.contains('<').then(|| self.places.record(said, &scope)).flatten().filter(|b| b.id != class.id)
+            .or_else(|| self.records(said).into_iter().find(|b| b.id != class.id))
+    }
+
     /// The records that a type can mean: those with the full name if there are any.
     pub fn records(&self, ty: &str) -> Vec<N<'a>> {
+        // Every version of a template is its own.
+        if ty.contains('<') && let Some(version) = self.places.record(ty, "") {
+            return vec![version];
+        }
         let full = types::unnamed_type(ty).unwrap_or_else(|| without_arguments(&types::strip_cv(ty)));
         let full = full.trim().trim_start_matches("::");
         let short = full.rsplit("::").next().unwrap_or(full);
         let all = self.records.get(short).map_or(&[][..], |v| v);
         let exact: Vec<_> = all.iter().filter(|r| r.0 == full).map(|r| r.1).collect();
+        // `struct Outer::Inner { … };` stands outside of `Outer`, which only has its name.
+        if full.contains("::") && !exact.iter().any(|r| r.complete) && let Some(record) = self.places.record(full, "").filter(|r| r.complete) {
+            return vec![record];
+        }
         if !exact.is_empty() {
             return exact;
         }
@@ -270,6 +373,40 @@ fn descend<'a>(ty: &str, field: &str, sum: &mut Vec<String>, ctx: &Ctx<'a>) -> R
     Err(format!("offsetof: {field} is not a field of {ty}"))
 }
 
+/// The fields that lead from an object of one class to the part of it that is `to`, and whether
+/// that part stands at the very start.
+pub fn base_path<'a>(from: &str, to: &str, ctx: &Ctx<'a>) -> Option<(Vec<String>, bool)> {
+    let clean = |t: &str| types::strip_cv(t.trim_end_matches([' ', '*', '&']));
+    // Several classes can have the short name: then the type that it is in Rust says which one.
+    let find = |t: &str| {
+        let all = ctx.known.records(&clean(t));
+        let sure = (all.len() != 1).then(|| ctx.known.places.path_class(&types::map_cpp_type(&clean(t), ctx))).flatten().map(|c| c.node);
+        sure.or(all.first().copied()).or_else(|| {
+            // `typedef Base<T> Parent;` in the class
+            let path = types::map_cpp_type(&clean(t), ctx);
+            let (_, says, scope) = ctx.known.places.aliases.iter().find(|a| a.0 == path)?;
+            ctx.known.places.record(says.plain_type(), scope)
+        })
+    };
+    let (from, to) = (find(from)?, find(to)?);
+    base_path_of(from, to, ctx)
+}
+
+pub fn base_path_of<'a>(from: N<'a>, to: N<'a>, ctx: &Ctx<'a>) -> Option<(Vec<String>, bool)> {
+    fn go<'a>(at: N<'a>, to: N<'a>, ctx: &Ctx<'a>) -> Option<(Vec<String>, bool)> {
+        if at.id == to.id {
+            return Some((Vec::new(), true));
+        }
+        let own_table = super::dispatch::makes_table(at, ctx);
+        at.bases().iter().enumerate().find_map(|(i, b)| {
+            let (mut path, start) = go(ctx.known.base(at, b.plain_type())?, to, ctx)?;
+            path.insert(0, base_field(b.plain_type(), ctx));
+            Some((path, start && i == 0 && !own_table))
+        })
+    }
+    go(from, to, ctx)
+}
+
 /// The value of parameter `i` of the function with this declaration.
 pub fn default_argument<'a>(id: &'a str, i: usize, ctx: &mut Ctx<'a>) -> Result<String, String> {
     let key = (ctx.known.first(id), i);
@@ -277,33 +414,83 @@ pub fn default_argument<'a>(id: &'a str, i: usize, ctx: &mut Ctx<'a>) -> Result<
     if !ctx.expanding.insert(key) {
         return Err("recursive default argument".into());
     }
-    // It was written elsewhere, where the local names of this function mean nothing.
-    let locals = std::mem::take(&mut ctx.ref_locals);
     let result = expr::draft_expr(value, ctx);
-    ctx.ref_locals = locals;
     ctx.expanding.remove(&key);
     result
 }
 
-/// The constructors that this use can mean, each with its place among those that are drafted.
-/// Clang names only the type of the class and of the constructor.
-pub fn constructors<'a>(node: N<'a>, ctx: &Ctx<'a>) -> Vec<(Option<usize>, N<'a>)> {
-    let Some(sig) = node.part("ctorType").first().map(|t| t.qual) else { return Vec::new() };
-    ctx.known.records(node.plain_type()).iter().flat_map(|r| {
-        let mut place = 0;
-        r.inner().iter().filter(|k| k.kind == "CXXConstructorDecl").filter_map(move |k| {
-            let at = (!k.is_implicit && !k.is_deleted).then(|| { place += 1; place - 1 });
-            (k.qual == sig).then_some((at, *k))
-        })
+/// `using Base::Base;`: Clang writes out those that this file uses.
+pub fn taken_over(ctor: N<'_>) -> bool {
+    ctor.kind == "CXXConstructorDecl" && ctor.is_implicit && ctor.inner().iter().filter(|k| k.kind == "CXXCtorInitializer").flat_map(|k| k.inner()).any(|v| v.kind == "CXXInheritedCtorInitExpr")
+}
+
+fn without_promise(ty: &str) -> &str {
+    ty.split(" noexcept").next().unwrap_or(ty)
+}
+
+/// The constructor of a base that `ctor` was taken over from, with that base and its name there.
+pub fn origin<'a>(class: N<'a>, ctor: N<'a>, ctx: &Ctx<'a>) -> Option<(&'a str, N<'a>, String, N<'a>)> {
+    let said = ctor.inner().iter().find(|k| k.inner().first().is_some_and(|v| v.kind == "CXXInheritedCtorInitExpr"))?.part("baseInit").first()?.plain_type();
+    let base = ctx.known.base(class, said)?;
+    let (name, from) = made(base).into_iter().find(|(_, k)| without_promise(k.plain_type()) == without_promise(ctor.plain_type()))?;
+    Some((said, base, name, from))
+}
+
+/// The written constructor behind one that was taken over, maybe over several classes.
+fn first_said<'a>(class: Option<N<'a>>, ctor: N<'a>, ctx: &Ctx<'a>) -> N<'a> {
+    let (mut class, mut at) = (class, ctor);
+    while taken_over(at) && let Some((_, base, _, from)) = class.and_then(|c| origin(c, at, ctx)) {
+        (class, at) = (Some(base), from);
+    }
+    at
+}
+
+/// The constructors of a class that are written, each with its name. A version of a template is
+/// named after what it takes: another file may know other versions.
+pub fn made<'a>(record: N<'a>) -> Vec<(String, N<'a>)> {
+    let mut place = 0;
+    record.inner().iter().filter(|k| (!k.is_implicit || taken_over(k)) && !k.is_deleted).flat_map(|k| match k.kind {
+        "CXXConstructorDecl" if taken_over(k) => vec![(format!("new_taken_{}", types::mangle_template_type(without_promise(k.plain_type()))), *k)],
+        "CXXConstructorDecl" => {
+            place += 1;
+            vec![(if place == 1 { "new".to_owned() } else { format!("new_{}", place - 1) }, *k)]
+        }
+        "FunctionTemplateDecl" => k.inner().iter().filter(|v| v.kind == "CXXConstructorDecl" && super::templates::is_version(v))
+            .map(|v| (format!("new_{}", super::templates::version_said(v)), *v)).collect(),
+        _ => vec![],
     }).collect()
 }
 
-pub fn construct_arguments<'a>(args: &[N<'a>], found: &[(Option<usize>, N<'a>)], ctx: &mut Ctx<'a>) -> Result<Vec<String>, String> {
-    args.iter().enumerate().map(|(i, a)| {
+/// The constructors that this use can mean, each with its name when it is written.
+/// Clang names only the type of the class and of the constructor.
+pub fn constructors<'a>(node: N<'a>, ctx: &Ctx<'a>) -> Vec<(Option<String>, N<'a>)> {
+    let Some(sig) = node.part("ctorType").first().map(|t| t.qual) else { return Vec::new() };
+    ctx.known.records(node.plain_type()).iter().flat_map(|r| {
+        let silent = r.inner().iter().filter(|k| k.kind == "CXXConstructorDecl" && (k.is_implicit && !taken_over(k) || k.is_deleted)).map(|k| (None, *k));
+        made(r).into_iter().map(|(name, k)| (Some(name), k)).chain(silent).filter(|(_, k)| k.qual == sig).collect::<Vec<_>>()
+    }).collect()
+}
+
+pub fn construct_arguments<'a>(class: Option<N<'a>>, args: &[N<'a>], found: &[(Option<String>, N<'a>)], ctx: &mut Ctx<'a>) -> Result<Vec<String>, String> {
+    // The compiler's own copying is written as `clone`, which takes the value itself.
+    let ty = |i: usize| {
+        let mut all = found.iter().filter(|(_, c)| (!c.is_implicit || taken_over(c)) && !c.is_defaulted)
+            .map(|(_, c)| c.inner().iter().filter(|p| p.kind == "ParmVarDecl").nth(i).map_or("", |p| p.plain_type()));
+        let first = all.next()?;
+        all.all(|t| t == first).then_some(first)
+    };
+    // A constructor of a library that the file does not show: its own version here has the values that C++ leaves out.
+    let own = class.is_some_and(|c| ctx.known.places.class(c.id).is_some());
+    let args: Vec<N<'a>> = args.iter().copied().filter(|a| own || !found.is_empty() || a.kind != "CXXDefaultArgExpr" || !a.inner().is_empty()).collect();
+    args.into_iter().enumerate().map(|(i, a)| {
         if a.kind != "CXXDefaultArgExpr" || !a.inner().is_empty() {
-            return expr::draft_expr(a, ctx);
+            let value = expr::draft_expr(a, ctx)?;
+            return Ok(ty(i).map_or_else(|| value.clone(), |ty| super::class::lent(&value, a, ty, ctx)));
         }
-        let mut values = found.iter().map(|(_, c)| default_argument(c.id, i, ctx)).collect::<Result<Vec<_>, _>>()?;
+        // Of several constructors only those can be meant that take such a value there.
+        let takes = |c: N<'a>| c.inner().iter().filter(|p| p.kind == "ParmVarDecl").nth(i).is_some_and(|p| p.plain_type() == a.plain_type());
+        let some = found.iter().any(|(_, c)| takes(*c));
+        let mut values = found.iter().filter(|(_, c)| !some || takes(*c)).map(|(_, c)| default_argument(first_said(class, *c, ctx).id, i, ctx)).collect::<Result<Vec<_>, _>>()?;
         values.dedup();
         match values.len() {
             0 => Err("default argument of an unknown constructor".into()),
@@ -320,7 +507,7 @@ pub fn record_list<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<Option<String>,
     }
     let ty = types::map_cpp_type(node.plain_type(), ctx);
     let records = ctx.known.records(node.plain_type());
-    let Some(record) = records.first().copied().filter(|_| !node.plain_type().contains("std::")) else { return Ok(None) };
+    let Some(record) = records.first().copied().filter(|_| !node.plain_type().contains("std::") || (ty.starts_with("crate::cpp::") && !ty.starts_with(super::library::MODULE))) else { return Ok(None) };
     let names = |r: N<'a>| fields_of(r).into_iter().map(|f| f.0).collect::<Vec<_>>();
     if records.iter().any(|r| names(r) != names(record)) {
         return Err(format!("{ty} is more than one record"));
@@ -335,6 +522,7 @@ pub fn record_list<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<Option<String>,
         let id = node.part("field").first().map_or("", |f| f.id);
         let f = ctx.known.fields.get(id).ok_or("union value without its field")?;
         let (name, wrapped) = (f.name.clone(), f.wrapped);
+        super::library::field(node.plain_type(), &name, f, ctx);
         let value = match k.kind {
             "CXXDefaultInitExpr" => return Ok(Some(format!("{ty}::default()"))),
             _ => expr::draft_expr(k, ctx)?,
@@ -342,9 +530,22 @@ pub fn record_list<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<Option<String>,
         let value = if wrapped { format!("std::mem::ManuallyDrop::new({value})") } else { value };
         return Ok(Some(format!("{{ let mut __u = {ty}::default(); __u.{name} = {value}; __u }}")));
     }
-    let bases: Vec<String> = record.bases().iter().map(|b| base_field(&types::map_cpp_type(b.plain_type(), ctx))).collect();
+    let bases: Vec<String> = record.bases().iter().map(|b| base_field(b.plain_type(), ctx)).collect();
     if node.inner().len() != bases.len() + fields.len() {
         return Err(format!("{ty} has other fields than its list of values"));
+    }
+    if ty.starts_with(super::library::MODULE) {
+        if !bases.is_empty() {
+            return Err("list of values for an object of a library that has parts".into());
+        }
+        for (_, f) in &fields {
+            if let Some(f) = ctx.known.fields.get(f.id) {
+                super::library::field(node.plain_type(), &f.name, f, ctx);
+            }
+        }
+        if node.inner().is_empty() {
+            return Ok(Some(types::default_value_for(&ty)));
+        }
     }
     let mut out = Vec::new();
     for (i, k) in node.inner().iter().enumerate() {
@@ -357,23 +558,38 @@ pub fn record_list<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<Option<String>,
             if crate::ast::walk(value).any(|x| x.kind == "CXXThisExpr") {
                 return Err("default member value uses another member".into());
             }
-            expr::draft_expr(value, ctx)?
+            expr::draft_value(value, ctx)?
         } else {
-            expr::draft_expr(k, ctx)?
+            expr::draft_value(k, ctx)?
         };
+        let value = match field { Some(f) if types::held(f.plain_type()).is_some() => expr::address(&value, f.plain_type()), _ => value };
         out.push(format!("{name}: {value}"));
+    }
+    // This system's has less in it than the one that is here.
+    if ty.ends_with("::CppDate") && !out.iter().any(|f| f.starts_with("tm_zone")) {
+        out.push("..Default::default()".into());
     }
     Ok(Some(if out.is_empty() { ty } else { format!("({ty} {{ {} }})", out.join(", ")) }))
 }
 
-pub fn base_field(rust_ty: &str) -> String {
-    format!("base_{}", rust_ty.rsplit("::").next().unwrap_or(rust_ty))
+/// The name of the part that is a base class, without `base_`. Several lambdas can have one type, so each goes by its place.
+pub fn base_short(raw: &str, ctx: &Ctx<'_>) -> String {
+    if raw.contains("(lambda at ") {
+        return types::mangle_template_type(raw);
+    }
+    let ty = types::map_cpp_type(raw, ctx);
+    let last = ty.rsplit("::").next().unwrap_or(&ty);
+    if last.chars().all(|c| c.is_alphanumeric() || c == '_') { last.to_owned() } else { types::mangle_template_type(&ty) }
 }
 
-/// Rust reads a union only in `unsafe`. The whole body gets it, so that places stay places.
+pub fn base_field(raw: &str, ctx: &Ctx<'_>) -> String {
+    format!("base_{}", base_short(raw, ctx))
+}
+
+/// Rust reads a union, a pointer or a shared variable only in `unsafe`. The whole body gets it,
+/// so that places stay places.
 pub fn guarded<'a>(body: N<'a>, indent: usize, lines: Vec<String>, ctx: &Ctx<'a>) -> Vec<String> {
-    let reads = crate::ast::walk(body).any(|n| n.kind == "MemberExpr" && ctx.known.fields.get(n.decl_id).is_some_and(|f| f.in_union));
-    if !reads {
+    if !expr::is_unsafe(body, ctx) {
         return lines;
     }
     let pad = "    ".repeat(indent);
@@ -383,10 +599,27 @@ pub fn guarded<'a>(body: N<'a>, indent: usize, lines: Vec<String>, ctx: &Ctx<'a>
     out
 }
 
-/// `operator""_KiB` -> `lit_KiB`
+/// `operator+` -> `op_add`, `operator""_KiB` -> `lit_KiB`, `operator Color` -> `op_to_Color`
 pub fn function_name(raw: &str) -> String {
-    match raw.strip_prefix("operator\"\"") {
-        Some(end) => format!("lit_{}", end.trim().trim_start_matches('_')),
-        None => ident(raw),
+    let Some(what) = raw.strip_prefix("operator").filter(|w| !w.starts_with(|c: char| c.is_alphanumeric() || c == '_')) else {
+        return ident(raw);
+    };
+    if let Some(end) = what.trim_start().strip_prefix("\"\"") {
+        return format!("lit_{}", end.trim().trim_start_matches('_'));
     }
+    let name = match what.trim() {
+        "+" => "add", "-" => "sub", "*" => "mul", "/" => "div", "%" => "rem",
+        "==" => "eq", "!=" => "ne", "<" => "lt", "<=" => "le", ">" => "gt", ">=" => "ge", "<=>" => "cmp",
+        "&" => "bitand", "|" => "bitor", "^" => "bitxor", "~" => "bitnot", "<<" => "shl", ">>" => "shr",
+        "&&" => "and", "||" => "or", "!" => "not", "=" => "assign",
+        "+=" => "add_assign", "-=" => "sub_assign", "*=" => "mul_assign", "/=" => "div_assign", "%=" => "rem_assign",
+        "&=" => "bitand_assign", "|=" => "bitor_assign", "^=" => "bitxor_assign", "<<=" => "shl_assign", ">>=" => "shr_assign",
+        "++" => "inc", "--" => "dec", "->" => "arrow", "->*" => "arrow_mul", "," => "comma", "[]" => "index", "()" => "call",
+        ty => {
+            // `long` has 64 bits on one system and is `long long` on the other.
+            let marks = ty.replace("long long", "long").replace("long", "long long").replace("long long double", "long double");
+            return format!("op_to_{}", types::mangle_template_type(&marks));
+        }
+    };
+    format!("op_{name}")
 }

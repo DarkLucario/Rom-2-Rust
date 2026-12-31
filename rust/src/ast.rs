@@ -15,7 +15,7 @@ pub struct Place<'a> {
 }
 
 /// One declaration, statement, expression or note. A field that clang did not give is empty.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, Debug)]
 pub struct Node<'a> {
     pub kind: &'a str,
     pub id: &'a str,
@@ -34,6 +34,8 @@ pub struct Node<'a> {
     pub decl_id: &'a str,
     /// The declaration of the same thing before this one.
     pub previous: &'a str,
+    /// The class or namespace that it belongs to, when it stands somewhere else.
+    pub parent: &'a str,
     pub init: bool,
     pub variadic: bool,
     pub inline: bool,
@@ -69,7 +71,7 @@ pub type N<'a> = &'a Node<'a>;
 /// Stands for every parameter of a system function that has no default value.
 static PARAMETER: Node<'static> = Node {
     kind: "ParmVarDecl", id: "", name: None, qual: "", desugared: None, value: None, opcode: "", cast: "", storage: "", category: "",
-    tag: "", aliasee: "", label: "", decl_id: "", previous: "", init: false, variadic: false, inline: false, bit_field: false, complete: false,
+    tag: "", aliasee: "", label: "", decl_id: "", previous: "", parent: "", init: false, variadic: false, inline: false, bit_field: false, complete: false,
     arrow: false, postfix: false, has_init: false, has_var: false, mangled: "", access: "", is_implicit: false, is_virtual: false,
     is_override: false, is_pure: false, is_const: false, is_static: false, is_deleted: false, is_defaulted: false, constexpr: false,
     is_scoped_enum: false, loc: NOWHERE, begin: NOWHERE, end: NOWHERE, kids: &[], names: &[],
@@ -305,6 +307,7 @@ impl<'a> Reader<'a> {
                     "aliasee" => n.aliasee = x,
                     "targetLabelDeclId" => n.label = x,
                     "previousDecl" => n.previous = x,
+                    "parentDeclContextId" => n.parent = x,
                     "explicitlyDefaulted" => n.is_defaulted = x == "default",
                     "declId" | "referencedMemberDecl" => n.decl_id = x,
                     "mangledName" => n.mangled = x,
@@ -316,6 +319,7 @@ impl<'a> Reader<'a> {
                     _ => {}
                 },
                 Value::Yes(x) => match key {
+                    "value" => n.value = Some(if x { "true" } else { "false" }),
                     "variadic" => n.variadic = x,
                     "inline" => n.inline = x,
                     "isBitfield" => n.bit_field = x,
@@ -462,6 +466,196 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// A tree in few bytes: all texts once, and then the nodes, each with only what it has.
+pub(crate) fn pack(root: N<'_>) -> Vec<u8> {
+    #[derive(Default)]
+    struct Packer<'a> {
+        known: std::collections::HashMap<&'a str, u64>,
+        texts: Vec<&'a str>,
+        out: Vec<u8>,
+    }
+    impl<'a> Packer<'a> {
+        fn number(&mut self, mut v: u64) {
+            while v >= 128 {
+                self.out.push(v as u8 | 128);
+                v >>= 7;
+            }
+            self.out.push(v as u8);
+        }
+        fn text(&mut self, t: &'a str) {
+            let next = self.texts.len() as u64;
+            let at = *self.known.entry(t).or_insert(next);
+            if at == next {
+                self.texts.push(t);
+            }
+            self.number(at);
+        }
+        fn place(&mut self, p: &Place<'a>) {
+            self.text(p.file);
+            for v in [p.line as u64, p.col.map_or(0, |c| c as u64 + 1), p.offset as u64, p.length as u64] {
+                self.number(v);
+            }
+        }
+        fn node(&mut self, n: N<'a>) {
+            let texts = texts_of(n);
+            self.number(texts.iter().enumerate().fold(0, |m, (i, t)| m | (u64::from(t.is_some()) << i)));
+            for t in texts.into_iter().flatten() {
+                self.text(t);
+            }
+            let mut copy = *n;
+            self.number(marks_of(&mut copy).iter().enumerate().fold(0, |m, (i, b)| m | (u64::from(**b) << i)));
+            for p in [&n.loc, &n.begin, &n.end] {
+                self.place(p);
+            }
+            self.number(n.names.len() as u64);
+            for (name, from, to) in n.names {
+                self.text(name);
+                self.number(*from as u64);
+                self.number(*to as u64);
+            }
+            self.number(n.kids.len() as u64);
+            for k in n.kids {
+                self.node(k);
+            }
+        }
+    }
+    let mut p = Packer::default();
+    p.node(root);
+    let nodes = std::mem::take(&mut p.out);
+    p.number(p.texts.len() as u64);
+    for t in std::mem::take(&mut p.texts) {
+        p.number(t.len() as u64);
+        p.out.extend_from_slice(t.as_bytes());
+    }
+    p.out.extend(nodes);
+    p.out
+}
+
+fn texts_of<'a>(n: N<'a>) -> [Option<&'a str>; 18] {
+    let some = |t: &'a str| (!t.is_empty()).then_some(t);
+    [some(n.kind), some(n.id), n.name, some(n.qual), n.desugared, n.value, some(n.opcode), some(n.cast), some(n.storage), some(n.category),
+        some(n.tag), some(n.aliasee), some(n.label), some(n.decl_id), some(n.previous), some(n.parent), some(n.mangled), some(n.access)]
+}
+
+fn marks_of<'n>(n: &'n mut Node<'_>) -> [&'n mut bool; 19] {
+    [&mut n.init, &mut n.variadic, &mut n.inline, &mut n.bit_field, &mut n.complete, &mut n.arrow, &mut n.postfix, &mut n.has_init, &mut n.has_var,
+        &mut n.is_implicit, &mut n.is_virtual, &mut n.is_override, &mut n.is_pure, &mut n.is_const, &mut n.is_static, &mut n.is_deleted,
+        &mut n.is_defaulted, &mut n.constexpr, &mut n.is_scoped_enum]
+}
+
+/// `long` as `long long`, for a system where both have 64 bits. On Windows `long` has 32.
+fn long_is_long_long(ty: &str) -> Option<String> {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let (mut out, mut last, mut changed) = (String::new(), 0, false);
+    let mut before = "";
+    let mut words = ty.match_indices("long").filter(|(i, _)| !ty[..*i].ends_with(word) && !ty[i + 4..].starts_with(word)).peekable();
+    while let Some((i, _)) = words.next() {
+        let rest = ty[i + 4..].trim_start();
+        let two = before == "long" && ty[last..i].trim().is_empty();
+        out.push_str(&ty[last..i + 4]);
+        last = i + 4;
+        let next = words.peek().is_some_and(|(n, _)| ty[last..*n].trim().is_empty());
+        if !two && !next && !rest.strip_prefix("double").is_some_and(|r| !r.starts_with(word)) {
+            out.push_str(" long");
+            changed = true;
+        }
+        before = "long";
+    }
+    out.push_str(&ty[last..]);
+    changed.then_some(out)
+}
+
+/// The opposite of `pack`. None when the bytes are not a whole tree. `long64`: from a system where `long` has 64 bits.
+pub(crate) fn unpack<'a>(bytes: &'a [u8], arena: &'a Bump, long64: bool) -> Option<N<'a>> {
+    struct Unpacker<'a> {
+        bytes: &'a [u8],
+        at: usize,
+        texts: Vec<&'a str>,
+        /// Types to be written another way.
+        other: std::collections::HashMap<&'a str, &'a str>,
+        arena: &'a Bump,
+    }
+    impl<'a> Unpacker<'a> {
+        fn number(&mut self) -> Option<u64> {
+            let (mut v, mut shift) = (0u64, 0);
+            loop {
+                let b = *self.bytes.get(self.at)?;
+                self.at += 1;
+                v |= u64::from(b & 127) << shift;
+                if b < 128 {
+                    return Some(v);
+                }
+                shift += 7;
+                if shift > 63 {
+                    return None;
+                }
+            }
+        }
+        fn text(&mut self) -> Option<&'a str> {
+            let at = self.number()?;
+            self.texts.get(at as usize).copied()
+        }
+        fn ty(&self, t: &'a str) -> &'a str {
+            self.other.get(t).copied().unwrap_or(t)
+        }
+        fn place(&mut self) -> Option<Place<'a>> {
+            Some(Place {
+                file: self.text()?,
+                line: self.number()? as i64,
+                col: self.number()?.checked_sub(1).map(|c| c as i64),
+                offset: self.number()? as usize,
+                length: self.number()? as usize,
+            })
+        }
+        fn node(&mut self) -> Option<N<'a>> {
+            let has = self.number()?;
+            let mut t = [None; 18];
+            for (i, t) in t.iter_mut().enumerate() {
+                if has >> i & 1 == 1 {
+                    *t = Some(self.text()?);
+                }
+            }
+            let or = |i: usize| t[i].unwrap_or("");
+            let mut n = Node {
+                kind: or(0), id: or(1), name: t[2], qual: self.ty(or(3)), desugared: t[4].map(|t| self.ty(t)), value: t[5], opcode: or(6), cast: or(7), storage: or(8),
+                category: or(9), tag: or(10), aliasee: or(11), label: or(12), decl_id: or(13), previous: or(14), parent: or(15),
+                mangled: or(16), access: or(17), ..Node::default()
+            };
+            let marks = self.number()?;
+            for (i, m) in marks_of(&mut n).into_iter().enumerate() {
+                *m = marks >> i & 1 == 1;
+            }
+            (n.loc, n.begin, n.end) = (self.place()?, self.place()?, self.place()?);
+            let mut names = List::new_in(self.arena);
+            for _ in 0..self.number()? {
+                names.push((self.text()?, self.number()? as usize, self.number()? as usize));
+            }
+            let count = self.number()? as usize;
+            if names.iter().any(|x| x.1 > x.2 || x.2 > count) {
+                return None;
+            }
+            let mut kids = List::new_in(self.arena);
+            for _ in 0..count {
+                kids.push(self.node()?);
+            }
+            (n.kids, n.names) = (kids.into_bump_slice(), names.into_bump_slice());
+            Some(self.arena.alloc(n))
+        }
+    }
+    let mut u = Unpacker { bytes, at: 0, texts: Vec::new(), other: Default::default(), arena };
+    for _ in 0..u.number()? {
+        let len = u.number()? as usize;
+        let text = std::str::from_utf8(bytes.get(u.at..u.at.checked_add(len)?)?).ok()?;
+        u.at += len;
+        u.texts.push(text);
+        if long64 && let Some(other) = long_is_long_long(text) {
+            u.other.insert(text, arena.alloc_str(&other));
+        }
+    }
+    let root = u.node()?;
+    (u.at == bytes.len()).then_some(root)
+}
+
 /// Counts reported by `prune_system_headers`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PruneStats {
@@ -576,6 +770,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn long_has_64_bits_where_the_system_says_so() {
+        let to = |t: &str| super::long_is_long_long(t).unwrap_or_default();
+        assert_eq!(to("const unsigned long &"), "const unsigned long long &");
+        assert_eq!(to("std::map<long, long long, unsigned long>"), "std::map<long long, long long, unsigned long long>");
+        assert_eq!((to("long long").as_str(), to("long double").as_str(), to("A::longer").as_str()), ("", "", ""));
+    }
+
+    #[test]
     fn prunes_unreferenced_system_decls_and_keeps_referenced_ones() {
         let json = br#"{
           "kind": "TranslationUnitDecl",
@@ -591,6 +793,10 @@ mod tests {
         let tree = read(json, &arena).unwrap();
         let (pruned, stats) = prune_system_headers(tree, std::path::Path::new("C:/src"), &arena);
         assert_eq!(stats, PruneStats { total_top: 3, kept_top: 2, dropped_top: 1 });
+        let packed = pack(pruned);
+        let again = unpack(&packed, &arena, false).unwrap();
+        assert_eq!(format!("{pruned:?}"), format!("{again:?}"));
+        assert!(unpack(&packed[..packed.len() - 1], &arena, false).is_none());
         let names: Vec<&str> = pruned.inner().iter().map(|n| n.name()).collect();
         assert_eq!(names, vec!["used_helper", "run"]);
         let m = pruned.inner()[1];

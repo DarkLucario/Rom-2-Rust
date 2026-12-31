@@ -16,7 +16,11 @@ fn command<'a>(root: &'a Path, args: &'a [OsString], paths: &'a [PathBuf]) -> Op
         ("console", [project]) => Box::new(|| console::install(root, project).map(say)),
         ("controller", [project]) => Box::new(|| controller::install(root, project).map(say)),
         ("convert", [_, ..]) => Box::new(|| convert::start(root, &args[1..])),
-        ("check-cpp", [cards, file]) => Box::new(|| rom2rust::runner_cpp::check_unit(cards, file).map(say)),
+        ("check-cpp", [cards, file]) => Box::new(|| rom2rust::runner_cpp::check_unit(cards, file, None).map(say)),
+        ("check-cpp", [cards, file, draft]) => Box::new(|| rom2rust::runner_cpp::check_unit(cards, file, Some(draft)).map(say)),
+        ("compile-cpp", [project]) => Box::new(|| rom2rust::runner_cpp::compile_drafts(project).map(say)),
+        ("trial-cpp", [project, to]) => Box::new(|| rom2rust::runner_cpp::trial(project, to, None).map(say)),
+        ("trial-cpp", [project, to, files]) => Box::new(|| rom2rust::runner_cpp::trial(project, to, Some(files)).map(say)),
         ("draft-cpp", [source, rest @ ..]) if rest.len() <= 3 => {
             let mut out: Option<PathBuf> = None;
             let mut cc: Option<PathBuf> = None;

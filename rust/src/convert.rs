@@ -343,10 +343,11 @@ fn convert_source(root: &Path, source: &Path, folder: Option<&Path>, models: &Os
         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
         .map(|v| {
             format!(
-                "\n## C++ pass summary\n\n- Drafted TUs: {}\n- Already drafted (skipped): {}\n- Blocked TUs: {}\n- External boundary skipped: {}\n- Items drafted: {}\n- Items deferred: {}\n- Harness-ready functions: {}\n- Units per round: {}\n- Peak parallel workers: {}\n- Clang cache hits: {}\n",
+                "\n## C++ pass summary\n\n- Drafted TUs: {}\n- Already drafted (skipped): {}\n- Blocked TUs: {}\n- External boundary skipped: {}\n- Items drafted: {}\n- Items deferred: {}\n- Harness-ready functions: {}\n- Units per round: {}\n- Peak parallel workers: {}\n- Clang cache hits: {}\n\n## All drafts compiled together\n\n{}",
                 v["drafted_tus"], v["skipped_done"], v["blocked_tus"], v["boundary_skipped"],
                 v["drafted_items"], v["deferred_items"], v["harness_ready_funcs"],
-                v["round_size"], v["peak_workers"], v["cache_hits"]
+                v["round_size"], v["peak_workers"], v["cache_hits"],
+                v["compiled"].as_str().unwrap_or("- Not done.\n")
             )
         })
         .unwrap_or_default();

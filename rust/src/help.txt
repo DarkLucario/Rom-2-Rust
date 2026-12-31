@@ -19,6 +19,11 @@ Any program
                                              write the test that compares with the original C, or with a GBA ROM
   run FOLDER RUST_PROJECT [--cards N] [--hours H] [--minutes PER_CARD] [--models FIRST,SECOND | none] [--at-once N] [--after-reboot] | run FOLDER stop
                                              do the cards by itself (--models none: without a model), compare each, and set aside what they cannot do
+  check-cpp CARDS_FOLDER SOURCE_FILE [DRAFT.rs]
+                                             read and check one C++ file or header of a source project; DRAFT.rs gets the Rust
+  trial-cpp PROJECT FOLDER [LIST]            draft all C++ again into another folder and compile it, without comparing;
+                                             with LIST only its files again, one on each line, into an earlier trial
+  compile-cpp PROJECT                        compile all C++ drafts of a project together, and count what is wrong by cause
   android-refresh CONVERSION APP_FOLDER     refresh unmodified ROM Android templates
   android CONVERSION NEW_FOLDER              create an ARM64 Android app from a converted GBA project
   game NEW_FOLDER                            start an Android game: widescreen picture, sound, touch, controller, saves

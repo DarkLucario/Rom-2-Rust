@@ -164,6 +164,11 @@ pub fn split_command_line(line: &str) -> Vec<String> {
                 }
             }
             Some(_) => cur.push(ch),
+            // `/flag:\"C:/a\"`: a quote that belongs to the argument.
+            None if ch == '\\' && chars.peek() == Some(&'"') => {
+                cur.extend(chars.next());
+                started = true;
+            }
             None if ch == '"' || ch == '\'' => {
                 quote = Some(ch);
                 started = true;
@@ -356,6 +361,12 @@ mod tests {
         assert!(parts.contains(&r"/IC:\src\include".to_owned()));
         assert!(parts.contains(&"/std:c++20".to_owned()));
         assert_eq!(parts.last().unwrap(), r"C:\src\core\main.cpp");
+    }
+
+    #[test]
+    fn a_quote_in_an_argument_does_not_take_in_the_rest() {
+        assert_eq!(split_command_line(r#"cl "C:\a b\cl.exe" /trim:\"C:/x\" -DA=1 "-DB=\"two words\"" C:\f.cpp"#),
+            ["cl", r"C:\a b\cl.exe", r#"/trim:"C:/x""#, "-DA=1", r#"-DB="two words""#, r"C:\f.cpp"]);
     }
 
     #[test]
