@@ -43,6 +43,28 @@ pub enum CppTell {
     Text(Vec<u8>),
 }
 
+/// `std::istreambuf_iterator<char>`: where a stream stands. One without a stream is the end.
+#[derive(Clone, Copy)]
+pub struct CppReads(pub *mut CppStream);
+
+impl Default for CppReads {
+    fn default() -> Self {
+        Self(std::ptr::null_mut())
+    }
+}
+impl CppReads {
+    pub fn new(of: *mut CppStream) -> Self {
+        Self(of)
+    }
+    pub unsafe fn rest(self) -> Vec<u8> {
+        let mut all = Vec::new();
+        while !self.0.is_null() && let Ok(b) = u8::try_from(unsafe { (*self.0).get(false) }) {
+            all.push(b);
+        }
+        all
+    }
+}
+
 /// Every stream of C++. One of a file holds all of it from the start when it reads, and passes on what it writes.
 #[derive(Clone)]
 pub struct CppStream {

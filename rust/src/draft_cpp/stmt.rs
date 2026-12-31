@@ -134,6 +134,9 @@ pub fn draft_stmt<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<(), String> {
                 } else if decl.kind == "DecompositionDecl" {
                     draft_parts(decl, ctx)?;
                 } else if matches!(decl.kind, "EnumDecl" | "CXXRecordDecl" | "RecordDecl" | "TypedefDecl" | "TypeAliasDecl") {
+                    if matches!(decl.kind, "TypedefDecl" | "TypeAliasDecl") {
+                        ctx.local_names.insert(decl.name().to_owned(), decl.plain_type().to_owned());
+                    }
                     super::draft_local_type(decl, ctx);
                 }
             }
@@ -143,6 +146,7 @@ pub fn draft_stmt<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<(), String> {
             if let Some(val) = node.inner().first() {
                 let e = expr::draft_expr(own_local(val, ctx).unwrap_or(*val), ctx)?;
                 let e = match &ctx.gives { Some(ty) => expr::address(&e, ty), None => e };
+                let e = handed_over(val, &e, ctx).unwrap_or(e);
                 if ctx.in_try {
                     ctx.push(format!("return Some({e});"));
                 } else {
@@ -587,6 +591,18 @@ fn own_local<'a>(value: &N<'a>, ctx: &Ctx<'a>) -> Option<N<'a>> {
     (local && same && types::held(of.plain_type()).is_none()).then_some(node)
 }
 
+/// `return local;` where the function gives another type: C++ moves out of the local there too.
+fn handed_over<'a>(value: &N<'a>, said: &str, ctx: &Ctx<'a>) -> Option<String> {
+    let mut node = *value;
+    while matches!(node.kind, "ExprWithCleanups" | "CXXConstructExpr" | "CXXBindTemporaryExpr" | "MaterializeTemporaryExpr" | "ImplicitCastExpr" | "ParenExpr") && let [inner] = node.inner() {
+        node = *inner;
+    }
+    let of = node.refers().filter(|_| node.kind == "DeclRefExpr")?;
+    let local = matches!(of.kind, "VarDecl" | "ParmVarDecl") && !ctx.refs.contains_key(of.id) && ctx.known.places.value(ctx.known.first(of.id)).is_none();
+    let copied = format!("({}).clone()", crate::types::ident(of.name()));
+    (local && types::held(of.plain_type()).is_none() && said.matches(&copied).count() == 1).then(|| said.replacen(&copied, &crate::types::ident(of.name()), 1))
+}
+
 fn draft_switch<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<(), String> {
     let mut kids = node.inner();
     let made = usize::from(node.has_init) + usize::from(node.has_var);
@@ -608,6 +624,11 @@ fn draft_switch<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<(), String> {
     let mut arms: Vec<Arm<'a>> = Vec::new();
     for k in body.inner() {
         let mut k = *k;
+        // `using Kind = Options::Kind;` in front of the first label.
+        if arms.is_empty() && k.kind == "DeclStmt" && k.inner().iter().all(|d| matches!(d.kind, "TypedefDecl" | "TypeAliasDecl" | "UsingDecl" | "UsingEnumDecl")) {
+            draft_stmt(k, ctx)?;
+            continue;
+        }
         if !matches!(k.kind, "CaseStmt" | "DefaultStmt") {
             arms.last_mut().ok_or("unsupported switch label")?.body.push(k);
             continue;

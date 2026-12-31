@@ -213,13 +213,12 @@ fn draft_class_body<'a>(node: N<'a>, rust_raw_name: &str, name: String, ctx: &mu
     // `derive` knows no tables of more than 32 places.
     let table = fields.iter().any(|(n, t)| n == "vptr" || t.starts_with('[') || types::is_span(t));
     if !fields.is_empty() && (union || table || dynamic || (!own.is_empty() || unknown)) {
-        if unknown {
-            let reason = "the first values of a version that no file makes";
-            for line in [format!("impl Default for {name} {{"), "    fn default() -> Self {".into(), format!("        {}", super::unwritten(reason)), "    }".into(), "}".into()] {
-                ctx.push(line);
-            }
-        } else {
-            draft_default(node, &name, &fields, &own, union, ctx);
+        let from = ctx.out.len();
+        draft_default(node, &name, &fields, &own, union, ctx);
+        // Clang only works out the first values of a version where some file makes one. Another
+        // file may, and what it wrote is taken before this.
+        if unknown && let Some(line) = ctx.out[from..].iter_mut().find(|l| l.contains("fn default() -> Self {")) {
+            *line = line.replacen("{", &format!("{{ {UNSEEN}"), 1);
         }
     }
 
@@ -435,6 +434,9 @@ fn wrap(ty: &str, value: String) -> String {
     if ty.starts_with("std::mem::ManuallyDrop<") { format!("std::mem::ManuallyDrop::new({value})") } else { value }
 }
 
+/// Stands in the first values of a version of a template that this file never makes.
+pub const UNSEEN: &str = "/* no file made one here */";
+
 /// The way to a member of an unnamed struct or union, with its type there.
 fn inside_unnamed<'a>(class: N<'a>, id: &str, ctx: &Ctx<'a>) -> Option<(String, String)> {
     fn go<'a>(record: N<'a>, id: &str, around: &[&str], ctx: &Ctx<'a>) -> Option<(String, String)> {
@@ -450,7 +452,11 @@ fn inside_unnamed<'a>(class: N<'a>, id: &str, ctx: &Ctx<'a>) -> Option<(String, 
             if !k.name().is_empty() {
                 return None;
             }
-            let of = ctx.known.records(k.plain_type()).into_iter().find(|r| !around.contains(&r.id))?;
+            // Every version of a template has its own, though all stand at one place of the file.
+            let here = types::unnamed_type(k.plain_type());
+            let mut own = record.inner().iter().copied().filter(|r| r.kind == "CXXRecordDecl" && r.complete && r.name().is_empty() && !around.contains(&r.id));
+            let own = own.find(|r| known::fields_of(r).iter().any(|(_, f)| f.id == id) || here.is_some() && known::fields_of(r).iter().any(|(_, f)| f.name().is_empty()));
+            let of = own.or_else(|| ctx.known.records(k.plain_type()).into_iter().find(|r| !around.contains(&r.id)))?;
             let (below, ty) = go(of, id, &around, ctx)?;
             Some((format!("{name}.{below}"), ty))
         })
@@ -807,6 +813,10 @@ pub fn draft_member_call<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<String, S
                 let fixed = types::is_const_qualified(base.plain_type()) || mname.starts_with('c');
                 let far = if mname.ends_with("end") { format!(".wrapping_add({base_rs}.len())") } else { String::new() };
                 return Ok(format!("{}(&{base_rs}){}{far}", ctx.own("cpp_wide"), if fixed { "" } else { ".cast_mut()" }));
+            }
+            // What is made for the list, or moved into it, is not copied: some things have no copy.
+            if mname == "push_back" && ty.starts_with("Vec<") && let ([value], Some(from)) = (args.as_slice(), kids.get(1)) {
+                return Ok(format!("{{ let __v = {}; {base_rs}.push(__v) }}", taken(value, *from)));
             }
             if let Some(done) = super::library::idiom(&base_rs, types::is_const_qualified(base.plain_type()), &ty, mname, &args, ctx) {
                 return Ok(done);
@@ -1672,6 +1682,16 @@ fn got<'a>(of: N<'a>, node: N<'a>, ctx: &mut Ctx<'a>) -> Option<Result<String, S
     let parts = types::parts(&ty)?;
     // `typename tuple_element<1UL, tuple<…>>::type &(…)`: some libraries say it after all.
     if let Some(i) = crate::ast::walk(node).filter_map(|k| k.refers()).find(|r| r.name() == "get").and_then(|r| r.plain_type().split_once("tuple_element<")?.1.split(|c: char| !c.is_ascii_digit()).next()?.parse::<usize>().ok()).filter(|i| *i < parts.len()) {
+        return Some(expr::draft_expr(of, ctx).map(|v| format!("{v}.{i}")));
+    }
+    // Two parts are alike: then only the source says which one it is.
+    let written = |count: usize| {
+        let bytes = std::fs::read(node.begin.file).ok()?;
+        let text = String::from_utf8_lossy(bytes.get(node.begin.offset..)?.get(..40).unwrap_or_default()).into_owned();
+        let i: usize = text.strip_prefix("std::").unwrap_or(&text).strip_prefix("get<")?.split_once('>')?.0.trim().parse().ok()?;
+        (i < count).then_some(i)
+    };
+    if parts.iter().filter(|p| **p == gives).count() > 1 && let Some(i) = written(parts.len()) {
         return Some(expr::draft_expr(of, ctx).map(|v| format!("{v}.{i}")));
     }
     let mut fits = parts.iter().enumerate().filter(|(_, p)| **p == gives);

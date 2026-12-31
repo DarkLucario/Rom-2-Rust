@@ -215,7 +215,10 @@ pub fn filled(code: &str, numbers: &std::collections::HashMap<String, &str>) -> 
             kinds[last] = "impl Fn() -> bool".into();
             head = head.replacen("impl Sized", "impl Fn() -> bool", 1);
         }
-        super::bodies::method(&plain(ty), own, &kinds, &gives)
+        // An operator is known under its sign there.
+        let sign = [("op_sub", "operator-"), ("op_add", "operator+"), ("op_mul", "operator*"), ("op_arrow", "operator->"), ("op_index", "operator[]"), ("op_eq", "operator=="), ("op_lt", "operator<")];
+        let sign = sign.iter().find(|(said, _)| *said == own).map(|(_, sign)| *sign);
+        super::bodies::method(&plain(ty), own, &kinds, &gives).or_else(|| super::bodies::method(&plain(ty), sign?, &kinds, &gives))
     }?;
     Some(format!("/// `{said}`\npub fn {head} {{ unsafe {{ {body} }} }}"))
 }

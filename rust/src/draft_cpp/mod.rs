@@ -72,6 +72,8 @@ pub struct Ctx<'a> {
     pub in_try: bool,
     /// Errors of libraries that a handler caught.
     pub caught: HashSet<&'a str>,
+    /// `using T = Settings;` in the function being written: what the name stands for.
+    pub local_names: HashMap<String, String>,
     /// Known class base relationships: `Derived -> Vec<Base>`.
     pub bases: HashMap<String, Vec<String>>,
     /// Known concrete template instantiation Rust names keyed by clang decl id.
@@ -145,6 +147,7 @@ impl<'a> Ctx<'a> {
             current_method_const: false,
             in_try: false,
             caught: HashSet::new(),
+            local_names: HashMap::new(),
             bases: HashMap::new(),
             template_names: HashMap::new(),
             emitted: HashSet::new(),
@@ -174,7 +177,7 @@ impl<'a> Ctx<'a> {
     fn child(&self) -> Self {
         Self {
             known: self.known.clone(), expanding: self.expanding.clone(), scope: self.scope.clone(), inside: self.inside.clone(),
-            prefix: self.prefix.clone(), versions: self.versions, locals: self.locals.clone(), types_here: self.types_here.clone(), calls_here: self.calls_here.clone(), said_as: self.said_as.clone(), by_value: self.by_value.clone(), caught: self.caught.clone(),
+            prefix: self.prefix.clone(), versions: self.versions, locals: self.locals.clone(), types_here: self.types_here.clone(), calls_here: self.calls_here.clone(), said_as: self.said_as.clone(), by_value: self.by_value.clone(), caught: self.caught.clone(), local_names: self.local_names.clone(),
             constants: self.constants.clone(), constants_here: self.constants_here.clone(),
             me: self.me, making: self.making, refs: self.refs.clone(), body: self.body, parts: self.parts.clone(), pack: self.pack, pack_names: self.pack_names.clone(), ..Self::new()
         }

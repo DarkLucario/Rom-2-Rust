@@ -183,6 +183,9 @@ fn clean_type_name(raw: &str, ctx: &Ctx<'_>) -> String {
     if base.starts_with("std::enable_shared_from_this<") {
         return ctx.own("CppKnown");
     }
+    if base.starts_with("std::istreambuf_iterator<char") {
+        return ctx.own("CppReads");
+    }
     for (name, own) in [("std::shared_ptr<", "CppShared"), ("std::weak_ptr<", "CppWeak"), ("std::_Ptr_base<", "CppShared")] {
         if let Some(inner) = base.strip_prefix(name).and_then(|s| s.strip_suffix('>')) {
             return format!("{}<{}>", ctx.own(own), map_basic(inner, ctx));

@@ -60,11 +60,11 @@ impl Parts {
                 let one = std::mem::take(&mut one);
                 let name = one.iter().find(|l| !l.trim_start().starts_with(['#', '/'])).map_or("", |l| l).split('(').next().unwrap_or_default();
                 // A file that knows what stands there is better than one that could not say it.
-                let open = |i: &str| i.contains("unimplemented!(\"{}\", \"not translated yet: ");
+                let open = |i: &str| if i.contains("unimplemented!(\"{}\", \"not translated yet: ") { 2 } else { i32::from(i.contains(crate::draft_cpp::class::UNSEEN)) };
                 if !self.seen.insert((head.clone(), name.to_owned())) {
                     let text = one.join("\n");
                     let old = self.items.iter_mut().find(|i| i.0 == head).and_then(|i| i.1.iter_mut().find(|i| i.contains(&format!("{name}("))));
-                    if let Some(old) = old && open(old) && !open(&text) {
+                    if let Some(old) = old && open(old) > open(&text) {
                         *old = text;
                     }
                 } else {
