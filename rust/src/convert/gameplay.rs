@@ -525,6 +525,27 @@ fn picture_stats(left: &str, right: &str, frames: usize) -> Value {
     json!({"same":same,"different":different,"first":first,"last":last,"unavailable":frames-same-different})
 }
 
+/// Where the original's playback is kept between runs. None: its player is not there, and then the step says so.
+/// `args` are those for the player. The files among them count with what is in them, and the folder for the results does not.
+fn kept_original(root: &Path, p: &Places, folder: &Path, args: &[OsString]) -> Option<crate::emulate::kept::Kept> {
+    let player = crate::emulate::emulator_for(root, &p.rom)?;
+    let (mut files, mut options, mut rest) = (vec![player, p.rom.clone()], vec![], args.iter().skip(1));
+    while let Some(x) = rest.next() {
+        match x.to_str() {
+            Some("--out") => drop(rest.next()),
+            Some("--input" | "--save") => {
+                options.push(x.clone());
+                files.push(rest.next()?.into());
+            }
+            _ => options.push(x.clone()),
+        }
+    }
+    let place = p.folder.join("replays").join("originals");
+    debug_assert!(folder.starts_with(p.folder.join("replays")));
+    let files: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
+    crate::emulate::kept::Kept::new(&place, &files, &options).ok()
+}
+
 fn replay(
     root: &Path,
     exe: &Path,
@@ -589,8 +610,20 @@ fn replay(
     let mut original = cmd!["emulate"];
     original.extend(args(&a, "original", frames, &at));
     original.extend(cmd!["--writes", "1", "--raw-sound"]);
+    let mut kept_before = false;
     if reference.is_none() {
-        step(root, exe, "Play the original", original, &p.folder)?;
+        let kept = kept_original(root, p, folder, &original[1..]);
+        kept_before = kept.as_ref().is_some_and(|k| k.take(&a));
+        if kept_before {
+            println!("\n== Play the original\nPlayed before with the same ROM, buttons and player. Its files are used again.");
+        } else {
+            step(root, exe, "Play the original", original, &p.folder)?;
+            if let Some(k) = kept
+                && let Err(e) = k.put(&a)
+            {
+                eprintln!("The original's playback was not kept for the next time. {e}");
+            }
+        }
     }
     let mut port = cmd!["run", "--release", "--bin", "headless", "--"];
     port.extend(args(&b, "played", frames, &at));
@@ -613,6 +646,9 @@ fn replay(
         description.push_str(&format!(" First mismatch at {first}, last at {last}."));
     }
     check.issues.push(description);
+    if kept_before {
+        check.issues.push("The original was played in an earlier run with the same ROM, buttons, save and player. Its files are unchanged.".into());
+    }
     let shown = pictures(&right);
     let expected = pictures(&left);
     let visual = expected
@@ -934,8 +970,8 @@ pub(super) fn play(
         .tempdir_in(out)
         .map_err(|e| e.to_string())?
         .keep();
-    // Within one sequence of retries the original and route are immutable. Reuse only this
-    // invocations evidence, never an earlier run from the project directory.
+    // Within one sequence of retries the original and route are immutable. From earlier runs only
+    // the original's own files are used again, see `kept_original`. The port is always played.
     let reference = previous
         .filter(|x| x.identity == route.identity)
         .map(|x| x.folder.as_path());
@@ -1108,6 +1144,31 @@ mod tests {
             port: dir.join("port"),
             folder: dir.into(),
         }
+    }
+    #[test]
+    fn the_original_is_known_by_what_it_reads_and_not_by_places() {
+        let temp = tempfile::tempdir().unwrap();
+        let (root, p) = (temp.path().join("root"), fixture(temp.path()));
+        fs::create_dir_all(root.join("headless/gba")).unwrap();
+        let run = |name: &str, keys: &str, save: &[u8], frames: &str| {
+            let folder = p.folder.join("replays").join(name);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("keys.txt"), keys).unwrap();
+            fs::write(folder.join("a.sav"), save).unwrap();
+            let args = cmd![&p.rom, "--out", folder.join("original"), "--frames", frames, "--input", folder.join("keys.txt"), "--save", folder.join("a.sav"), "--raw-sound"];
+            kept_original(&root, &p, &folder, &args)
+        };
+        assert!(run("run-1", "3 A\n", b"1", "9").is_none(), "no player");
+        fs::write(crate::emulate::emulator_for(&root, &p.rom).unwrap(), "player").unwrap();
+        let made = temp.path().join("made");
+        fs::create_dir(&made).unwrap();
+        fs::write(made.join("frames.tsv"), HEADER).unwrap();
+        run("run-1", "3 A\n", b"1", "9").unwrap().put(&made).unwrap();
+        let known = |k: Option<crate::emulate::kept::Kept>| k.unwrap().take(&temp.path().join("again"));
+        assert!(known(run("run-2", "3 A\n", b"1", "9")));
+        assert!(!known(run("run-2", "3 B\n", b"1", "9")));
+        assert!(!known(run("run-2", "3 A\n", b"2", "9")));
+        assert!(!known(run("run-2", "3 A\n", b"1", "8")));
     }
     #[test]
     fn pictures_can_converge_after_an_initial_mismatch() {

@@ -10,6 +10,8 @@ use crate::flame;
 use crate::leash::{Problem, Program};
 use crate::record;
 
+pub mod kept;
+
 const ENDINGS: &str = ".gba .nds .iso .cso .pbp .3ds .cci .cxi .3dsx .chd .zso .xiso";
 
 /// The console that a disc says it is for: "PSP GAME" or "PLAYSTATION". An .iso has that at 0x8008, a .cso in its compressed block 16.
