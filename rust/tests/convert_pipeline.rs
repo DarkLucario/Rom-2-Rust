@@ -87,6 +87,8 @@ fn run_fixture(inspect: bool) {
     );
     assert!(report.contains("frames produced"), "{report}");
     assert!(report.contains("10 of 10 frames produced"), "{report}");
+    assert!(!report.contains("Interpreter fallback"), "{report}");
+    assert!(!project.join("cards/.rom2rust/fallback-hits.json").exists());
     assert!(report.contains("Pictures at the same frame: 10 matched"), "{report}");
     assert!(!report.contains("io first differs at byte 0x4 ("), "{report}");
     assert!(!report.contains("ewram first differs"), "{report}");
@@ -115,7 +117,10 @@ fn run_fixture(inspect: bool) {
     let path = cards.join(".rom2rust/cards.json");
     if inspect {
         // Print only generated diagnostics from this synthetic fixture.
-        let replay = fs::read_dir(project.join("replays")).unwrap().next().unwrap().unwrap().path();
+        let replay = fs::read_dir(project.join("replays")).unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.join("result.json").is_file())
+            .expect("strict replay directory");
         for side in ["original","played"] {
             let trace = fs::read_to_string(replay.join(side).join("writes.tsv")).unwrap();
             for row in trace.lines().take(48) { println!("TRACE {side} {row}"); }
@@ -204,8 +209,35 @@ fn run_fixture(inspect: bool) {
         assert_eq!(migrated["generated"][&id]["timing"],rom2rust::rom_calls::TIMING);
         assert!(migrated["last_upgrade"]["affected"].as_array().unwrap().contains(&serde_json::Value::String(id)));
     }
+    // The pipeline writes a function wrong that matched before: the Rust that matched comes back, after the same comparison.
+    let port = project.join("port");
+    let (data, mut status) = rom2rust::cards::load(&cards).unwrap();
+    let draft = |id: &str| cards.join(".rom2rust/compare").join(id).join("drafts.json");
+    let id = data["generated"].as_object().unwrap().iter().find(|(id, made)| made["rom"] == true && status[id.as_str()]["state"] == "done" && draft(id).is_file()).unwrap().0.clone();
+    assert!(rom2rust::earlier::keep(&cards, &data, &status, &port, |k| k == id).unwrap() > 0);
+    let mut drafts = rom2rust::cards::read_json(&draft(&id)).unwrap();
+    let bodies = drafts["written"].as_object_mut().unwrap();
+    for body in bodies.values_mut() {
+        *body = format!("    m.set32(0x0200_0100u32, 0x1234_5678u32);\n{}", body.as_str().unwrap()).into();
+    }
+    fs::write(draft(&id), drafts.to_string()).unwrap();
+    status.as_object_mut().unwrap().remove(&id);
+    rom2rust::cards::save(&cards, &status).unwrap();
+    let _ = fs::remove_file(cards.join(format!(".rom2rust/run/{id}.json")));
+    let source = rom2rust::cards::port_file(&port, &id);
+    let right = fs::read_to_string(&source).unwrap();
+    fs::remove_file(&source).unwrap(); // as an upgrade does with a card that is written anew
+    let ran = std::process::Command::new(env!("CARGO_BIN_EXE_rom2rust")).env("ROM2RUST_ROOT", root).env("ROM2RUST_TOOLS", rom2rust::common::tools(&both::repo()))
+        .arg("run").arg(&cards).arg(&port).args(["--models", "none"]).current_dir(root).output().unwrap();
+    let said = String::from_utf8_lossy(&ran.stdout).into_owned();
+    assert_eq!(rom2rust::cards::load(&cards).unwrap().1[&id]["state"], "done", "{said}");
+    let back = fs::read_to_string(&source).unwrap();
+    assert!(!back.contains("0x1234_5678"), "{said}");
+    assert_eq!(back, right);
+    // Without the earlier Rust the wrong one stays, and the card is not done.
+    fs::remove_file(cards.join(".rom2rust/earlier.json")).unwrap();
     // Simulate a stronger earlier replay and an outdated region analyser.
-    // A bad upgrade must restore the previous card file and generated sources.
+    // The newest result stays, the report says what got worse, and the version before is still there.
     let mut prior = rom2rust::cards::read_json(&path).unwrap();
     let best = cards.join(".rom2rust").join(format!(
         "best-{}.json",
@@ -215,12 +247,12 @@ fn run_fixture(inspect: bool) {
     fs::write(&best, r#"{"prefix":11,"verified":[]}"#).unwrap();
     prior["analysis"]["regions"] = "earlier".into();
     fs::write(&path, prior.to_string()).unwrap();
-    let source = project.join("port/src/lib.rs");
-    let original = fs::read(&source).unwrap();
     assert!(!resume().success());
-    assert!(project.join(".rom2rust-upgrade/restored").exists());
-    assert_eq!(fs::read(&source).unwrap(), original);
-    assert_eq!(rom2rust::cards::read_json(&path).unwrap(), prior);
+    assert!(project.join(".rom2rust-upgrade/accepted").exists());
+    assert_eq!(rom2rust::cards::read_json(&path).unwrap()["analysis"], expected);
+    assert_eq!(rom2rust::cards::read_json(&project.join(".rom2rust-upgrade/before/cards/.rom2rust/cards.json")).unwrap(), prior);
+    let report = fs::read_to_string(project.join("REPORT.md")).unwrap();
+    assert!(report.contains("The newest result is kept") && report.contains("matched prefix fell from 11 to 10"), "{report}");
     assert_eq!(rom2rust::cards::read_json(&best).unwrap()["prefix"], 11);
 }
 

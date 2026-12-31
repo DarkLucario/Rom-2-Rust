@@ -74,7 +74,8 @@ fn main() {
     let mut wave: Vec<i16> = Vec::new();
     let begin = std::time::Instant::now();
     // Programs call deeper here than on the console, where a call takes a few bytes.
-    std::thread::Builder::new().stack_size(256 << 20).spawn(move || {
+    let counts = format!("{out}/fallback.tsv");
+    let result = std::thread::Builder::new().stack_size(256 << 20).spawn(move || {
         let mut m = Gba::new(rom, 0x0800_0000, rom_calls::ported);
         m.thumb = rom_calls::thumb;
         if ram || writes > 0 { m.links = Some(Default::default()); }
@@ -122,8 +123,15 @@ fn main() {
             None
         };
         console::run_with_keys(&mut m, start, &save, initial, Box::new(each));
-    }).unwrap().join().unwrap_or_else(|_| std::process::exit(3));
+    }).unwrap().join();
+    // A panic in the guest must not discard counts from the frames already played.
     let misses = console::interp::misses();
+    if console::interp::is_enabled() {
+        let mut file = std::fs::File::create(counts).unwrap();
+        for (entry, calls) in &misses {
+            writeln!(file, "{entry:08x}\t{calls}").unwrap();
+        }
+    }
     if !misses.is_empty() {
         eprintln!("Interpreter fallback ran {} unique unported target(s):", misses.len());
         for (addr, count) in misses {
@@ -131,4 +139,5 @@ fn main() {
             eprintln!("  0x{:08x} ({mode}): {count} call(s)", addr & !1);
         }
     }
+    if result.is_err() { std::process::exit(3); }
 }

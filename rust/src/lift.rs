@@ -597,7 +597,14 @@ fn calls_inside(code: &mut Code, link: u64) {
     // The others only count when what a `bl` leads to puts the register on the stack first, as every function does that calls others.
     let calls = code.ops.iter().any(|op| &*op.name == "BRANCH" && op.into[0].space == Space::Memory && back.contains(&(op.at + 4)) && keeps_link(code, op.into[0].offset, link));
     let ends: BTreeSet<u64> = code.ops.iter().filter(|op| &*op.name == "RETURN").map(|op| op.at).collect();
-    let ends: BTreeSet<u64> = code.ops.iter().filter(|op| ends.contains(&op.at) && (calls || op.into.iter().any(|v| v.space == Space::Register && v.offset == link))).map(|op| op.at).collect();
+    // What a `bl` leads to can also keep its way back in another register: `mov r12,lr` at the start and `bx r12` at the end.
+    let mut ways = vec![link];
+    for op in code.ops.iter().filter(|op| &*op.name == "BRANCH" && op.into[0].space == Space::Memory && back.contains(&(op.at + 4))) {
+        let Some(step) = code.steps.get(&op.into[0].offset) else { continue };
+        let first = code.ops[step.first..].iter().take_while(|x| x.at == op.into[0].offset);
+        ways.extend(first.filter(|x| &*x.name == "COPY" && x.into[0].space == Space::Register && x.into[0].offset == link).filter_map(|x| x.out).filter(|o| o.space == Space::Register).map(|o| o.offset));
+    }
+    let ends: BTreeSet<u64> = code.ops.iter().filter(|op| ends.contains(&op.at) && (calls || op.into.iter().any(|v| v.space == Space::Register && ways.contains(&v.offset)))).map(|op| op.at).collect();
     for op in code.ops.iter_mut().filter(|op| &*op.name == "RETURN" && ends.contains(&op.at)) {
         op.name = "BRANCHIND".into();
         let to = code.jumps.entry(op.at).or_default();
@@ -1132,7 +1139,13 @@ impl<'a> Writer<'a> {
                     Target::At(a) => {
                         if let Some(x) = self.p.wants.get(&a) { reads.add(x); }
                         if let Some(x) = self.p.leaves.get(&a) { sets.add(x); }
-                        if let Some(x) = self.p.tells.borrow().get(&a) { sets.add(x); }
+                        if let Some(x) = self.p.tells.borrow().get(&a) {
+                            // Extra results may be unchanged along some paths. Keep the
+                            // caller's writes live until the helper has received them.
+                            reads.add(&x.and(&Set::of(&is.free)).without(&Set::of(&is.result)));
+                            // One that goes on elsewhere may change anything, as far as `answers` knows. What it never writes is still the caller's.
+                            sets.add(&x.clone().without(&Set::of(if self.keeps_second(target) { &is.result[1..2] } else { &[] })));
+                        }
                     }
                 }
             }
@@ -1701,7 +1714,13 @@ impl<'a> Writer<'a> {
                             let to = match target {
                                 Target::At(a) => {
                                     if let Some(x) = self.p.leaves.get(&a) { left.add(x); }
-                                    left.add(&self.p.tells(a));
+                                    let told = self.p.tells(a);
+                                    for (j, &reg) in is.all.iter().enumerate() {
+                                        if told.has(reg) && is.free.contains(&reg) && !is.result.contains(&reg) && !self.forward.has(reg) {
+                                            out.push(format!("m.kept[{j}] = {};", self.now(reg, &known)));
+                                        }
+                                    }
+                                    left.add(&told);
                                     format!("0x{:08x}", self.p.place(a))
                                 }
                                 Target::In(v) => self.pointer(&self.now(v, &known)),
@@ -1995,6 +2014,10 @@ P\tRETURN\t-\tr:5c:4
         assert!(code.contains("let to = lr & 0xfffffffeu32;") && code.contains("0x08000006 => { at = 1; continue; }"), "the end of the part must go back behind the call:\n{code}");
         let code = write("2c"); // bx r3, with the way back from elsewhere: an end as always
         assert!(!code.contains("let to = r3"), "{code}");
+        // The part keeps its way back in r3: mov r3,lr; bx r3
+        let own = pcode("2c").replace("mov r3,#0x7\nP\tCOPY\tr:2c:4\tc:7:4", "mov r3,lr\nP\tCOPY\tr:2c:4\tr:58:4");
+        let code = lift(&arm_program(&own), &f, &known, &|_, _| None).unwrap();
+        assert!(code.contains("0x08000006 => { at = 1; continue; }"), "the part goes back through its own register:\n{code}");
     }
 
     #[test]
@@ -2030,6 +2053,78 @@ P\tRETURN\t-\tr:58:4
         let write = |to| lift(&arm_program(&pcode(to)), &known[&0x0800_0000], &known, &|_, _| None).unwrap();
         assert!(!write("20").contains("r >> 32"), "{}", write("20"));
         assert!(write("24").contains("r >> 32"), "{}", write("24"));
+    }
+
+    #[test]
+    fn a_helper_can_return_its_incoming_scratch_registers() {
+        let regs: String = (0..13).map(|i| format!("R\t{:x}\t4\tr{i}\n", 0x20 + i * 4)).collect();
+        let p = arm_program(&format!("\
+E\tlittle\tARM:LE:32:v4t
+{regs}R\t54\t4\tsp
+R\t58\t4\tlr
+F\t08000000\tFUN_08000000
+I\t08000000\t08000002\tmov r12,lr
+P\tCOPY\tr:50:4\tr:58:4
+I\t08000002\t08000004\tldr r3,[r0]
+P\tLOAD\tr:2c:4\tc:1:4\tr:20:4
+I\t08000004\t08000008\tbl 0x08000010
+P\tCALL\t-\tm:8000010:4
+I\t08000008\t0800000a\tstr r3,[r0]
+P\tSTORE\t-\tc:1:4\tr:20:4\tr:2c:4
+I\t0800000a\t0800000c\tmov r0,r12
+P\tCOPY\tr:20:4\tr:50:4
+I\t0800000c\t-\tbx lr
+P\tRETURN\t-\tr:58:4
+F\t08000010\tFUN_08000010
+I\t08000010\t-\tbx lr
+P\tRETURN\t-\tr:58:4
+"));
+        // Other callers requested these extra outputs. This path leaves both unchanged.
+        p.tells.borrow_mut().insert(0x08000010, p.set_of(&["r3".into(), "r12".into()]));
+        let known = BTreeMap::from([0x08000000, 0x08000010].map(|address|
+            (address, Known { address, arguments: vec![vec!["r0:4".into()]], result: 4 })));
+        let code = lift(&p, &known[&0x08000000], &known, &|_, _| None).unwrap();
+        let (before, after) = code.split_once("m.reach(").unwrap();
+        for reg in [3, 12] {
+            assert!(before.contains(&format!("m.kept[{reg}] = ")), "{code}");
+            assert!(after.contains(&format!("m.kept[{reg}]")), "{code}");
+        }
+    }
+
+    #[test]
+    fn a_number_in_r1_survives_a_helper_that_goes_on_elsewhere() {
+        // Golden Sun, the table of the sound driver: mov r1,#0x24; bl helper; str r3,[r0]; str r1,[r0]; bx r12. The helper: b there. There: mov r3,#7; bx lr
+        let regs: String = (0..13).map(|i| format!("R\t{:x}\t4\tr{i}\n", 0x20 + i * 4)).collect();
+        let mut p = arm_program(&format!("\
+E\tlittle\tARM:LE:32:v4t
+{regs}R\t54\t4\tsp
+R\t58\t4\tlr
+F\t08000000\tFUN_08000000
+I\t08000000\t08000002\tmov r1,#0x24
+P\tCOPY\tr:24:4\tc:24:4
+I\t08000002\t08000006\tbl 0x08000010
+P\tCALL\t-\tm:8000010:4
+I\t08000006\t08000008\tstr r3,[r0]
+P\tSTORE\t-\tc:1:4\tr:20:4\tr:2c:4
+I\t08000008\t0800000a\tstr r1,[r0]
+P\tSTORE\t-\tc:1:4\tr:20:4\tr:24:4
+I\t0800000a\t-\tbx r12
+P\tRETURN\t-\tr:50:4
+F\t08000010\tFUN_08000010
+I\t08000010\t-\tb 0x08000020
+P\tBRANCH\t-\tm:8000020:4
+F\t08000020\tFUN_08000020
+I\t08000020\t08000022\tmov r3,#0x7
+P\tCOPY\tr:2c:4\tc:7:4
+I\t08000022\t-\tbx lr
+P\tRETURN\t-\tr:58:4
+"));
+        let one = |address| Known { address, arguments: vec![vec!["r0:4".into()]], result: 4 };
+        let known = BTreeMap::from([0x0800_0000, 0x0800_0010, 0x0800_0020].map(|a| (a, one(a))));
+        answers(&mut p, &known).unwrap();
+        let code = lift(&p, &known[&0x0800_0000], &known, &|_, _| None).unwrap();
+        assert!(code.contains("r3 = m.kept[3];"), "{code}");
+        assert!(code.contains("36u32") || code.contains("0x24u32"), "{code}");
     }
 
     #[test]

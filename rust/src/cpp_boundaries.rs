@@ -16,7 +16,7 @@ pub enum Boundary {
     ExternalLib { lib: &'static str, rust_hint: &'static str },
 }
 
-const JIT_LIBS: [&str; 4] = ["dynarmic", "xbyak", "oaknut", "biscuit"];
+pub(crate) const JIT_LIBS: [&str; 4] = ["dynarmic", "xbyak", "oaknut", "biscuit"];
 const EXTERNAL_MAP: [(&str, &str); 12] = [
     ("boost", "std / specialized Rust crates"),
     ("fmt", "std::fmt / format!"),
@@ -35,6 +35,12 @@ const EXTERNAL_MAP: [(&str, &str); 12] = [
 /// Classifies a source file path (relative or absolute) into its porting boundary.
 pub fn classify_path(path: &Path) -> Boundary {
     let norm = path.to_string_lossy().replace('\\', "/").to_lowercase();
+    let norm = format!("/{norm}");
+    // The emulator owns the ARM interface. The actual JIT library stays native.
+    if norm.contains("/src/core/arm/dynarmic/") && !["externals", "third_party", "submodules", "own-libraries", "vendor"]
+        .iter().any(|dir| norm.contains(&format!("/{dir}/"))) {
+        return Boundary::Translate;
+    }
     for jit in JIT_LIBS {
         if norm.contains(&format!("/externals/{jit}/")) || norm.contains(&format!("/{jit}/")) {
             return Boundary::JitBoundary { lib: jit };
@@ -90,6 +96,16 @@ pub fn classify_symbol(sym: &str) -> Boundary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn android_arm64_adapter_is_project_code() {
+        for path in [r"src\core\arm\dynarmic\arm_dynarmic.cpp", "src/core/arm/dynarmic/arm_dynarmic.h"] {
+            assert_eq!(classify_path(Path::new(path)), Boundary::Translate);
+        }
+        for path in ["externals/dynarmic/src/a.cpp", "own-libraries/dynarmic/a.cpp", "vendor/src/core/arm/dynarmic/a.cpp"] {
+            assert!(matches!(classify_path(Path::new(path)), Boundary::JitBoundary { .. }));
+        }
+    }
 
     #[test]
     fn classifies_jit_externals_simd_and_stl() {

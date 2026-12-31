@@ -816,6 +816,9 @@ fn quick(project: &Path) -> Res<()> {
             now = now.replace("[profile.test]\n", &format!("[profile.test]\n{line}\n"));
         }
     }
+    if !now.contains("[profile.release]") {
+        now = format!("{}\n\n[profile.release]\ncodegen-units = 256  # a whole game in 16 large parts can crash the compiler\n", now.trim_end_matches('\n'));
+    }
     if !now.contains("[lints") {
         now = format!("{}\n\n# The ported code does these on purpose, and thousands of warnings take longer than the rest of a build.\n[lints.rust]\nunknown_lints = \"allow\"\nfunction_casts_as_integer = \"allow\"\nnon_upper_case_globals = \"allow\"\nunused_comparisons = \"allow\"\n", now.trim_end_matches('\n'));
     }
@@ -1125,6 +1128,7 @@ pub fn work(args: &[String]) -> Res<String> {
         ["again"] => crate::cards::again(dest),
         ["again", ids @ ..] => crate::cards::again_selected(dest, ids),
         ["changed"] => Ok([crate::cards::changed(dest)?, crate::cards::new_rules(dest)?].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("\n")),
+        ["map", "--frames", csv] => crate::runner_cpp::progress::import_frames(dest, Path::new(csv)),
         ["map"] => Ok(format!("Open this page, it updates itself: {}", crate::cards::draw_map(dest)?.display())),
         ["show", cid] => crate::cards::show(dest, Some(cid)),
         ["verify", cid] => {

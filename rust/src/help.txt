@@ -11,13 +11,14 @@ Any program
   intake FILE_OR_FOLDER                      identify it and write a plan
   identify ROM [ROMS_OR_FOLDERS ...]         GBA, DS or Game Boy: is it an unchanged game, which known ROM is it made from, and which names its functions get from that one
   platforms                                  list what can be recognised
-  split SOURCE_OR_BINARY [WORK_FOLDER] [--with-native]
+  split SOURCE_OR_BINARY [WORK_FOLDER] [--with-native] [--android-arm64]
+                                             --android-arm64 selects Android NDK source analysis for Azahar/Citra
                                              cut it into small cards (GBA, DS, 3DS, NES, Genesis ROMs, PSP discs, APK/AAB; --with-native runs Ghidra on app .so libs)
-  work FOLDER [show ID | verify ID [RUST_PROJECT] | done ID | block ID REASON | data RUST_PROJECT | report | aside | again | changed | map]
+  work FOLDER [show ID | verify ID [RUST_PROJECT] | done ID | block ID REASON | data RUST_PROJECT | report | aside | again | changed | map [--frames REPORT.csv]]
                                              progress, the next card, finish or block one, what was really done, why cards are set aside, open those again, which originals changed, a map of all cards
   original FOLDER CARD_ID RUST_PROJECT [COMPILER_OPTIONS]
                                              write the test that compares with the original C, or with a GBA ROM
-  run FOLDER RUST_PROJECT [--cards N] [--hours H] [--minutes PER_CARD] [--models FIRST,SECOND | none] [--at-once N] [--after-reboot] | run FOLDER stop
+  run FOLDER RUST_PROJECT [--cards N] [--hours H] [--minutes PER_CARD] [--models FIRST,SECOND | none] [--at-once N] [--keep-drafts] [--after-reboot] | run FOLDER stop
                                              do the cards by itself (--models none: without a model), compare each, and set aside what they cannot do
   check-cpp CARDS_FOLDER SOURCE_FILE [DRAFT.rs]
                                              read and check one C++ file or header of a source project; DRAFT.rs gets the Rust

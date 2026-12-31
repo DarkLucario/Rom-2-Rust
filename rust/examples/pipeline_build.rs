@@ -12,7 +12,7 @@ fn main() {
     }
     println!("Build map: {}#build", root.join("PIPELINE.html").display());
     let result = flame::command("pipeline-build", &[rust.into()], &flame::output(root), || {
-        Program::new("cargo").args(["build"]).args(options).folder(rust).out(Out::Shown).run()
+        Program::new("cargo").args(["build", "--locked"]).args(options).folder(rust).out(Out::Shown).run()
     });
     match result {
         Ok(done) => std::process::exit(done.code as i32),

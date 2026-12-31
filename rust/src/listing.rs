@@ -59,7 +59,14 @@ pub fn cpp_target_flags(clang_pp: &Path) -> Vec<OsString> {
 
 /// Converts a CMake `CompileUnit`'s flags (MSVC `cl` or GNU/Clang) into `clang++`-compatible syntax flags.
 pub fn cpp_flags_from_unit(unit: &crate::cmake_graph::CompileUnit, clang_pp: &Path) -> Vec<OsString> {
-    let mut out: Vec<OsString> = cpp_target_flags(clang_pp);
+    let android = unit.args.iter().any(|a| crate::cmake_graph::arm64_target(a));
+    let mut out: Vec<OsString> = if android {
+        unit.args.iter().filter(|a| ["--target=", "--sysroot=", "-march=", "-mcpu=", "-stdlib=", "-mabi="]
+            .iter().any(|prefix| a.starts_with(prefix)) || matches!(a.as_str(), "-fPIC" | "-fno-rtti" | "-pthread"))
+            .map(Into::into).collect()
+    } else {
+        cpp_target_flags(clang_pp)
+    };
     out.push("-w".into());
     if let Some(std) = &unit.std {
         let std_clean = std.trim_start_matches("c++");
@@ -101,6 +108,9 @@ pub fn cpp_flags_from_unit(unit: &crate::cmake_graph::CompileUnit, clang_pp: &Pa
             out.push(h.into());
         }
         i += 1;
+    }
+    if android {
+        return out;
     }
     for sys in crate::common::c_headers() {
         if sys.ends_with("ucrt") && let Some(kit) = sys.parent() {

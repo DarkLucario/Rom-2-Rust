@@ -169,6 +169,13 @@ fn probe(m: &mut Gba, _: &[u32]) -> u64 {
         .unwrap();
     let fb_err = String::from_utf8_lossy(&kept_going.stderr);
     assert!(kept_going.status.success(), "{fb_err}");
+    let counts = fs::read_to_string(port.join("fallback/fallback.tsv")).unwrap();
+    let entries: Vec<_> = counts.lines().map(|line| {
+        let (entry, calls) = line.split_once('\t').unwrap();
+        assert!(calls.parse::<u64>().unwrap() > 0);
+        entry
+    }).collect();
+    assert_eq!(entries, ["08000008", "0800000d"]);
     assert!(
         fb_err.contains("FALLBACK: unported target 0x08000008 (ARM)")
             && fb_err.contains("FALLBACK: unported target 0x0800000c (Thumb)")

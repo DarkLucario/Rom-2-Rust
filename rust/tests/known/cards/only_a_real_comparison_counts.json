@@ -8,7 +8,7 @@
     ".rom2rust/cards.json": "99108749f56b",
     ".rom2rust/progress.js": "17a0b7d23578",
     ".rom2rust/status.json": "44136fa355b3",
-    "PROGRESS.html": "6d552686df78",
+    "PROGRESS.html": "db0b48f3e560",
     "START-HERE.md": "905459611aa8"
   },
   "work @cards done n-c-001 -- cargo test": [
@@ -21,7 +21,7 @@
     ".rom2rust/lock": "e3b0c44298fc",
     ".rom2rust/progress.js": "17a0b7d23578",
     ".rom2rust/status.json": "44136fa355b3",
-    "PROGRESS.html": "6d552686df78",
+    "PROGRESS.html": "db0b48f3e560",
     "START-HERE.md": "905459611aa8"
   },
   "work @cards done m-c-001 -- cargo test": [
@@ -34,7 +34,7 @@
     ".rom2rust/lock": "e3b0c44298fc",
     ".rom2rust/progress.js": "17a0b7d23578",
     ".rom2rust/status.json": "44136fa355b3",
-    "PROGRESS.html": "6d552686df78",
+    "PROGRESS.html": "db0b48f3e560",
     "START-HERE.md": "905459611aa8"
   },
   "original @cards m-c-001 @port": [
@@ -43,7 +43,7 @@
     ""
   ],
   "files port": {
-    "Cargo.toml": "695e80677516",
+    "Cargo.toml": "8cef2a651f67",
     "build.rs": "0503f81f7f99",
     "src/lib.rs": "dfde62ec4cbb",
     "tests/original_m_c_001.rs": "d71bb49c82b3"
@@ -58,7 +58,7 @@
     ".rom2rust/lock": "e3b0c44298fc",
     ".rom2rust/progress.js": "17a0b7d23578",
     ".rom2rust/status.json": "44136fa355b3",
-    "PROGRESS.html": "6d552686df78",
+    "PROGRESS.html": "db0b48f3e560",
     "START-HERE.md": "905459611aa8"
   },
   "work @cards done m-c-001 -- cargo test --offline --test original_m_c_001 (2)": [
@@ -71,7 +71,7 @@
     ".rom2rust/lock": "e3b0c44298fc",
     ".rom2rust/progress.js": "17a0b7d23578",
     ".rom2rust/status.json": "44136fa355b3",
-    "PROGRESS.html": "6d552686df78",
+    "PROGRESS.html": "db0b48f3e560",
     "START-HERE.md": "905459611aa8"
   },
   "work @cards done m-c-001 -- cargo test --offline --test original_m_c_001 (3)": [
@@ -84,7 +84,7 @@
     ".rom2rust/lock": "e3b0c44298fc",
     ".rom2rust/progress.js": "17a0b7d23578",
     ".rom2rust/status.json": "44136fa355b3",
-    "PROGRESS.html": "6d552686df78",
+    "PROGRESS.html": "db0b48f3e560",
     "START-HERE.md": "905459611aa8"
   },
   "work @cards done m-c-001 -- cargo test --offline --test original_m_c_001 (4)": [
@@ -98,7 +98,7 @@
     ".rom2rust/log.jsonl": "7cc9f87a1c38",
     ".rom2rust/progress.js": "dd029eb4e0ff",
     ".rom2rust/status.json": "f8ac9f6c799c",
-    "PROGRESS.html": "6d552686df78",
+    "PROGRESS.html": "db0b48f3e560",
     "START-HERE.md": "905459611aa8"
   }
 }

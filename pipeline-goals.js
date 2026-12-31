@@ -1,6 +1,6 @@
 // Each row is [status, milestone, evidence or next check, optional source].
 // Use verified only for a check that passed. Update the review date with the evidence.
-const reviewed = '30 Dec 2026';
+const reviewed = '31 Dec 2026';
 const goals = [
   ['GBA playability', 'Complete, playable GBA conversions', [
     ['verified','Recover GBA code','Recorder 30 reused 11 of 11 synthetic GBA functions. Changing one fingerprint reanalysed three functions and reused eight. The C, signature, memory, instruction and data exports matched the cold run.','rust/src/split/ghidra.rs'],
@@ -14,7 +14,7 @@ const goals = [
     ['verified','Compare function results','Recorder 30 compared all 11 functions in the synthetic cartridge. An isolated recorder test verified that a captured pointer reads its entry-time memory. The Windows resume test reused all 11 functions and restored the previous project after a simulated regression.','rust/src/rom_calls_tests.rs'],
     ['verified','Compare startup pictures','Rendering the forced-blank rows before the boot scanline fixed the first picture. All ten pictures matched at the same frame numbers in a synthetic replay.','progress.md'],
     ['verified','Replay identical inputs','The synthetic conversion sent the same input script to both players. Tests reject changed button masks and polling differences.','rust/tests/convert_pipeline.rs'],
-    ['verified','Locate the first visual difference','The replay reports first and last picture differences, missing frames and exact same-frame matches. Tests cover an initial mismatch followed by a matching picture.','rust/src/convert/gameplay.rs'],
+    ['verified','Locate the first visual difference','The strict replay still matches all ten synthetic frames. After a missing function stopped another strict replay at frame 2, the separate interpreter replay produced 451 frames and identified the first different picture at frame 29. Only 107 pictures matched. Diagnostic frames do not count toward strict milestones.','rust/src/convert/gameplay.rs'],
     ['verified','Compare audio','In 24,000 played frames of a real conversion, about seven minutes, all 13,166,532 stereo samples and all pictures equal the original. Before the last repairs 483 samples differed, where copies, interrupts and sound came at the same time. Each of the seven rules has a test that fails without it.','console_base/rom/mod.rs'],
     ['verified','Compare game state','The synthetic replay reported different memory offsets. Tests also check save data, missing files and independent restarts.','rust/tests/android_rom.rs']
   ]],

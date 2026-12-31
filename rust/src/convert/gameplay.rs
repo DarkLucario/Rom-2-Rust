@@ -158,6 +158,7 @@ struct Check {
     first: Option<usize>,
     issues: Vec<String>,
     missing: Option<u32>,
+    diagnostic: Option<Diagnostic>,
 }
 impl Check {
     fn fail(&mut self, frame: usize, message: String) {
@@ -376,6 +377,9 @@ fn checkpoint(check: &mut Check, a: &Path, b: &Path, n: usize, save: bool) {
 }
 
 fn missing_address(message: &str) -> Option<u32> {
+    if let Some((_, tail)) = message.split_once("Unported interrupt callback at 0x") {
+        return Some(u32::from_str_radix(tail.get(..8)?, 16).ok()? & !1);
+    }
     let (_, tail) = message.split_once("The function at 0x")?;
     let (hex, _) = tail.split_once(" is not ported yet")?;
     Some(u32::from_str_radix(hex, 16).ok()? & !1)
@@ -689,6 +693,13 @@ fn replay(
     }
     if let Err(e) = ran {
         check.missing = missing_address(&e);
+        if check.missing.is_some() {
+            let dir = folder.join("fallback");
+            let mut command = cmd!["run", "--release", "--bin", "headless", "--"];
+            command.extend(args(&dir, "played", frames, &at));
+            command.extend(cmd!["--interp-fallback", "--writes", "1"]);
+            check.diagnostic = Some(Diagnostic { command, dir, before, frames });
+        }
         check.fail((shown.len() + 1).min(frames), e);
     }
     let (same, all) = alike(&shown, &expected);
@@ -948,7 +959,80 @@ fn history(baseline: &Path, prefix: usize, stages: &[Value]) -> Res<Vec<String>>
     Ok(regressions)
 }
 
+struct Diagnostic {
+    command: Vec<OsString>,
+    dir: PathBuf,
+    before: PathBuf,
+    frames: usize,
+}
+
+impl Outcome {
+    /// Only the last strict attempt can request this extra replay. Never feed
+    /// its pictures into history, retry selection, the verdict or APK gating.
+    pub(super) fn diagnose(&mut self, root: &Path, p: &Places) {
+        let Some(d) = self.diagnostic.take() else { return };
+        self.text += "\n\n## Interpreter fallback (diagnostic only)\n\n";
+        let result = step(root, Path::new("cargo"), "Play the port", d.command, &p.port);
+        if let Err(e) = result {
+            self.text += &format!("Stopped early. {e}\n\n");
+        }
+        let shown = any_text(&d.dir.join("frames.tsv")).unwrap_or_default();
+        let original = any_text(&d.before).unwrap_or_default();
+        let stats = picture_stats(&original, &shown, d.frames);
+        self.text += &format!("{}/{} frames produced, {} matching pictures.",
+            pictures(&shown).len(), d.frames, stats["same"]);
+        if let Some(n) = stats["first"].as_u64() {
+            self.text += &format!(" First different picture at frame {n}.");
+        }
+        let Ok(log) = any_text(&d.dir.join("fallback.tsv")) else {
+            self.text += " Interpreter counts unavailable.";
+            return;
+        };
+        let mut counts = Vec::new();
+        for line in log.lines() {
+            let Some((addr, n)) = line.split_once('\t') else { continue };
+            if let (Ok(entry), Ok(n)) = (u32::from_str_radix(addr, 16), n.parse::<u64>()) {
+                counts.push((entry, n));
+            }
+        }
+        counts.sort_by_key(|&(_, n)| std::cmp::Reverse(n));
+        let priorities = save_priority(p, &counts);
+        self.text += "\n";
+        for &(entry, n) in &counts {
+            let mode = if entry & 1 == 0 { "ARM" } else { "Thumb" };
+            self.text += &format!("\n- 0x{:08x} ({mode}) — {n} calls", entry & !1);
+            if priorities.as_ref().is_ok_and(|unknown| unknown.contains(&(entry & !1))) {
+                self.text += " (no recovered function at this entry)";
+            }
+        }
+        if let Err(e) = priorities {
+            self.text += &format!("\n\nCould not save replay priorities. {e}");
+        }
+    }
+}
+
+fn save_priority(p: &Places, counts: &[(u32, u64)]) -> Res<HashSet<u32>> {
+    let (data, _) = cards::load(&p.cards)?;
+    let known = crate::rom_calls::functions(Path::new(cards::text(&data, "root")))?;
+    let copies = probe::copies(p);
+    let mut hits = std::collections::BTreeMap::new();
+    let mut unknown = HashSet::new();
+    for &(entry, count) in counts {
+        let a = entry & !1;
+        let Some(f) = known.get(&(a as u64)).or_else(|| {
+            copies.iter().find(|x| x.0 == a).and_then(|x| known.get(&(x.1 as u64)))
+        }) else {
+            unknown.insert(a);
+            continue;
+        };
+        *hits.entry(&f.name).or_insert(0u64) += count;
+    }
+    cards::write_whole(&p.cards.join(DATA).join("fallback-hits.json"), &json!(hits).to_string())?;
+    Ok(unknown)
+}
+
 pub(super) struct Outcome {
+    diagnostic: Option<Diagnostic>,
     pub text: String,
     pub ok: bool,
     pub missing: Option<u32>,
@@ -980,7 +1064,7 @@ pub(super) fn play(
         run.issues
             .push(format!("Original replay reused from {}", old.display()));
     }
-    let resumed = if route.points[5].as_ref().is_some_and(|s| run.matches(s)) {
+    let mut resumed = if route.points[5].as_ref().is_some_and(|s| run.matches(s)) {
         {
             let again = folder.join("reload");
             if let Some(old) = reference {
@@ -1041,6 +1125,7 @@ pub(super) fn play(
         text += &format!("\n- {line}")
     }
     Ok(Outcome {
+        diagnostic: run.diagnostic.or_else(|| resumed.as_mut()?.diagnostic.take()),
         text,
         ok,
         missing,
@@ -1257,6 +1342,10 @@ mod tests {
         cards::save_cards(&p.cards, &data).unwrap();
         let state = json!({"a":{"state":"blocked"},"b":{"state":"done","proven":true},"c":{"state":"blocked"}});
         cards::save(&p.cards, &state).unwrap();
+        let unknown = save_priority(&p, &[(0x08000009, 5), (0x08000008, 2), (0x08000004, 12)]).unwrap();
+        assert_eq!(unknown, HashSet::from([0x08000004]));
+        assert_eq!(cards::read_json(&p.cards.join(DATA).join("fallback-hits.json")).unwrap(), json!({"probe": 7}));
+        assert_eq!(cards::load(&p.cards).unwrap().1, state);
         assert_eq!(affected(&p, 0x08000008).unwrap().as_deref(), Some("a"));
         assert!(affected(&p, 0x08000004).unwrap().is_none());
         data["cards"].as_array_mut().unwrap().push(card);

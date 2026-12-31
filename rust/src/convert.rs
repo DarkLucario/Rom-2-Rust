@@ -180,6 +180,10 @@ fn step(root: &Path, exe: &Path, name: &str, args: Vec<OsString>, folder: &Path)
     println!("\n== {name}");
     let playback = name == "Play the port";
     let mut command = Program::new(exe).folder(folder).env("ROM2RUST_ROOT", root);
+    if playback {
+        // Only an explicit --interp-fallback on the diagnostic replay can enable it.
+        command = command.env("ROM2RUST_INTERP_FALLBACK", "0");
+    }
     if playback || name == "Play the original" {
         let frames = args
             .windows(2)
@@ -203,7 +207,7 @@ fn step(root: &Path, exe: &Path, name: &str, args: Vec<OsString>, folder: &Path)
     }
     let reason = errors
         .lines()
-        .find(|line| line.contains("is not ported yet"))
+        .find(|line| line.contains("is not ported yet") || line.contains("FALLBACK: step limit") || line.contains("Unported interrupt callback at"))
         .unwrap_or("See the conversion log.");
     Err(format!("{name} ended with code {}. {reason}", done.code))
 }
@@ -286,6 +290,9 @@ fn verify(root: &Path, exe: &Path, p: &Places, models: &OsString) -> Res<gamepla
         if !gameplay::retry(p, &cid, a)? {
             break;
         }
+        if let Some(g) = &guard {
+            g.keep()?;
+        }
         step(
             root,
             exe,
@@ -309,14 +316,15 @@ fn verify(root: &Path, exe: &Path, p: &Places, models: &OsString) -> Res<gamepla
             run.text
         );
         if let Some(g) = guard {
-            g.accept()?;
+            next.text += &format!("\n\n{}", g.accept()?);
         }
         run = next;
     }
+    run.diagnose(root, p);
     Ok(run)
 }
 
-fn convert_source(root: &Path, source: &Path, folder: Option<&Path>, models: &OsString, max_cards: usize) -> Res<u32> {
+fn convert_source(root: &Path, source: &Path, folder: Option<&Path>, models: &OsString, max_cards: usize, android: bool) -> Res<u32> {
     let base_name = if source.is_dir() {
         short_name(&crate::common::file_name(source))
     } else {
@@ -339,7 +347,11 @@ fn convert_source(root: &Path, source: &Path, folder: Option<&Path>, models: &Os
         step(root, Path::new("cargo"), "Make the Rust project", cmd!["new", "--lib", "--vcs", "none", &p.port], &p.folder)?;
     }
     if !p.cards.join(DATA).join("cards.json").is_file() {
-        step(root, &exe, "Split source and configure CMake", cmd!["split", &p.rom, &p.cards], &p.folder)?;
+        let mut args = cmd!["split", &p.rom, &p.cards];
+        if android {
+            args.push("--auto-android".into());
+        }
+        step(root, &exe, "Split source and configure CMake", args, &p.folder)?;
     }
     let mut run_args = cmd!["run", &p.cards, &p.port, "--models", models];
     if max_cards > 0 {
@@ -405,7 +417,7 @@ pub fn start(root: &Path, args: &[OsString]) -> Res<u32> {
     if (rom.is_dir() && crate::cmake_graph::has_cmake(&rom))
         || (rom.is_file() && crate::archive::looks_like_source_archive(&rom))
     {
-        return convert_source(root, &rom, folder, &models, max_cards);
+        return convert_source(root, &rom, folder, &models, max_cards, android);
     }
     let p = take_rom(&rom, folder, &flame::output(root).join("projects.txt"))?;
     println!(
@@ -479,11 +491,6 @@ pub fn start(root: &Path, args: &[OsString]) -> Res<u32> {
         "Take over the data",
         cmd!["work", &p.cards, "data", &p.port],
     ) {
-        if upgrade.is_some() {
-            return Err(format!(
-                "Analysis upgrade failed during data verification. {e}"
-            ));
-        }
         problems.push(e);
     }
     let record = p.cards.join(DATA).join("gameplay.json");
@@ -511,7 +518,11 @@ pub fn start(root: &Path, args: &[OsString]) -> Res<u32> {
         }
     };
     if let Some(upgrade) = upgrade {
-        upgrade.accept()?;
+        match upgrade.accept() {
+            Ok(worse) if worse.is_empty() => {}
+            Ok(worse) => result += &format!("\n\n{worse}"),
+            Err(e) => problems.push(format!("Comparison with the version before: {e}")),
+        }
     }
     if android && available && !worth_an_app(passed, anyway) {
         result += &format!("\n\n{NO_APP}");

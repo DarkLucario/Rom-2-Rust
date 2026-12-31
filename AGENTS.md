@@ -49,7 +49,20 @@ Stop when what is left are single cards with reasons of their own. Then tell the
 
 ## Test and build
 
-For pipeline builds, prefer the profiled equivalent of the Cargo build below so the build flame map stays current. Use `.\rust\target\debug\examples\pipeline_build.exe --release` when available, or `cargo run --manifest-path rust/Cargo.toml --example pipeline_build -- --release` to bootstrap it. The same release lock applies during conversion.
+For pipeline builds, prefer the profiled equivalent of the Cargo build below so the build flame map stays current. Use `.\rust\target\debug\examples\pipeline_build.exe --release` when available, or `cargo run --locked --manifest-path rust/Cargo.toml --example pipeline_build -- --release` to bootstrap it. The same release lock applies during conversion.
+
+For GBA interpreter and replay changes, run these checks from the worktree root.
+
+```powershell
+cargo check --locked --manifest-path rust/Cargo.toml --lib
+cargo test --locked --manifest-path rust/Cargo.toml --test ram_irq --test android_rom
+cargo test --locked --manifest-path rust/Cargo.toml --test cards --test runs -- --test-threads=2
+cargo test --locked --manifest-path rust/Cargo.toml --test convert_pipeline -- --ignored inspect_arm7_replay
+cargo fmt --manifest-path rust/Cargo.toml --all -- --check
+cargo clippy --locked --manifest-path rust/Cargo.toml --all-targets
+cargo test --locked --manifest-path rust/Cargo.toml --no-fail-fast -- --test-threads=1
+project-doctor quality .
+```
 
 ```powershell
 cargo test --locked --manifest-path rust/Cargo.toml --lib
@@ -77,3 +90,18 @@ cargo test --locked --manifest-path rust/Cargo.toml --test drafts -- --test-thre
 | Open all of them again, without raising a number | `.\rom2rust work <project>\cards again` |
 | Reopen selected blocked cards, leaving the usual scheduling order in place | `.\rom2rust work <project>\cards again <id> [<id> ...]` |
 | Stop a run after the cards it is working on | `.\rom2rust run <project>\cards stop` |
+
+### Android C++ source selection
+
+Use a separate source copy and fresh cards for the integration check. The lookup benchmark checks identical results before reporting timings.
+
+```powershell
+cargo test --locked --manifest-path rust/Cargo.toml --lib -- android_arm64 cpp_progress runner_cpp::libraries cmake_graph split::tests
+cargo build --locked --manifest-path rust/Cargo.toml --bin rom2rust
+.\rust\target\debug\rom2rust.exe split $source $cards --android-arm64
+.\rust\target\debug\rom2rust.exe check-cpp $cards src/video_core/shader/shader_jit_a64_compiler.cpp
+cargo run --locked --manifest-path rust/Cargo.toml --example source_lookup -- $source "$cards/cmake-android-arm64/compile_commands.json"
+cargo fmt --manifest-path rust/Cargo.toml --all -- --check
+cargo clippy --locked --manifest-path rust/Cargo.toml --lib --bins
+project-doctor quality .
+```

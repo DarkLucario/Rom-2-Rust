@@ -39,4 +39,18 @@ fn irq_banks_the_stack_and_calls_a_native_thumb_callback() {
     }
     interp::ram_irq(&mut m, start, 0x03007100);
     assert_eq!(m.u32(0x02000000u32), 0x03007100);
+
+    // Repeat with the same dispatcher, this time with an unfinished Thumb callback.
+    let mut rom = vec![0; 512];
+    rom[0x100..0x104].copy_from_slice(&[0x01, 0x20, 0x70, 0x47]); // movs r0,#1; bx lr
+    let mut guest = gba::Gba::new(rom, 0x08000000, |_| None);
+    for i in 0..10 {
+        guest.set32(start + 4 * i, m.u32(start + 4 * i));
+    }
+    let saved = (guest.sp, guest.kept, guest.flags);
+    interp::set_enabled(true);
+    interp::ram_irq(&mut guest, start, 0x03007100);
+    interp::set_enabled(false);
+    assert_eq!((guest.sp, guest.kept, guest.flags), saved);
+    assert!(interp::misses().contains(&(0x08000101, 1)));
 }

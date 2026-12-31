@@ -28,6 +28,7 @@ pub mod cpp_boundaries;
 pub mod doctor;
 pub mod draft;
 pub mod draft_cpp;
+pub mod earlier;
 pub mod emulate;
 pub mod emu_parity;
 pub mod features;

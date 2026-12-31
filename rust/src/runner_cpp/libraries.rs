@@ -23,7 +23,9 @@ const OUTSIDE: [&str; 5] = ["externals", "extern", "external", "submodules", "th
 fn library(dir: &str) -> Option<String> {
     let parts: Vec<&str> = dir.split('/').collect();
     let at = parts.iter().position(|p| OUTSIDE.contains(p))?;
-    (parts.len() > at + 1).then(|| parts[..at + 2].join("/"))
+    // Keep native JIT dependencies in their original include directories.
+    let name = parts.get(at + 1)?;
+    (!cpp_boundaries::JIT_LIBS.contains(name)).then(|| parts[..at + 2].join("/"))
 }
 
 fn all_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -69,7 +71,11 @@ fn with_code(graph: &cmake_graph::CmakeGraph, root: &Path, dirs: &BTreeSet<Strin
     for lib in dirs.iter().filter_map(|d| library(d)).collect::<BTreeSet<_>>() {
         let name = lib.rsplit('/').next().unwrap_or_default();
         let units: Vec<_> = graph.units.iter().filter(|u| headers::norm(&u.file).starts_with(&format!("{lib}/"))).collect();
-        if units.is_empty() || REPLACED.contains(&name) || units.iter().map(|u| read(&u.file).lines().count()).sum::<usize>() > CODE {
+        let mut lines = 0;
+        if units.is_empty() || REPLACED.contains(&name) || units.iter().any(|u| {
+            lines += read(&u.file).lines().count();
+            lines > CODE
+        }) {
             continue;
         }
         let mut whole = Vec::new();
@@ -122,7 +128,11 @@ pub(super) fn along(data: &mut Value, graph: &mut cmake_graph::CmakeGraph, root:
         let (mut there, mut whole) = (Vec::new(), Vec::new());
         all_files(&root.join(&dir), &mut there);
         there.retain(|f| headers::EXTS.contains(&ending(f).as_str()));
-        if there.iter().map(|f| fs::read(f).map_or(0, |t| t.iter().filter(|b| **b == b'\n').count())).sum::<usize>() > LINES {
+        let mut lines = 0;
+        if there.iter().any(|f| {
+            lines += fs::read(f).map_or(0, |t| t.iter().filter(|b| **b == b'\n').count());
+            lines > LINES
+        }) {
             continue;
         }
         // The headers that the project takes in, and what those take in.
@@ -200,6 +210,13 @@ pub(super) fn along(data: &mut Value, graph: &mut cmake_graph::CmakeGraph, root:
         }
     }
     Ok(count)
+}
+
+#[test]
+fn android_arm64_keeps_native_jit_dependencies_out_of_copies() {
+    assert_eq!(library("externals/dynarmic/src"), None);
+    assert_eq!(library("externals/oaknut/include"), None);
+    assert_eq!(library("externals/tiny/src").as_deref(), Some("externals/tiny"));
 }
 
 #[test]

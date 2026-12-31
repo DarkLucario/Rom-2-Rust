@@ -79,6 +79,15 @@ td:first-child,th:first-child{text-align:left}
 #when{font-size:11px;margin:2px 2px 0}
 .blocked-pill{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;background:rgba(224,72,74,.16);color:#FF6B6D;font-weight:600;font-size:11px;cursor:default}
 html[data-theme="light"] .blocked-pill{color:var(--blocked)}
+#cppSteps{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px;margin:8px 0}
+#cppSteps div{background:var(--surface2);padding:10px 12px;border-radius:6px;border-left:3px solid var(--accent)}
+#cppSteps b{display:block;font-size:18px;font-variant-numeric:tabular-nums}
+#cppSteps span,#cppNote{color:var(--ink2);font-size:12px}
+#cppNote{margin:6px 0 0}
+#cppSearch{width:100%;background:var(--surface2);color:var(--ink);border:1px solid var(--line);padding:7px;margin:6px 0}
+#cppList{max-height:250px;overflow:auto}
+#cppList li{margin:4px 0;overflow-wrap:anywhere}
+[hidden]{display:none!important}
 </style></head><body><main>
 <header class="hdr">
   <div class="hdr-row">
@@ -102,6 +111,14 @@ html[data-theme="light"] .blocked-pill{color:var(--blocked)}
     <div class="bar" role="progressbar" aria-labelledby="batchname" aria-valuemin="0" aria-valuemax="100" id="batchbar"><i id="batchfill"></i></div>
   </div>
 </header>
+<section id="cppStage" hidden>
+  <div class="play-top"><h2 id="cppTitle">Source conversion</h2><span class="muted">Verification is tracked separately for each card</span></div>
+  <div id="cppSteps"></div><p id="cppNote"></p>
+  <details id="cppDetails"><summary>Find a source file or check result</summary>
+    <input id="cppSearch" type="search" aria-label="Filter source files or results" placeholder="Search source paths, card IDs or results">
+    <ul id="cppList"></ul>
+  </details>
+</section>
 <section id="playback">
   <div class="play-top"><h2>Gameplay verification</h2><p id="playSummary">Waiting for playback.</p></div>
   <div id="playSteps"></div>
@@ -161,6 +178,36 @@ function tickTimer(){
     txt.textContent=fmtDur(Date.now()-pageStart);
   }
 }
+function sourceDetails(){
+  if(!D?.cpp || !$('cppDetails').open)return;
+  const query=$('cppSearch').value.trim().toLowerCase();
+  const rows=D.cards.map(([id,file])=>{
+    const state=D.status[id]||{};
+    return [file,id,state.why||NAMES[state.s||'todo']].join(' · ');
+  }).filter(line=>line.toLowerCase().includes(query));
+  $('cppList').replaceChildren(...rows.map(line=>el('li',{},line)));
+}
+$('cppSearch').oninput=sourceDetails;
+$('cppDetails').ontoggle=sourceDetails;
+function sourceStages(c){
+  $('cppStage').hidden=!c;
+  $('playback').hidden=!!c&&!D.gameplay;
+  if(!c)return;
+  $('cppTitle').textContent=c.target+' · C++ source conversion';
+  const metric=(value,label)=>{const box=el('div');box.append(el('b',{},value),el('span',{},label));return box};
+  const f=c.frames;
+  $('cppSteps').replaceChildren(
+    metric(fmt(c.files),'Rust draft files on disk'),
+    metric(fmt(c.clean),'Cards with items drafted and no recorded issues'),
+    metric(c.passed+' / '+(c.passed+c.failed),'Function checks passed'),
+    metric(f?f.matched+' / '+f.total:'No report','Frame pairs matched in imported run'));
+  $('cppNote').textContent=[
+    c.deferred+' deferred items',c.invalid+' cards with syntax errors',c.missing+' missing draft outputs',
+    c.old+' cards from an earlier generator',
+    ...(f?['Frame results apply only to the tested build. Report SHA-256 '+f.report_sha256.slice(0,12)]:[])
+  ].join(' · ');
+  sourceDetails();
+}
 function draw(){const cards=D.cards.map(([id,file,kind,group,tokens])=>({id,file,kind,group,tokens,...(D.status[id]||{}),s:(D.status[id]||{}).s||'todo'}));
   const count=(cs,s)=>cs.filter(c=>s?c.s==s:finished(c.s)).length;
   document.title=$('title').textContent=D.name+' port progress';
@@ -169,6 +216,12 @@ function draw(){const cards=D.cards.map(([id,file,kind,group,tokens])=>({id,file
   const kpi=(v,l,cls='')=>{const d=el('span',{class:'kpi'+(cls?' '+cls:'')});d.append(el('b',{},v),el('span',{class:'muted'},l));return d};
   const hero=el('span',{class:'hero'});hero.append(el('span',{class:'big'},fmt(n)),el('span',{class:'muted'},`/ ${fmt(cards.length)} done`));
   $('top').replaceChildren(hero,kpi(pct(n/cards.length),'cards'),kpi(pct(dt/tok),'by size'),kpi(fmt(cards.length-n),'left'),...(bl?[kpi(fmt(bl),'blocked','bad')]:[]),...(pt?[kpi(fmt(pt),'partial','warn')]:[]));
+  sourceStages(D.cpp);
+  if(D.cpp){
+    const c=D.cpp;
+    hero.replaceChildren(el('span',{class:'big'},fmt(c.drafted)),el('span',{class:'muted'},' / '+fmt(cards.length)+' cards with drafts'));
+    $('top').replaceChildren(hero,kpi(fmt(n),'verified'),kpi(fmt(bl),'blocked','bad'),kpi(fmt(count(cards,'todo')),'untouched'));
+  }
   const proj=D.project||location.pathname.replace(/^\/([A-Za-z]:)/,'$1').replace(/\/cards\/PROGRESS\.html$/i,'');
   const game=D.source||D.name;
   $('metaGame').textContent=game;$('metaGame').title=game;
@@ -182,7 +235,7 @@ function draw(){const cards=D.cards.map(([id,file,kind,group,tokens])=>({id,file
     const by=new Map;for(const c of mine)by.has(c.group)?by.get(c.group).push(c):by.set(c.group,[c]);
     const rank={done:0,part:1,blocked:2,todo:3},other='Other '+title.toLowerCase();
     const groups=[...by].map(([name,cs])=>({name,cards:cs.sort((a,b)=>rank[a.s]-rank[b.s]||lit.has(b.id)-lit.has(a.id)),count:`${fmt(count(cs))} / ${fmt(cs.length)}`})).sort((a,b)=>(a.name==other)-(b.name==other)||b.cards.length-a.cards.length);
-    const sec=el('section'),head=el('div',{class:'head'});head.append(el('h2',{},title),el('span',{class:'muted'},`${fmt(count(mine))} of ${fmt(mine.length)} done`));
+    const sec=el('section'),head=el('div',{class:'head'});head.append(el('h2',{},title),el('span',{class:'muted'},`${fmt(count(mine))} of ${fmt(mine.length)} ${D.cpp?'verified':'done'}`));
     const W=Math.max(240,width-24),[boxes,H]=place(groups,W),svg=el('svg:svg',{class:'map',viewBox:`0 0 ${W} ${H}`,height:H,role:'group','aria-label':title+' cards'});
     for(const b of boxes){const says=`${b.g.name}: ${count(b.g.cards)} of ${b.g.cards.length} done, ${count(b.g.cards,'blocked')} blocked`,box=el('svg:rect',{x:b.x,y:b.y,width:b.w,height:b.h,rx:4,class:'box',tabindex:0,role:'img','aria-label':says});
       box.onfocus=()=>{const r=box.getBoundingClientRect();tip({x:r.x,y:r.y},b.g.name,says.split(': ')[1])};box.onblur=hide;svg.append(box);
@@ -197,6 +250,14 @@ function draw(){const cards=D.cards.map(([id,file,kind,group,tokens])=>({id,file
   $('table').replaceChildren(line(['Group','Cards','Done','Partial','Blocked','To do'],'th'),...rows.map(r=>line(r,'td')));
   $('when').textContent='Last change: '+new Date(D.at).toLocaleString()+'. Live timer ticks every 1s (cards every 10s, batch status every 2s).';
   if(!B||(!B.step&&!(B.cards&&B.cards.length))){const p=Math.round((n/cards.length)*100);$('batchfill').style.width=p+'%';$('batchbar').setAttribute('aria-valuenow',p);$('batchstep').textContent=`Overall ${p}% complete (${fmt(n)} / ${fmt(cards.length)})`;$('metaTracker').textContent=bl?`${fmt(bl)} blocked · ${fmt(cards.length-n)} left`:(n===cards.length?'All cards done':'Ready')}
+  if(D.cpp&&(!B||(!B.step&&!B.cards?.length))){
+    const p=Math.round(100*D.cpp.drafted/Math.max(cards.length,1));
+    $('batchname').textContent='Draft coverage';
+    $('batchfill').style.width=p+'%';
+    $('batchbar').setAttribute('aria-valuenow',p);
+    $('batchstep').textContent=p+'% of cards have Rust drafts on disk';
+    $('metaTracker').textContent=fmt(n)+' / '+fmt(cards.length)+' cards verified';
+  }
   tickTimer()}
 function gameplay(g){
   $('playSummary').textContent=g?.summary||'Waiting for playback. Named scenes require a reference route.';

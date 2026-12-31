@@ -12,6 +12,7 @@ use crate::cpp_boundaries::{self, Boundary};
 use crate::{ast, cmake_graph, compare_cpp, draft_cpp, listing};
 
 mod cache;
+pub(crate) mod progress;
 mod gather;
 pub mod compile;
 mod headers;
@@ -92,7 +93,7 @@ pub fn worker(args: &[OsString]) -> Res<()> {
             Path::new(scratch),Path::new(cache_dir));
         // CMake's precompiled header only makes the original's own build faster. A file that cannot do without gets it back.
         let (mut flags, mut quick) = without_quick(flags);
-        let mut android_ast = false;
+        let mut android_ast = flags.iter().any(|a| cmake_graph::arm64_target(&a.to_string_lossy()));
         // Read past a stop that a header sets for this compiler. What is read so is not an oracle.
         let mut past_stop = false;
         let mut read = load(&flags);
@@ -354,9 +355,10 @@ fn reachable(data: &Value, graph: &cmake_graph::CmakeGraph, root: &Path) -> (BTr
     let mut includes = headers::Includes::new(root, of(&headers::EXTS).into_iter(), |rel| {
         fs::read(root.join(rel)).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
     });
+    let index = graph.by_source();
     let (mut names, mut reach) = (BTreeMap::new(), BTreeMap::new());
     for rel in of(&CPP_TU_EXTS) {
-        if let Some(cfg) = graph.find_unit_for_file(&root.join(&rel), root) {
+        if let Some(cfg) = index.get(&rel.to_lowercase()).copied().or_else(|| graph.find_unit_for_file(&root.join(&rel), root)) {
             reach.insert(headers::norm(&rel), includes.reached(&rel, cfg));
             names.insert(headers::norm(&rel), rel);
         }
@@ -464,6 +466,9 @@ pub fn check_unit(work: &Path, file: &Path, to: Option<&Path>) -> Res<String> {
     let root = PathBuf::from(text(&data, "root"));
     let cc = PathBuf::from(text(&data, "cmake_compile_commands"));
     let mut graph = cmake_graph::parse_compile_commands(&cc, cc.parent().unwrap_or(work), &root)?;
+    if text(&data, "cpp_target") == "android-arm64" {
+        graph.require_arm64()?;
+    }
     libraries::along(&mut data, &mut graph, &root)?;
     starts::along(work, &mut data, &mut graph, &root)?;
     let source = root.join(file).canonicalize().map_err(|e| e.to_string())?;
@@ -644,6 +649,43 @@ fn again(card: &Value) -> bool {
     card["verifier"] != DRAFTER || card["checks_failed"].as_u64().unwrap_or(0) > 0 || card["not_rust"] == true
 }
 
+// A missing output must be regenerated. Verified cards are removed before this check.
+fn reusable(path: &Path, ids: &[String], status: &Value, keep_older: bool) -> bool {
+    if !ids.iter().all(|id| {
+        let card = &status[id];
+        card["state"] == "partial" && (!again(card) || (keep_older
+            && card["verifier"].as_u64().is_some_and(|v| v < DRAFTER)
+            && progress::clean_draft(card)))
+    }) {
+        return false;
+    }
+    fs::read_to_string(path).is_ok_and(|rs| {
+        !rs.trim().is_empty() && !(rs.starts_with("// Auto-drafted from C++ AST")
+            && (rs.contains("&'static str::new(") || rs.contains(": (lambda at ")))
+    })
+}
+
+#[test]
+fn cpp_progress_reuses_current_drafts_and_rebuilds_missing_outputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("draft.rs");
+    let ids = ["a".to_string()];
+    let mut status = json!({"a":{"state":"partial","verifier":DRAFTER,"checks_failed":0}});
+    assert!(!reusable(&file, &ids, &status, true));
+    fs::write(&file, "fn f() {}").unwrap();
+    assert!(reusable(&file, &ids, &status, false));
+    status["a"]["verifier"] = json!(DRAFTER - 1);
+    status["a"]["drafted"] = json!(2);
+    status["a"]["deferred"] = json!(0);
+    assert!(!reusable(&file, &ids, &status, false));
+    assert!(reusable(&file, &ids, &status, true));
+    status["a"]["deferred"] = json!(1);
+    assert!(!reusable(&file, &ids, &status, true));
+    status["a"]["deferred"] = json!(0);
+    status["a"]["checks_failed"] = json!(1);
+    assert!(!reusable(&file, &ids, &status, true));
+}
+
 fn brief(e: &str) -> String {
     e.lines().take(2).collect::<Vec<_>>().join(" | ").chars().take(240).collect()
 }
@@ -658,16 +700,31 @@ pub fn run_cpp_cards(
     at_once: usize,
     trial: Option<&Path>,
 ) -> Res<String> {
+    run_with_resume(work_dir, port_dir, max_units, at_once, trial, false)
+}
+
+pub(crate) fn run_with_resume(
+    work_dir: &Path,
+    port_dir: &Path,
+    max_units: usize,
+    at_once: usize,
+    trial: Option<&Path>,
+    keep_older: bool,
+) -> Res<String> {
     let (mut data, mut status) = load(work_dir)?;
     let source_root = PathBuf::from(text(&data, "root"));
     let cc_path = {
         let s = text(&data, "cmake_compile_commands");
         (!s.is_empty()).then(|| PathBuf::from(s))
     };
+    let arm64 = text(&data, "cpp_target") == "android-arm64";
     let mut graph = cc_path.as_deref().and_then(|cc| {
         let build = cc.parent().unwrap_or(work_dir);
         cmake_graph::parse_compile_commands(cc, build, &source_root).ok()
     });
+    if arm64 {
+        graph.as_ref().ok_or("Missing or unreadable Android ARM64 compile database.")?.require_arm64()?;
+    }
     if let Some(graph) = &mut graph && libraries::along(&mut data, graph, &source_root)? + starts::along(work_dir, &mut data, graph, &source_root)? > 0 {
         write_whole(&work_dir.join(DATA).join("cards.json"), &crate::json::indented(&data, 1, true))?;
     }
@@ -702,15 +759,17 @@ pub fn run_cpp_cards(
     let mut processed = 0usize;
     let mut pending = Vec::new();
 
-    let flags_of = |rel: &str| {
+    let index = graph.as_ref().map(|g| g.by_source()).unwrap_or_default();
+    let flags_of = |rel: &str| -> Res<Vec<OsString>> {
         let abs = source_root.join(rel);
-        if let Some(ref g) = graph
-            && let Some(unit) = g.find_unit_for_file(&abs, &source_root)
+        if let Some(unit) = index.get(&rel.to_lowercase()).copied()
+            .or_else(|| graph.as_ref()?.find_unit_for_file(&abs, &source_root))
         {
-            libraries::as_said(rel, listing::cpp_flags_from_unit(unit, &clang_pp_exe))
+            Ok(libraries::as_said(rel, listing::cpp_flags_from_unit(unit, &clang_pp_exe)))
+        } else if arm64 {
+            Err(format!("Missing Android compile command for {rel}"))
         } else {
-            compare_cpp::flags_for_file(&abs, cc_path.as_deref(), Some(&source_root), &clang_pp_exe)
-                .0
+            Ok(compare_cpp::flags_for_file(&abs, cc_path.as_deref(), Some(&source_root), &clang_pp_exe).0)
         }
     };
 
@@ -718,28 +777,17 @@ pub fn run_cpp_cards(
     let mut parts: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
     for (rel, mut cids) in by_file {
         let mname = mod_name_for_rel(&rel);
-        let all_done = cids
-            .iter()
-            .all(|id| matches!(crate::cards::state(&status, id), "done" | "partial"));
-        // Re-draft only generated partials containing invalid syntax from
-        // earlier string_view/lambda lowering. Never invalidate verified cards.
-        let stale = all_done
-            && cids
-                .iter()
-                .all(|id| crate::cards::state(&status, id) == "partial")
-            && fs::read_to_string(cpp_out_dir.join(format!("{mname}.rs"))).is_ok_and(|rs| {
-                rs.starts_with("// Auto-drafted from C++ AST")
-                    && (rs.contains("&'static str::new(") || rs.contains(": (lambda at ")
-                        || cids.iter().any(|id| again(&status[id])))
-            });
-        if all_done && !stale {
-            if cpp_out_dir.join(format!("{mname}.rs")).is_file() {
+        cids.retain(|id| crate::cards::state(&status, id) != "done");
+        let draft = cpp_out_dir.join(format!("{mname}.rs"));
+        if cids.is_empty() || (trial.is_some() && cids.iter().all(|id| status[id]["state"] == "partial"))
+            || reusable(&draft, &cids, &status, keep_older)
+        {
+            if draft.is_file() {
                 modules.insert(mname);
             }
             skipped_done += 1;
             continue;
         }
-        cids.retain(|id| crate::cards::state(&status, id) != "done");
         if max_units > 0 && processed >= max_units {
             if cpp_out_dir.join(format!("{mname}.rs")).is_file() {
                 modules.insert(mname);
@@ -765,7 +813,7 @@ pub fn run_cpp_cards(
             parts.insert(headers::norm(&rel), (rel, cids));
             continue;
         }
-        let flags = flags_of(&rel);
+        let flags = flags_of(&rel)?;
         pending.push(Unit { rel, cids, flags, main: true, headers: vec![] });
     }
     // Each file that takes one in shows a part of it, or all. The draft of the one that shows most stays.
@@ -774,7 +822,7 @@ pub fn run_cpp_cards(
             if let Some(unit) = pending.iter_mut().find(|u| u.rel == *by) {
                 unit.headers.push(rel.clone());
             } else {
-                pending.push(Unit { rel: by.clone(), cids: vec![], flags: flags_of(by), main: false, headers: vec![rel.clone()] });
+                pending.push(Unit { rel: by.clone(), cids: vec![], flags: flags_of(by)?, main: false, headers: vec![rel.clone()] });
             }
         }
     }
@@ -784,12 +832,11 @@ pub fn run_cpp_cards(
     let mut open: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
     for (rel, mut cids) in by_header {
         let mname = header_mod_name(&rel);
-        cids.retain(|id| match crate::cards::state(&status, id) {
-            "done" => false,
-            "partial" => again(&status[id]),
-            _ => true,
-        });
-        if cids.is_empty() {
+        cids.retain(|id| crate::cards::state(&status, id) != "done");
+        let draft = cpp_out_dir.join(format!("{mname}.rs"));
+        if cids.is_empty() || (trial.is_some() && cids.iter().all(|id| status[id]["state"] == "partial"))
+            || reusable(&draft, &cids, &status, keep_older)
+        {
             if cpp_out_dir.join(format!("{mname}.rs")).is_file() {
                 modules.insert(mname);
             }
@@ -830,7 +877,7 @@ pub fn run_cpp_cards(
             None => {
                 processed += 1;
                 let rel = names[&key].clone();
-                let flags = flags_of(&rel);
+                let flags = flags_of(&rel)?;
                 pending.push(Unit { rel, cids: vec![], flags, main: false, headers: vec![] });
                 pending.last_mut().unwrap()
             }
@@ -992,7 +1039,7 @@ pub fn run_cpp_cards(
                         let passed = checks.iter().filter(|c| c.passed()).count();
                         checked+=checks.len();
                         matched+=passed;
-                        let target = if android_ast {"Android x86_64 analysis only"} else {"Windows x86_64"};
+                        let target = if arm64 {"Android ARM64 analysis only"} else if android_ast {"Android x86_64 analysis only"} else {"Windows x86_64"};
                         let evidence = work_dir.join(DATA).join("cpp-checks");
                         fs::create_dir_all(&evidence).map_err(|e| e.to_string())?;
                         write_text(&evidence.join(format!("{mname}.json")), &json!({"source":rel,"checks":checks,"target":target}).to_string())?;
@@ -1116,7 +1163,7 @@ pub fn run_cpp_cards(
     );
 
     Ok(format!(
-        "C++ run finished: {ok_tus} TU(s) drafted ({skipped_done} already done), {blocked_tus} blocked, {boundary_skipped} external boundary skipped; \
+        "C++ run finished: {ok_tus} TU(s) drafted ({skipped_done} reused), {blocked_tus} blocked, {boundary_skipped} external boundary skipped; \
          {ok_headers} header(s) drafted, {blocked_headers} blocked; \
          {drafted_items} items drafted, {deferred_items} deferred, {discovered_funcs} functions harness-ready, {hits} cache hits, peak {peak_workers} workers."
     ))

@@ -108,10 +108,15 @@ fn command<'a>(root: &'a Path, args: &'a [OsString], paths: &'a [PathBuf]) -> Op
         ("run", [_, ..]) => Box::new(|| runner::start(root, &args[1..])),
         ("split", [_, ..]) => {
             let mut with_native = false;
+            let mut target = split::SourceTarget::Host;
             let mut given: Vec<PathBuf> = Vec::new();
             for a in &args[1..] {
                 if a == "--with-native" {
                     with_native = true;
+                } else if a == "--auto-android" {
+                    target = split::SourceTarget::Auto;
+                } else if a == "--android-arm64" {
+                    target = split::SourceTarget::AndroidArm64;
                 } else {
                     given.push(PathBuf::from(a));
                 }
@@ -121,7 +126,7 @@ fn command<'a>(root: &'a Path, args: &'a [OsString], paths: &'a [PathBuf]) -> Op
                 [s, d] => (s.clone(), Some(d.clone())),
                 _ => return None,
             };
-            Box::new(move || split::split_with_options(&source, dest.as_deref(), split::BUDGET, with_native).map(|_| 0))
+            Box::new(move || split::split_target(&source, dest.as_deref(), split::BUDGET, with_native, target).map(|_| 0))
         }
         ("translate", _) => Box::new(|| translate::translate(root, &args[1..])),
         ("work", _) => Box::new(|| finish::work(&args[1..].iter().map(|x| x.to_string_lossy().into_owned()).collect::<Vec<_>>()).map(say)),

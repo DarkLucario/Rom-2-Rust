@@ -626,6 +626,9 @@ pub fn draw_map(dest: &Path) -> Res<PathBuf> {
     let out = json!({"at": clock::now().iso_micros(), "name": title(&data), "source": text(&data, "source"), "project": project, "next": pick(&data, &status, "").map(id), "status": states, "log": log(dest).into_iter().rev().take(12).collect::<Vec<_>>(),
         "cards": shown.iter().map(|c| json!([id(c), file(c), c["kind"], areas[id(c)], c["tokens"]])).collect::<Vec<_>>(), "features": features::of_project(dest, &shown)});
     let mut out = out;
+    if let Some(summary) = crate::runner_cpp::progress::summary(dest, &data, &status) {
+        out["cpp"] = summary;
+    }
     if let Ok(gameplay) = read_json(&dest.join(DATA).join("gameplay.json")) {
         out["gameplay"] = gameplay;
     }
@@ -662,6 +665,13 @@ pub fn progress(dest: &Path) -> Res<String> {
             more(count(&some, "blocked"), "blocked"), more(count(&all, "unused"), "more are not in this version of the program"), commas(some.iter().map(|c| c["tokens"].as_u64().unwrap_or(0) as usize).sum())));
     }
     rows.push(format!("total     {done}/{total} done, {} left, {blocked} blocked, {partial} partially compared", total - done));
+    if let Some(c) = crate::runner_cpp::progress::summary(dest, &data, &status) {
+        rows.push(format!("C++ drafts on disk for {} cards in {} files. {} cards have no recorded deferrals or failures. {} function checks passed, {} failed.",
+            c["drafted"], c["files"], c["clean"], c["passed"], c["failed"]));
+        if let Some(n) = c["frames"]["total"].as_u64() {
+            rows.push(format!("Imported runtime report matched {}/{n} frame pairs.", c["frames"]["matched"]));
+        }
+    }
     Ok(rows.join("\n"))
 }
 

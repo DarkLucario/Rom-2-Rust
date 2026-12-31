@@ -64,7 +64,7 @@ fn unique_copy(rom: &[u8], bytes: &str) -> Option<u32> {
 /// Functions that ran in RAM as a copy of code in the ROM: where they ran, and where they come from.
 type Copies = BTreeSet<(u32, u32)>;
 
-fn copies(p: &Places) -> Copies {
+pub(super) fn copies(p: &Places) -> Copies {
     cards::read_json(&p.cards.join(DATA).join("probe.json"))
         .ok()
         .and_then(|x| serde_json::from_value(x["copies"].clone()).ok())

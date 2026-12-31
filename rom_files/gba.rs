@@ -1197,6 +1197,13 @@ impl Gba {
     /// may return both registers via gives() even when its Rust type is void.
     pub fn from_cpu(&mut self, f: Ported, registers: &[u32]) -> u64 {
         let saved = (self.sp, self.kept, self.back.take());
+        // A direct BL to an unknown target inherits this callee's instruction set.
+        let parent = self.trace_function;
+        let map = self.arm7.exec_map.get();
+        if let Some(&pc) = registers.get(15) {
+            self.trace_function = pc & !1;
+            self.arm7.exec_map.set(self.mapped_with_origin(pc & !1).map_or((0, 0, 0), |x| x.1));
+        }
         self.sp = registers[13];
         self.kept.copy_from_slice(&registers[..13]);
         let mut args = [0u32; 20];
@@ -1207,6 +1214,8 @@ impl Gba {
         let r = f(self, &args);
         let result = self.back.take().unwrap_or(r);
         (self.sp, self.kept, self.back) = saved;
+        self.trace_function = parent;
+        self.arm7.exec_map.set(map);
         result
     }
 

@@ -8,7 +8,7 @@
     ".rom2rust/cards.json": "d6f5a415d01a",
     ".rom2rust/progress.js": "c68793004168",
     ".rom2rust/status.json": "44136fa355b3",
-    "PROGRESS.html": "6d552686df78",
+    "PROGRESS.html": "db0b48f3e560",
     "START-HERE.md": "905459611aa8"
   },
   "work @cards show a-main-c-001": [
@@ -20,7 +20,7 @@
     ".rom2rust/cards.json": "d6f5a415d01a",
     ".rom2rust/progress.js": "c68793004168",
     ".rom2rust/status.json": "13d220ad2e27",
-    "PROGRESS.html": "6d552686df78",
+    "PROGRESS.html": "db0b48f3e560",
     "START-HERE.md": "905459611aa8"
   },
   "split @src @cards (2)": [
@@ -32,7 +32,7 @@
     ".rom2rust/cards.json": "d884ab408e40",
     ".rom2rust/progress.js": "e9c774e9ea24",
     ".rom2rust/status.json": "b4f7483d271d",
-    "PROGRESS.html": "6d552686df78",
+    "PROGRESS.html": "db0b48f3e560",
     "START-HERE.md": "905459611aa8"
   },
   "split @src @cards (3)": [
@@ -44,7 +44,7 @@
     ".rom2rust/cards.json": "73b474c36e34",
     ".rom2rust/progress.js": "d01a7a694c6e",
     ".rom2rust/status.json": "44136fa355b3",
-    "PROGRESS.html": "6d552686df78",
+    "PROGRESS.html": "db0b48f3e560",
     "START-HERE.md": "905459611aa8"
   }
 }

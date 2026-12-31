@@ -477,6 +477,17 @@ impl Card {
         Ok(self.save()?)
     }
 
+    /// Rust that matched before an upgrade, for the functions that do not match now. True when there is some that had no turn yet.
+    fn earlier(&mut self, names: &[String]) -> bool {
+        let found = crate::earlier::others(&self.dest, &self.port, names);
+        for (n, f) in &found {
+            self.port.bodies.insert(n.clone(), f.body.clone());
+            self.port.extra.shift_remove(n);
+            if let Some(x) = &f.extra { self.port.extra.insert(n.clone(), x.clone()); }
+        }
+        !found.is_empty()
+    }
+
     fn see(&mut self) {
         self.good = self.port.bodies.keys().filter(|n| !self.wrong.contains_key(*n)).cloned().collect();
     }
@@ -526,6 +537,10 @@ impl Card {
                 self.port.bodies.insert(n.clone(), self.drafts[&n].clone());
                 self.port.extra.shift_remove(&n);
             }
+            self.check()?;
+        }
+        let bad: Vec<String> = self.port.line.keys().filter(|n| !self.good.contains(*n)).cloned().collect();
+        if self.earlier(&bad) {
             self.check()?;
         }
         say(&format!("  Written without a model: {} of {} functions. {} of the card's {1} match now", self.drafts.len(), self.port.line.len(), self.good.len()));
@@ -819,8 +834,11 @@ fn once_more(card: &mut Card, turns: &mut Turns) -> Res<End> {
     let better = card.ends(&Wrong::new(), &differs);
     card.wrong = differs;
     card.see();
+    let bad: Vec<String> = card.wrong.keys().cloned().collect();
+    let last = before >= 8 || before > 0 && !better;
+    let earlier = last && card.earlier(&bad);
     card.save()?;
-    if before >= 8 || before > 0 && !better {
+    if last && !earlier {
         turns.remove(&card.cid);
         return Ok(End::Rest);
     }
@@ -875,6 +893,8 @@ fn several(run: &Run, chosen: &[String], most: usize, made: Option<Ahead>, ahead
         if let Some((_, bodies)) = turns.get(cid) {
             card.port.bodies.extend(bodies.clone());
         }
+        let missing: Vec<String> = card.port.line.keys().filter(|n| !card.port.bodies.contains_key(*n)).cloned().collect();
+        card.earlier(&missing);
         if card.port.bodies.len() == card.port.line.len() {
             whole.insert(cid.clone(), card);
             continue;
@@ -1017,7 +1037,8 @@ pub fn run(root: &Path, args: &[String], ask: &Ask) -> Res<String> {
         std::fs::File::create(here.join("stop")).map_err(|e| e.to_string())?;
         return Ok("The run stops after what it is doing now.".into());
     }
-    let mut rest = args[1..].iter().filter(|x| *x != "--after-reboot");
+    let keep_drafts = args[1..].iter().any(|x| x == "--keep-drafts");
+    let mut rest = args[1..].iter().filter(|x| *x != "--after-reboot" && *x != "--keep-drafts");
     while let Some(x) = rest.next() {
         let odd = || format!("I do not know {x}.");
         if !x.starts_with("--") && project.is_none() {
@@ -1054,7 +1075,10 @@ pub fn run(root: &Path, args: &[String], ask: &Ask) -> Res<String> {
     let _lock = crate::flame::Alone::wait(&here.join("run.lock"), 1, Duration::ZERO, || ()).map_err(|_| "A run is working on this project already.")?;
     let _ = std::fs::remove_file(here.join("stop"));
     if crate::runner_cpp::is_cpp_project(&data) {
-        return crate::runner_cpp::run_cpp_cards(&dest, &project, o.cards, o.at_once, None);
+        return crate::runner_cpp::run_with_resume(&dest, &project, o.cards, o.at_once, None, keep_drafts);
+    }
+    if keep_drafts {
+        return Err("--keep-drafts only applies to C++ source projects.".into());
     }
     let entry = args.iter().any(|x| x == "--after-reboot").then(|| after_reboot(root, &dest, args)).transpose()?;
     batch::lower_priority();
@@ -1115,6 +1139,23 @@ impl Counts {
     }
 }
 
+// Reorder only the scheduler's in-memory view. pick still enforces dependencies,
+// group selection and eligibility, and ties keep the original card order.
+fn scheduled(dest: &Path) -> Res<(Value, Value)> {
+    let (mut data, status) = load(dest)?;
+    if let Ok(hits) = cards::read_json(&dest.join(DATA).join("fallback-hits.json"))
+        && let Some(list) = data["cards"].as_array_mut()
+    {
+        list.sort_by_cached_key(|c| {
+            let calls = cards::strs(c, "defines").iter()
+                .map(|name| hits[name].as_u64().unwrap_or_default())
+                .fold(0u64, u64::saturating_add);
+            std::cmp::Reverse(calls)
+        });
+    }
+    Ok((data, status))
+}
+
 fn go(dest: &Path, project: &Path, models: &[String], o: &Options, ask: &Ask) -> Res<String> {
     let began = SystemTime::now();
     *LOG.lock().unwrap_or_else(|e| e.into_inner()) = Some(dest.join(DATA).join("run.log"));
@@ -1172,12 +1213,12 @@ fn every_card(dest: &Path, project: &Path, models: &[String], o: &Options, ask: 
     }
     tell(&format!("Run: {}{}{}", if first == NONE { "without a model" } else { first }, second.map_or(String::new(), |x| format!(", then {x}")), if o.group.is_empty() { String::new() } else { format!(". Only the group {}.", o.group) }));
     loop {
-        let (data, status) = load(dest)?;
+        let (data, status) = scheduled(dest)?;
         let left = if second.is_some() { waiting()? } else { vec![] };
         let mut next = pick(&data, &status, &o.group).cloned();
         if next.as_ref().is_some_and(|c| c["kind"] == "data") {
             carry(dest, project, &[])?;
-            let (data, status) = load(dest)?;
+            let (data, status) = scheduled(dest)?;
             next = pick(&data, &status, "").filter(|c| c["kind"] != "data").cloned();
         }
         if asked() {
@@ -1218,9 +1259,10 @@ fn every_card(dest: &Path, project: &Path, models: &[String], o: &Options, ask: 
                     if o.cards > 0 && already + 2 * chosen.len() >= o.cards {
                         return Ok(());
                     }
-                    let (data, status) = load(dest)?;
-                    let later = batch::choose(&data, &as_done(status, whole.iter()), &o.group, count);
+                    let (view, status) = scheduled(dest)?;
+                    let later = batch::choose(&view, &as_done(status, whole.iter()), &o.group, count);
                     if later.len() > 1 {
+                        let (data, _) = load(dest)?;
                         let rom = data["generated"].as_object().is_some_and(|x| x.values().any(|v| v["rom"] == true));
                         let at = if rom { slim::folder(project) } else { project.into() };
                         *next.borrow_mut() = Some(Ahead::new(dest, data, later, project, batch::workers(o.at_once, batch::ROOM + batch::build_room(&at, 0.0))));
@@ -1302,6 +1344,24 @@ fn every_card(dest: &Path, project: &Path, models: &[String], o: &Options, ask: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interpreted_calls_rank_eligible_cards_without_changing_the_map() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path();
+        std::fs::create_dir(dest.join(DATA)).unwrap();
+        let data = json!({"cards":[
+            {"id":"first","kind":"logic","defines":["cold"]},
+            {"id":"second","kind":"logic","defines":["warm","hot"]},
+            {"id":"finished","kind":"logic","defines":["done"]}
+        ]});
+        cards::save_cards(dest, &data).unwrap();
+        save(dest, &json!({"finished":{"state":"done","proven":true}})).unwrap();
+        write_whole(&dest.join(DATA).join("fallback-hits.json"), r#"{"cold":3,"warm":2,"hot":2,"done":30}"#).unwrap();
+        let (view, status) = scheduled(dest).unwrap();
+        assert_eq!(id(pick(&view, &status, "").unwrap()), "second");
+        assert_eq!(load(dest).unwrap().0["cards"], data["cards"]);
+    }
 
     #[test]
     fn a_long_function_is_cut_between_cases_and_inside_a_loop() {

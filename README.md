@@ -5,6 +5,8 @@
 <a href="https://buymeacoffee.com/darklucario"><img src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black" alt="Buy Me a Coffee"></a>
 
 Turns a program into Rust in small pieces, and checks each piece against the original. It never changes the original and never decrypts anything.
+For Azahar/Citra source trees with Android JNI, new conversions use the [Android ARM64 source profile](INSTRUCTIONS.md#c-source-batches). Use `--no-apk` for headless host analysis.
+
 No games are included. Use only games that you may use.
 
 <p align="center">
@@ -42,7 +44,7 @@ Use **Resume conversion** in the launcher or repeat the original `convert` comma
 - When recovery rules change, Ghidra checks function inputs and follows callers across both dependency graphs. Unchanged functions reuse their exported C, parameter descriptions and memory references. Changed functions and their callers go through decompilation. A change to the export format or a missing or damaged cache causes a conservative rebuild. Ghidra still scans the program for new or removed functions.
 - A route or data-rule change skips Ghidra entirely. When all code, memory, route and region inputs match, the earlier region analysis is reused. Otherwise the data analyser follows cross-region references again. The converter reconciles old card boundaries and keeps unaffected verified results.
 - The configured gameplay input and automated input scripts feed memory reads and branch register samples to the analyser. An address and CPU mode must match a recovered entry before the recorder tries its registers as inputs. The ordinary comparisons still decide verification. Addresses observed in unknown regions are recorded for investigation.
-- During an upgrade, the converter journals generated sources and verification records under `.rom2rust-upgrade`. Allow disk space for a backup and a recovery export. A lost verified function, lower recorded coverage, a gap in verified data or a regression on the same replay route rejects the upgrade. Interrupted upgrades restore the journal on resume. The original ROM and earlier recovery exports stay in place.
+- During an upgrade, the converter journals generated sources and verification records under `.rom2rust-upgrade`. Allow disk space for a backup and a recovery export. The best result for each piece stays: finished cards are left alone unless their Rust has a known fault, and when the new Rust of a function does not match, the Rust that matched before gets a turn in the same comparison. The upgrade as a whole is never taken back. `REPORT.md` lists each function, piece of data and replay for which less is verified than before, and the version before stays in the journal. A run that is stopped goes on from there. Only an upgrade that breaks off before its new analysis is saved restores the journal on resume. The original ROM and earlier recovery exports stay in place.
 
 The local `cards/.rom2rust/cards.json` records the accepted version under `analysis`. After reanalysis, `last_upgrade` lists affected IDs and observed targets. Its `ghidra` section records whether the import and regions were reused, how many functions needed parameter inference or final decompilation and how many previous exports were reused. Branch targets use bit zero for Thumb mode. Card completion alone cannot prove gameplay parity.
 
@@ -223,6 +225,8 @@ Time is an estimate there (`LOOK` and `CALL` in `rom_files/gba.rs`): the program
 clock then shows other letters in the same picture. `--like original/frames.tsv` gives the port its buttons by how often the game asked for them, not by the picture's number. The ROM console still lacks a link cable and save chips other than EEPROM.
 
 The automatic conversion compares ordered replay frames and input, checkpoint memory, saves and stereo samples. The progress page tracks seven [gameplay milestones](INSTRUCTIONS.md#automatic-gameplay-checks). Named scenes require a reference route. Conversion also builds a private ARM64 Android APK containing the local ROM unless you pass `--no-apk`. A successful build can still have playback failures. See [the Android build steps](INSTRUCTIONS.md#android-from-a-gba-conversion).
+
+If the final strict GBA replay stops at an unfinished function, `convert` tries the same input once with the interpreter. The separate **Interpreter fallback** section of `REPORT.md` shows frames produced, matching pictures, the first picture difference and call counts by address and instruction set. The replay's `fallback/fallback.tsv` stores the entry address with bit 0 set for Thumb and the number of calls. Recovered functions used most often get priority when their cards are next eligible. This replay cannot complete a card, pass a milestone or authorize an APK. Use `--apk-anyway` to request packaging after a failed strict check.
 
 Most GBA games use Nintendo's own music player (m4a). Its mixer is assembly, so no card has it: the command writes it as `src/music.rs` when the game's C has the rest. In a full game it
 gave the same bytes as the original. To compare the finished sound, let both play and listen to one channel at a time: `gba-headless --hear 1` and `gba::sound::HEAR`. A game with a

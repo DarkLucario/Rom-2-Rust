@@ -29,7 +29,7 @@ pub const BIOS: [(u32, &str); 23] = [(0, "SoftReset"), (1, "RegisterRamReset"), 
 pub const SYSTEM: &str = include_str!("../texts/rom_system.txt");
 /// Raise this after every repair that can help ROM cards that were set aside (record.c, gba.rs, lift.rs, the Ghidra scripts): they get another turn by themselves.
 /// Finished cards stay as they are.
-pub const RECORDER: u32 = 66;
+pub const RECORDER: u32 = 69;
 pub const TIMING: u32 = 1;
 /// Goes up when the lifter finds out something that finished cards can lack without a test showing it (`outgrown`).
 pub const LIFTED: u32 = 3;

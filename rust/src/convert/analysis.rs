@@ -74,6 +74,8 @@ pub(super) fn recover(p: &Places) -> Res<()> {
     fs::rename(base.join("pending"), base.join("restored")).map_err(err)?;
     Ok(())
 }
+/// An upgrade in work. Until its analysis is saved there is nothing newer to keep, so breaking off restores the project.
+/// From then on the project stays as it is: a run that was stopped goes on, and what got worse is told.
 pub(super) struct Upgrade<'a> {
     p: &'a Places,
     before: Coverage,
@@ -86,20 +88,35 @@ impl Drop for Upgrade<'_> {
     }
 }
 impl Upgrade<'_> {
-    pub(super) fn accept(self) -> Res<()> {
+    /// There is something newer now, and nothing takes it back.
+    pub(super) fn keep(&self) -> Res<()> {
+        let base = journal(self.p);
+        if base.join("pending").is_file() {
+            fs::rename(base.join("pending"), base.join("kept")).map_err(err)?;
+        }
+        Ok(())
+    }
+    /// The upgrade is through. Gives the part of the report about what got worse, or nothing.
+    pub(super) fn accept(self) -> Res<String> {
+        self.keep()?;
         let (data, status) = cards::load(&self.p.cards)?;
-        self.before.check(&coverage(&data, &status)?)?;
+        let mut worse = self.before.losses(&coverage(&data, &status)?);
         let result = cards::read_json(&self.p.cards.join(DATA).join("gameplay.json"))?;
-        if !result["regressions"].as_array().is_some_and(Vec::is_empty) {
-            return Err(format!(
-                "Analysis upgrade rejected. Gameplay regressed or could not be checked. {}",
-                result["summary"]
-            ));
+        match result["regressions"].as_array() {
+            Some(all) => worse.extend(all.iter().map(|x| format!("Gameplay: {}", x.as_str().unwrap_or_default()))),
+            None => worse.push("Gameplay could not be checked".into()),
         }
         let base = journal(self.p);
-        fs::rename(base.join("pending"), base.join("accepted")).map_err(err)?;
-        println!("Analysis upgrade accepted. Previous verified coverage and gameplay preserved.");
-        Ok(())
+        fs::rename(base.join("kept"), base.join("accepted")).map_err(err)?;
+        if worse.is_empty() {
+            println!("The newest result is kept. Nothing that was verified got worse.");
+            return Ok(String::new());
+        }
+        let shown: Vec<_> = worse.iter().take(40).map(|x| format!("- {x}")).collect();
+        let more = if worse.len() > 40 { format!("\n- and {} more", worse.len() - 40) } else { String::new() };
+        let said = format!("## Since the version before\n\nThe newest result is kept. In {} place(s) less is verified than before. The version before is in {}.\n\n{}{more}", worse.len(), base.join("before").display(), shown.join("\n"));
+        println!("\n{said}");
+        Ok(said)
     }
 }
 #[derive(Default, Clone)]
@@ -118,16 +135,19 @@ struct Coverage {
     known: Vec<(u32, u32)>,
 }
 impl Coverage {
-    fn check(&self, new: &Self) -> Res<()> {
-        for (a, n) in &self.entries {
+    /// All that was verified and is not any more, or less so.
+    fn losses(&self, new: &Self) -> Vec<String> {
+        let mut out = vec![];
+        let mut entries: Vec<_> = self.entries.iter().collect();
+        entries.sort_unstable();
+        for (a, n) in entries {
             let Some(next) = new.entries.get(a) else {
                 // Part of a larger function that is verified as a whole now, such as a case of its `switch`.
                 if new.code.iter().any(|(lo, hi)| (*lo as u64..=*hi as u64).contains(a)) {
                     continue;
                 }
-                return Err(format!(
-                    "Analysis upgrade rejected. Lost verified coverage at {a:08x}"
-                ));
+                out.push(format!("The function at {a:08x} was verified and is not any more"));
+                continue;
             };
             // Only compare card-level averages when the address remained in the same card;
             // splitting a multi-function card changes which functions are averaged together.
@@ -136,25 +156,32 @@ impl Coverage {
                 _ => true,
             };
             if same_card && next < n {
-                return Err(format!(
-                    "Analysis upgrade rejected. Lost verified coverage at {a:08x}"
-                ));
+                out.push(format!("The function at {a:08x} still matches, but the inputs reach {next}% of its card, {n}% before"));
             }
         }
-        if !self.other.is_subset(&new.other) {
-            return Err("Analysis upgrade rejected. Lost verified card evidence".into());
+        let gone = self.other.difference(&new.other).count();
+        if gone > 0 {
+            out.push(format!("{gone} other verified card(s) are not verified any more"));
         }
         for &(a, b) in &self.regions {
             let mut at = a;
             let end = |all: &[(u32, u32)], at: u32| all.iter().filter(|x| x.0 <= at && at < x.1).map(|x| x.1).max();
             while at < b {
-                at = end(&new.regions, at)
+                let next = end(&new.regions, at)
                     .or_else(|| end(&new.known, at))
-                    .or_else(|| Some(end(&self.guessed, at)?.min(end(&new.exact, at)?)))
-                    .ok_or_else(|| format!("Analysis upgrade rejected. Lost verified data at {at:08x}"))?;
+                    .or_else(|| Some(end(&self.guessed, at)?.min(end(&new.exact, at)?)));
+                let Some(next) = next else {
+                    out.push(format!("The data at {at:08x} was verified and is not any more"));
+                    break;
+                };
+                at = next;
             }
         }
-        Ok(())
+        out
+    }
+    #[cfg(test)]
+    fn check(&self, new: &Self) -> Res<()> {
+        self.losses(new).into_iter().next().map_or(Ok(()), Err)
     }
 }
 fn coverage(data: &Value, status: &Value) -> Res<Coverage> {
@@ -437,6 +464,7 @@ fn reconcile(p: &Places, data: &mut Value, status: &mut Value, next: &Path) -> R
     // Retry unresolved cards after collecting new gameplay samples.
     let (sampled, unknown) = observations(&p.cards, next)?;
     let recorder_changed = data["analysis"]["recorder"] != rom_calls::RECORDER;
+    let mut faulty = HashSet::new(); // finished, but it is known what is wrong with it
     for c in old {
         let state = cards::state(status, id(c));
         let generated = &data["generated"][id(c)];
@@ -448,7 +476,11 @@ fn reconcile(p: &Places, data: &mut Value, status: &mut Value, next: &Path) -> R
             .flatten();
         let needs_bios_return = src.as_deref().is_some_and(|s| s.contains(".bios(31,"));
         let needs_mixed_mode = src.as_deref().is_some_and(has_mistagged_arm_step);
-        if needs_clock || needs_bios_return || needs_mixed_mode || state == "partial"
+        let lost_link = src.as_deref().is_some_and(has_lost_return_register);
+        if needs_clock || needs_bios_return || needs_mixed_mode || lost_link {
+            faulty.insert(id(c));
+        }
+        if needs_clock || needs_bios_return || needs_mixed_mode || lost_link || state == "partial"
             || (state == "blocked"
                 && (recorder_changed || strs(c, "defines").iter().any(|n| sampled.contains(n))))
         {
@@ -460,6 +492,12 @@ fn reconcile(p: &Places, data: &mut Value, status: &mut Value, next: &Path) -> R
         sampled.len(),
         unknown.len()
     );
+    // Finished cards whose text is another one now are written anew. What matched in them gets a turn if the new Rust does not.
+    let still: HashSet<_> = fresh.iter().map(id).collect();
+    let kept = crate::earlier::keep(&p.cards, data, status, &p.port, |k| !still.contains(k) && !faulty.contains(k))?;
+    if kept > 0 {
+        println!("Kept the Rust of {kept} verified functions, for where the new one does not match.");
+    }
     let retired: Vec<_> = old
         .iter()
         .filter(|c| dirty.contains(id(c)))
@@ -530,7 +568,7 @@ fn begin<'a>(p: &'a Places, data: &Value, status: &Value, now: &Value) -> Res<Up
 
 // A resume with no analysis changes still needs rollback for a repair.
 pub(super) fn protect_repair(p: &Places) -> Res<Option<Upgrade<'_>>> {
-    if journal(p).join("pending").exists() {
+    if ["pending", "kept"].iter().any(|x| journal(p).join(x).exists()) {
         return Ok(None);
     }
     let (data, status) = cards::load(&p.cards)?;
@@ -548,7 +586,12 @@ pub(super) fn prepare<'a>(
     let file = p.cards.join(DATA).join("analysis-route.json");
     let (mut data, mut status) = cards::load(&p.cards)?;
     if data["analysis"] == now {
-        return Ok(None);
+        // An upgrade that was stopped goes on, and is still held against the version before.
+        if !journal(p).join("kept").is_file() {
+            return Ok(None);
+        }
+        let before = cards::load(&journal(p).join("before").join("cards")).and_then(|(data, status)| coverage(&data, &status));
+        return Ok(before.map_err(|e| eprintln!("The version before cannot be read, so nothing is held against it. {e}")).ok().map(|before| Upgrade { p, before }));
     }
     if new {
         data["analysis"] = now;
@@ -622,7 +665,19 @@ pub(super) fn prepare<'a>(
     data["analysis"] = now;
     cards::save_cards(&p.cards, &data)?;
     cards::save(&p.cards, &status)?;
+    guard.keep()?;
     Ok(Some(guard))
+}
+
+// Older lifts could discard MOV r12,lr, read an unseeded helper result,
+// then branch to it. Only revisit that specific broken return sequence.
+fn has_lost_return_register(src: &str) -> bool {
+    src.split("pub fn ").any(|body| {
+        let Some((_, tail)) = body.split_once(", true, 0x46f4, ") else { return false };
+        let Some((before, after)) = tail.split_once("r12 = m.kept[12];") else { return false };
+        before.contains("m.reach(sp, 0x") && !before.contains("m.kept[12] = ")
+            && after.split("r12 = ").next().is_some_and(|s| s.contains("let to = r12 &"))
+    })
 }
 
 /// True when a lifted ROM file contains mixed Thumb/ARM code whose ARM steps
@@ -901,8 +956,16 @@ mod tests {
             fs::create_dir_all(b.parent().unwrap()).unwrap();
             fs::write(&b, "candidate").unwrap();
         }
-        fs::write(base.join("pending"), "{}").unwrap();
         fs::write(d.join("port/src/new.rs"), "changed").unwrap();
+        // Once the new analysis is saved, a run that stops leaves everything as it is.
+        fs::write(base.join("pending"), "{}").unwrap();
+        let guard = Upgrade { p: &p, before: Coverage::default() };
+        guard.keep().unwrap();
+        drop(guard);
+        recover(&p).unwrap();
+        assert_eq!(any_text(&d.join("port/src/lib.rs")).unwrap(), "candidate");
+        assert!(d.join("port/src/new.rs").exists());
+        fs::write(base.join("pending"), "{}").unwrap();
         recover(&p).unwrap();
         assert!(!d.join("port/src/new.rs").exists());
         for name in [
@@ -916,6 +979,15 @@ mod tests {
         recover(&p).unwrap();
         assert_eq!(any_text(&d.join("port/src/lib.rs")).unwrap(), "subsequent");
     }
+    #[test]
+    fn revisit_only_unseeded_return_registers() {
+        let lost = "pub fn f() { m.arm7_step(0x10, true, 0x46f4, 0); let r = m.reach(sp, 0x20, a, t); r12 = m.kept[12]; let to = r12 & !1; }";
+        assert!(has_lost_return_register(lost));
+        assert!(!has_lost_return_register(&lost.replace("let r =", "m.kept[12] = lr; let r =")));
+        assert!(!has_lost_return_register(&lost.replace("let to", "r12 = lr; let to")));
+        assert!(!has_lost_return_register(&lost.replace("let to", "} pub fn g() { let to")));
+    }
+
     #[test]
     fn detects_mistagged_arm_steps_only_for_non_bl_four_byte_gaps() {
         let thumb_only = "pub fn f() {\n    m.arm7_step(0x08000000, true, 0xf7ff, 0);\n    m.arm7_step(0x08000004, true, 0x4770, 0);\n}\n";

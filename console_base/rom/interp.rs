@@ -179,9 +179,20 @@ pub fn ram_irq(m: &mut Gba, entry: u32, system_sp: u32) {
         let pc = cpu.regs[PC as usize];
         if pc == RETURN_SENTINEL { return; }
         if cpu.thumb() || pc.wrapping_sub(entry) >= 512 {
-            let ported = m.lookup_ported(pc).unwrap_or_else(|| panic!("Unported interrupt callback at 0x{pc:08x}"));
             let ret = cpu.regs[LR as usize];
-            call_ported(m, ported, &mut cpu);
+            if let Some(ported) = m.lookup_ported(pc) {
+                call_ported(m, ported, &mut cpu);
+            } else if is_enabled() {
+                let saved = (m.sp, m.kept, m.flags);
+                m.sp = cpu.regs[SP as usize];
+                m.kept.copy_from_slice(&cpu.regs[..13]);
+                let r = run(m, pc | cpu.thumb() as u32, &cpu.regs[..4]);
+                (m.sp, m.kept, m.flags) = saved;
+                cpu.regs[0] = r as u32;
+                cpu.regs[1] = (r >> 32) as u32;
+            } else {
+                panic!("Unported interrupt callback at 0x{pc:08x}");
+            }
             cpu.set_thumb(ret & 1 != 0);
             cpu.regs[PC as usize] = ret & !1;
             continue;
@@ -278,7 +289,13 @@ fn execute(m: &mut Gba, entry: u32, arguments: &[u32], ret_address: u32) -> u64 
         });
         let instr = exec::step_hle_cached(&mut cpu, &mut GbaBus(m, fetched), &mut cache);
         // When interpreted code calls a function that IS already ported, jump back to native Rust.
-        if matches!(instr.op, Op::Branch { link: true, .. } | Op::ThumbBlLow { .. }) {
+        // BX through a register can tail-call Rust. BX LR returns to the caller.
+        let call = match instr.op {
+            Op::Branch { link: true, .. } | Op::ThumbBlLow { .. } => true,
+            Op::Bx { rm } => rm != LR && cpu.regs[PC as usize] != ret_address & !1,
+            _ => false,
+        };
+        if call && exec::cond_passed(&cpu, instr.cond) {
             let next_pc = cpu.regs[PC as usize] & !1;
             if let Some(ported) = m.lookup_ported(next_pc) {
                 let ret = cpu.regs[LR as usize];
@@ -325,6 +342,10 @@ mod tests {
     /// Gives the stack that an interrupt would use now.
     struct Stack;
     impl crate::gba::Beside for Stack {
+        fn fallback(&mut self, entry: u32) -> Option<crate::gba::Fallback> {
+            assert_eq!(entry & 1, 1, "direct call lost its Thumb caller at {entry:08x}");
+            Some(run)
+        }
         fn read(&self, m: &Gba, _: u32) -> Option<u32> { Some(m.sp & 0xffff) }
         fn written(&mut self, _: &mut Gba, _: u32, _: u32, _: u32) {}
         fn turn(&mut self, _: &mut Gba, _: bool) {}
@@ -334,6 +355,26 @@ mod tests {
         fn save_in(&mut self, _: &[u8]) {}
         fn save_out(&mut self) -> Option<u32> { None }
     }
+    #[test]
+    fn nested_thumb_calls_keep_mode_stack_and_registers() {
+        let mut rom = vec![0; 0x300];
+        // BL into Rust, then a direct BL to an unidentified Thumb routine.
+        for (i, h) in [0xb500u16, 0xf000, 0xf8fd, 0xbd00].iter().enumerate() {
+            rom[i*2..i*2+2].copy_from_slice(&h.to_le_bytes());
+        }
+        rom[0x40..0x44].copy_from_slice(&[0x07, 0x30, 0x70, 0x47]); // adds r0,#7; bx lr
+        let mut m = Gba::new(rom, 0x08000000, |a| (a == 0x08000200).then_some(|m: &mut Gba, args: &[u32]| {
+            assert_eq!(&m.kept[4..13], &[4,5,6,7,8,9,10,11,12]);
+            m.reach(m.sp, 0x08000040, [args[5]], |_| &[])
+        }));
+        m.thumb = |a| (a == 0x08000200).then_some(true);
+        m.beside = Some(Box::new(Stack));
+        m.kept[4..13].copy_from_slice(&[4,5,6,7,8,9,10,11,12]);
+        let before = (m.sp, m.kept);
+        assert_eq!(run(&mut m, 0x08000001, &[0,1,2,3,35]) as u32, 42);
+        assert_eq!((m.sp, m.kept), before);
+    }
+
     #[test]
     fn an_interrupt_leaves_the_stack_of_interpreted_code_alone() {
         let mut rom = vec![0; 256];
@@ -410,7 +451,11 @@ mod tests {
             let at = 0x180 + i * 2;
             rom[at..at+2].copy_from_slice(&h.to_le_bytes());
         }
+        // Thumb BX r3 tail call. The ROM body at the target would just return.
+        rom[0x190..0x192].copy_from_slice(&0x4718u16.to_le_bytes());
+        rom[0x200..0x202].copy_from_slice(&0x4770u16.to_le_bytes());
         let mut gba = test_gba(rom);
+        assert_eq!(run(&mut gba, 0x0800_0191, &[7,0,0,0x0800_0201]) as u32, 21);
         assert_eq!(run(&mut gba, 0x0800_0181, &[11]) as u32, 33);
         assert_eq!(run(&mut gba, 0x0800_0000, &[10, 32]) as u32, 42);
         assert_eq!(run(&mut gba, 0x0800_0041, &[5]) as u32, 12);

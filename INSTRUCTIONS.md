@@ -116,11 +116,21 @@ Without a model the pipeline writes what it can by itself and sets the rest asid
 
 ### C++ source batches
 
+For new Azahar/Citra projects with the Android JNI tree and bundled dependencies, `convert` selects the Android NDK (arm64-v8a, API 29). Install an NDK under the Android SDK, CMake and Ninja. This profile includes the emulator's Dynarmic adapters, ARM64 shader compiler, Vulkan and OpenGL ES paths and caches, Cubeb and JNI input. Third-party JIT implementations remain native dependencies. Kotlin sources are inventoried separately from C++ drafts. ARM64 drafts require device verification. Source conversion does not package an APK.
+
+Use `convert SOURCE NEW_FOLDER --no-apk` for the headless host profile. Existing projects resume their saved graph. Use a separate new folder to change targets. For a standalone inventory only, use `split SOURCE NEW_CARDS --android-arm64`. An Android configuration failure stops the split to avoid falling back to a host scan.
+
 For a CMake source archive, this command processes one round of up to 48 C++ translation units.
 
 ```powershell
 .\rom2rust convert C:\path\to\source.tar.xz ..\my-project --cards 48 --models none
 ```
+
+Use `work CARDS map` to refresh the draft inventory from existing statuses and files without converting again. `work CARDS map --frames REPORT.csv` records the counts and SHA-256 of a two-screen RGB comparison report for the tested build. Rows must start at frame 1 and be consecutive. A matching pair has equal native and candidate peaks and zero differing pixels and maximum delta on both screens. Importing a report replaces the previous runtime summary and leaves all card verdicts intact.
+
+The dashboard distinguishes draft files, cards with draft items and no recorded deferrals, syntax errors or failed checks, individual function results and whole-card verification. Shared modules contribute their checks once. Drafts can still fail type checking or behave incorrectly.
+
+On the same unchanged source snapshot, `run CARDS PORT --keep-drafts --models none` also keeps older drafts with items and no recorded issues. Normal runs reconsider older generator versions. Missing outputs and failed comparisons are retried. Reuse never upgrades a verdict or changes the recorded generator version. Use a fresh project for a different build target.
 
 C++ uses the ROM runner's round size. Here each unit is one source file and may cover several cards. Omit `--cards` to continue through subsequent rounds. To limit concurrency explicitly on an existing project, use `.\rom2rust run ..\my-project\cards ..\my-project\port --cards 48 --at-once 2 --models none`.
 

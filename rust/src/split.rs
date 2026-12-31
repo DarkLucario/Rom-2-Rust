@@ -563,6 +563,13 @@ pub fn split(source: &Path, dest: Option<&Path>, budget: u64) -> Res<PathBuf> {
 }
 
 pub fn split_with_options(source: &Path, dest: Option<&Path>, budget: u64, with_native: bool) -> Res<PathBuf> {
+    split_target(source, dest, budget, with_native, SourceTarget::Host)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SourceTarget { Host, Auto, AndroidArm64 }
+
+pub fn split_target(source: &Path, dest: Option<&Path>, budget: u64, with_native: bool, target: SourceTarget) -> Res<PathBuf> {
     re!(ODD, r"[^\w.-]+");
     let source = resolve(source).map_err(|e| format!("{}: {e}", source.display()))?;
     let dest = match dest {
@@ -575,6 +582,9 @@ pub fn split_with_options(source: &Path, dest: Option<&Path>, budget: u64, with_
     let dest = resolve_new(&dest).map_err(|e| format!("{}: {e}", dest.display()))?;
     if source.is_dir() && inside(&dest, &source) {
         return Err("Choose a work folder outside the original source.".into());
+    }
+    if target == SourceTarget::AndroidArm64 && !source.is_dir() && !archive::looks_like_source_archive(&source) {
+        return Err("--android-arm64 requires emulator source.".into());
     }
     if source.is_file() && intake::detect_platform(&source)?.0 == "apk" {
         let mut unpacked = apk::unpack(&common::root()?, &source, &dest.join("apk"), 30)?;
@@ -600,13 +610,13 @@ pub fn split_with_options(source: &Path, dest: Option<&Path>, budget: u64, with_
     }
     if source.is_file() && archive::looks_like_source_archive(&source) {
         let unpacked = archive::unpack(&source, &dest.join("source"))?;
-        split_from_source(&source, &unpacked, &dest, budget, false)?;
+        split_configured(&source, &unpacked, &dest, budget, false, target)?;
         return Ok(dest);
     }
     let recovered = dest.join("recovered");
     let root = if !source.is_file() { source.clone() } else if psp::is_container(&source)? { psp::recover(&source, &recovered, 60)? } else { decompile(&source, &recovered, 60)? };
     let recovered = source.is_file();
-    split_from_source(&source, &root, &dest, budget, recovered)?;
+    split_configured(&source, &root, &dest, budget, recovered, target)?;
     Ok(dest)
 }
 
@@ -695,12 +705,26 @@ pub fn split_from(source: &Path, root: &Path, dest: &Path, budget: u64) -> Res<(
 
 /// Splits `root` into work cards, recording whether `root` came from Ghidra recovery (`recovered = true`) or real source code.
 pub fn split_from_source(source: &Path, root: &Path, dest: &Path, budget: u64, recovered: bool) -> Res<()> {
+    split_configured(source, root, dest, budget, recovered, SourceTarget::Host)
+}
+
+fn split_configured(source: &Path, root: &Path, dest: &Path, budget: u64, recovered: bool, target: SourceTarget) -> Res<()> {
     std::fs::create_dir_all(dest.join(DATA)).map_err(|e| format!("{}: {e}", dest.display()))?;
+    let had = dest.join(DATA).join("cards.json").is_file();
+    let (was, old) = if had { load(dest)? } else { (json!({}), json!({})) };
+    let android = target != SourceTarget::Host && !recovered && cmake_graph::android_project(root);
+    if target == SourceTarget::AndroidArm64 && !android {
+        return Err("Expected Azahar/Citra source with Android JNI and dependencies.".into());
+    }
+    if had && android != (text(&was, "cpp_target") == "android-arm64") {
+        return Err("Source target changed. Use a separate output folder to preserve existing cards.".into());
+    }
     let mut cmake_meta: Option<cmake_graph::CmakeGraph> = None;
     let mut cmake_note: Option<String> = None;
     if !recovered && cmake_graph::has_cmake(root) {
-        let build_dir = dest.join("cmake-build");
-        match cmake_graph::configure(root, &build_dir, &[]) {
+        let build_dir = dest.join(if android { "cmake-android-arm64" } else { "cmake-build" });
+        match cmake_graph::configure_for(root, &build_dir, &[], android) {
+            Err(e) if android => return Err(format!("Android ARM64 configure failed: {e}")),
             Ok(graph) => {
                 let (c_count, cpp_count) = graph.summary();
                 println!("CMake graph: {c_count} C and {cpp_count} C++ active translation units ({})", graph.compile_commands.display());
@@ -732,8 +756,6 @@ pub fn split_from_source(source: &Path, root: &Path, dest: &Path, budget: u64, r
     if cards.is_empty() {
         return Err("No source files in a known language were found there.".into());
     }
-    let had = dest.join(DATA).join("cards.json").is_file();
-    let (was, old) = if had { load(dest)? } else { (json!({}), json!({})) };
     let key = |c: &Value| format!("{}{}", text(c, "sha256"), text(c, "file"));
     let before: HashMap<String, &str> = was["cards"].as_array().into_iter().flatten().map(|c| (key(c), text(c, "id"))).collect();
     let status: serde_json::Map<String, Value> = cards.iter().filter_map(|c| Some((text(c, "id").to_owned(), old.get(before.get(&key(c))?)?.clone()))).collect();
@@ -746,6 +768,28 @@ pub fn split_from_source(source: &Path, root: &Path, dest: &Path, budget: u64, r
         data["cmake_build_dir"] = json!(graph.build_dir.to_string_lossy());
         data["cmake_compile_commands"] = json!(graph.compile_commands.to_string_lossy());
         data["cmake_active_units"] = json!({"c": c_count, "cpp": cpp_count});
+        if android {
+            graph.require_arm64()?;
+            let files: std::collections::HashSet<_> = cards.iter().map(|c| text(c, "file")).collect();
+            // Check the native entry points that exist in this revision, allowing upstream renames.
+            for file in [
+                "src/core/arm/dynarmic/arm_dynarmic.cpp",
+                "src/video_core/shader/shader_jit_a64_compiler.cpp",
+                "src/video_core/renderer_vulkan/renderer_vulkan.cpp",
+                "src/video_core/renderer_vulkan/vk_shader_disk_cache.cpp",
+                "src/video_core/renderer_opengl/renderer_opengl.cpp",
+                "src/video_core/renderer_opengl/gl_shader_disk_cache.cpp",
+                "src/audio_core/cubeb_sink.cpp",
+                "src/audio_core/cubeb_input.cpp",
+                "src/android/app/src/main/jni/input_manager.cpp",
+                "src/android/app/src/main/jni/native.cpp",
+            ] {
+                if root.join(file).is_file() && (!graph.is_active_source(file) || !files.contains(file)) {
+                    return Err(format!("Android ARM64 source selection omitted {file}."));
+                }
+            }
+            data["cpp_target"] = json!("android-arm64");
+        }
     } else if let Some(note) = cmake_note {
         data["cmake_warning"] = json!(note);
     }
@@ -763,6 +807,15 @@ pub fn split_from_source(source: &Path, root: &Path, dest: &Path, budget: u64, r
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn android_arm64_refuses_an_unrecognized_tree() {
+        let root = tempfile::tempdir().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let result = split_configured(root.path(), root.path(), dest.path(), 100, false, SourceTarget::AndroidArm64);
+        assert!(result.unwrap_err().contains("Android JNI"));
+        assert!(!dest.path().join(DATA).join("cards.json").exists());
+    }
 
     #[test]
     fn recovered_comment_only_stub_creates_no_card() {

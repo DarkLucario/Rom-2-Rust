@@ -43,6 +43,11 @@ pub fn has_cmake(root: &Path) -> bool {
     root.join("CMakeLists.txt").is_file()
 }
 
+fn is_azahar(root: &Path, cmake_text: &str) -> bool {
+    root.join("externals/open_source_archives").is_dir()
+        && (cmake_text.contains("citra") || cmake_text.contains("azahar"))
+}
+
 /// Default headless configure flags for recognized emulator trees (no ROM paths or secrets).
 pub fn default_flags_for(root: &Path) -> Vec<String> {
     let cmake_text = fs::read_to_string(root.join("CMakeLists.txt"))
@@ -56,9 +61,7 @@ pub fn default_flags_for(root: &Path) -> Vec<String> {
         "-DCMAKE_TRY_COMPILE_CONFIGURATION=Release".to_owned(),
         "-DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded".to_owned(),
     ];
-    if root.join("externals/open_source_archives").is_dir()
-        && (cmake_text.contains("citra") || cmake_text.contains("azahar"))
-    {
+    if is_azahar(root, &cmake_text) {
         flags.push("-DCLANG_FORMAT=none".to_owned());
         flags.push("-DCITRA_WARNINGS_AS_ERRORS=OFF".to_owned());
         for name in AZAHAR_OFF {
@@ -98,9 +101,22 @@ pub fn default_flags_for(root: &Path) -> Vec<String> {
 
 /// Configures `source_root` into `build_dir` with Ninja and parses `compile_commands.json`.
 pub fn configure(source_root: &Path, build_dir: &Path, extra_flags: &[String]) -> Res<CmakeGraph> {
+    configure_for(source_root, build_dir, extra_flags, false)
+}
+
+pub fn android_project(root: &Path) -> bool {
+    root.join("src/android/app/src/main/jni/CMakeLists.txt").is_file()
+        && is_azahar(root, &fs::read_to_string(root.join("CMakeLists.txt")).unwrap_or_default().to_lowercase())
+}
+
+pub fn arm64_target(arg: &str) -> bool {
+    arg.starts_with("--target=aarch64-") && arg.contains("linux-android")
+}
+
+pub fn configure_for(source_root: &Path, build_dir: &Path, extra_flags: &[String], android: bool) -> Res<CmakeGraph> {
     let cmake_exe = cmake()?;
     let ninja_exe = ninja()?;
-    let env = visual_studio_env()?;
+    let env = if android { std::env::vars_os().collect() } else { visual_studio_env()? };
     fs::create_dir_all(build_dir).map_err(|e| format!("{}: {e}", build_dir.display()))?;
 
     let mut args: Vec<OsString> = cmd![
@@ -108,10 +124,27 @@ pub fn configure(source_root: &Path, build_dir: &Path, extra_flags: &[String]) -
         "-B", build_dir,
         "-G", "Ninja",
         format!("-DCMAKE_MAKE_PROGRAM={}", ninja_exe.to_string_lossy().replace('\\', "/")),
-        "-DCMAKE_C_COMPILER=cl",
-        "-DCMAKE_CXX_COMPILER=cl",
     ];
-    for flag in default_flags_for(source_root) {
+    let mut flags = default_flags_for(source_root);
+    if android {
+        let clang = crate::common::clang_pp()?;
+        let ndk = clang.ancestors().find(|p| p.join("build/cmake/android.toolchain.cmake").is_file())
+            .ok_or("Android ARM64 requires a complete Android NDK with a CMake toolchain.")?;
+        args.extend(cmd![
+            format!("-DCMAKE_TOOLCHAIN_FILE={}/build/cmake/android.toolchain.cmake", ndk.to_string_lossy().replace('\\', "/")),
+            "-DANDROID_ABI=arm64-v8a", "-DANDROID_PLATFORM=android-29", "-DANDROID_ARM_NEON=ON",
+            "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON", "-DCITRA_USE_PRECOMPILED_HEADERS=OFF",
+            "-Wno-dev", "-Wno-deprecated",
+        ]);
+        flags.retain(|f| !f.starts_with("-DCMAKE_MSVC_"));
+        for name in ["CUBEB", "OPENGL", "VULKAN"] {
+            flags.retain(|f| f != &format!("-DENABLE_{name}=OFF"));
+            flags.push(format!("-DENABLE_{name}=ON"));
+        }
+    } else {
+        args.extend(cmd!["-DCMAKE_C_COMPILER=cl", "-DCMAKE_CXX_COMPILER=cl"]);
+    }
+    for flag in flags {
         args.push(flag.into());
     }
     for flag in extra_flags {
@@ -296,6 +329,24 @@ pub fn parse_compile_commands(cc_path: &Path, build_dir: &Path, source_root: &Pa
 }
 
 impl CmakeGraph {
+    /// Batch callers look up each source repeatedly. Keep the first command for duplicate targets.
+    pub fn by_source(&self) -> std::collections::HashMap<String, &CompileUnit> {
+        let mut index = std::collections::HashMap::with_capacity(self.units.len());
+        for unit in &self.units {
+            index.entry(unit.file.to_lowercase()).or_insert(unit);
+        }
+        index
+    }
+
+    pub fn require_arm64(&self) -> Res<()> {
+        if self.units.is_empty() || self.units.iter().any(|u| {
+            !u.args.iter().any(|a| arm64_target(a)) || !u.args.iter().any(|a| a.starts_with("--sysroot="))
+        }) {
+            return Err("Expected Android ARM64 compile commands with an NDK sysroot.".into());
+        }
+        Ok(())
+    }
+
     /// Counts how many active translation units are C vs C++ and inside vs outside third-party dirs.
     pub fn summary(&self) -> (usize, usize) {
         let cpp = self.units.iter().filter(|u| u.is_cpp).count();
@@ -405,12 +456,39 @@ mod tests {
     }
 
     #[test]
+    fn android_arm64_flags_and_first_command_survive() {
+        let dir = tempfile::tempdir().unwrap();
+        let cc = dir.path().join("compile_commands.json");
+        let row = serde_json::json!({"file":"src/a.cpp", "arguments":["clang++",
+            "--target=aarch64-none-linux-android29", "--sysroot=ndk/sysroot", "-DANDROID",
+            "-DENABLE_VULKAN", "-std=c++20", "-march=armv8-a"]});
+        fs::write(&cc, serde_json::json!([row, row]).to_string()).unwrap();
+        let mut graph = parse_compile_commands(&cc, dir.path(), dir.path()).unwrap();
+        graph.require_arm64().unwrap();
+        let index = graph.by_source();
+        assert!(std::ptr::eq(index["src/a.cpp"], &graph.units[0]));
+        let flags = crate::listing::cpp_flags_from_unit(&graph.units[0], Path::new("unused"));
+        for flag in &graph.units[0].args[1..] {
+            assert!(flags.contains(&OsString::from(flag)));
+        }
+        assert!(!flags.iter().any(|f| f == "-D_WIN64" || f == "-isystem"));
+        graph.units[0].args.clear();
+        assert!(graph.require_arm64().is_err());
+    }
+
+    #[test]
     fn detects_azahar_and_mgba_default_flags() {
         let tmp = tempfile::tempdir().unwrap();
         let az = tmp.path().join("azahar");
         fs::create_dir_all(az.join("externals/open_source_archives")).unwrap();
         fs::write(az.join("CMakeLists.txt"), "project(citra)\n").unwrap();
+        assert!(!android_project(&az));
+        let jni = az.join("src/android/app/src/main/jni");
+        fs::create_dir_all(&jni).unwrap();
+        fs::write(jni.join("CMakeLists.txt"), "").unwrap();
+        assert!(android_project(&az));
         let az_flags = default_flags_for(&az);
+        assert!(az_flags.contains(&"-DENABLE_VULKAN=OFF".to_owned()));
         assert!(az_flags.contains(&"-DENABLE_QT=OFF".to_owned()));
         assert!(az_flags.contains(&"-DCLANG_FORMAT=none".to_owned()));
 
