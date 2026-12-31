@@ -17,7 +17,7 @@ impl gba::Beside for Asked {
     fn interrupt(&mut self, _: &mut gba::Gba) -> u16 { 0 }
     fn served(&mut self, _: &mut gba::Gba, _: u16) {}
     fn save_in(&mut self, _: &[u8]) {}
-    fn save_out(&mut self) -> u32 { 0 }
+    fn save_out(&mut self) -> Option<u32> { None }
 }
 
 #[test]
@@ -47,7 +47,7 @@ impl gba::Beside for StubBeside {
     fn interrupt(&mut self, _: &mut gba::Gba) -> u16 { std::mem::take(&mut self.0) as u16 }
     fn served(&mut self, _: &mut gba::Gba, _: u16) {}
     fn save_in(&mut self, _: &[u8]) {}
-    fn save_out(&mut self) -> u32 { 0 }
+    fn save_out(&mut self) -> Option<u32> { None }
 }
 
 #[test]
@@ -129,7 +129,7 @@ fn something_can_happen_between_the_halves_of_a_long_call() {
         fn interrupt(&mut self, _: &mut gba::Gba) -> u16 { 0 }
         fn served(&mut self, _: &mut gba::Gba, _: u16) {}
         fn save_in(&mut self, _: &[u8]) {}
-        fn save_out(&mut self) -> u32 { 0 }
+        fn save_out(&mut self) -> Option<u32> { None }
     }
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let mut m = gba::Gba::new(vec![0; 0x400], 0x0800_0000, |_| None);
@@ -339,6 +339,40 @@ fn captured_entry_reads_its_own_memory_and_pointer() {
     assert!(memchr::memmem::find(&data,&words(&[0x47681239])).is_some());
 }
 
+/// The end of a function that was jumped to, and that works on in the frame of the one before it: ldr r4,[sp,#4]; ldr r0,[r4]; str r0,[r4,#4]; add sp,#8; pop {r4}; pop {r3}; bx r3.
+/// Only the state from real play has a pointer there, and the address to go back to.
+#[test]
+fn a_captured_state_has_the_frame_of_the_caller() {
+    let run = |back: u32| {
+        let t = tempfile::tempdir().unwrap();
+        let rom = t.path().join("entry.gba");
+        // behind it a call, `bl 0x08004000`, so that 0x08004015 is an address to come back to
+        let code = halves(&[0x9C01, 0x6820, 0x6060, 0xB002, 0xBC10, 0xBC08, 0x4718, 0x46C0, 0xF7FF, 0xFFF6, 0x4770]);
+        std::fs::write(&rom, [fill(game().0.clone(), 0x4000, 0), code].concat()).unwrap();
+        let snapshot = t.path().join("before");
+        for (name, size) in [("ewram", 0x40000), ("iwram", 0x8000), ("io", 0x400), ("palette", 0x400), ("vram", 0x18000), ("oam", 0x400)] {
+            std::fs::write(snapshot.with_extension(format!("{name}.bin")), vec![0u8; size]).unwrap();
+        }
+        let mut entry = vec![0u8; 88 + 0x60c00 + 4];
+        entry[..16].copy_from_slice(&words(&[0x31453252, 0x08004001, 1, 4]));
+        entry[17 * 4..18 * 4].copy_from_slice(&words(&[0x03007E00]));
+        entry[88 + 16..88 + 20].copy_from_slice(&words(&[0x47681239]));
+        entry[88 + 0x40000 + 0x7E00..88 + 0x40000 + 0x7E10].copy_from_slice(&words(&[7, 0x02000010, 9, back]));
+        std::fs::write(snapshot.with_extension("entry.bin"), entry).unwrap();
+        let known = list(vec![one(0x08004000, 0x0800400D, "T", &[], 0)]);
+        let run = Recorder { program: engine().unwrap(), rom: &rom, base: 0x08000000, known: &known, out: t.path(), snapshot: snapshot.to_str().unwrap(), runs: 1000, copies: vec![] };
+        let said = run.attempt(&[0x08004000], "0".into()).unwrap();
+        (said, std::fs::read(t.path().join("08004000.rec")).unwrap())
+    };
+    let (said, data) = run(0x08004015);
+    assert!(said[0].split('\t').nth(1).unwrap().parse::<u32>().unwrap() > 0, "{said:?}");
+    let has = |data: &[u8], what: &[u32]| memchr::memmem::find(data, &words(what)).is_some();
+    assert!(has(&data, &[0x47681239]));
+    assert!(!has(&data, &[2, 0x08004014]), "it goes back there, that is no call");
+    let (said, data) = run(0x08004011);
+    assert!(has(&data, &[2, 0x08004010]), "no call stands before that address, so it is other code that goes on: {said:?}");
+}
+
 #[test]
 fn gameplay_samples_require_matching_entry_mode_and_real_execution() {
     let t = tempfile::tempdir().unwrap();
@@ -468,6 +502,141 @@ fn check_field(ops: &[u16]) {
     let rows = run.attempt(&[0x08004000], "0".into()).unwrap();
     assert_ne!(rows[0].split('\t').nth(1), Some("0"), "{rows:?}");
     assert_eq!(&std::fs::read(t.path().join("08004000.rec")).unwrap()[..4], b"ROM1");
+}
+
+/// Code in RAM that takes its stack pointer from memory, on a way out when a list is full. It then seems to need a lot of stack, and the garbage of a larger stack must not lie over the code:
+/// ldrb r1,[r0]; cmp r1,#128; ldrcs sp,[r0,#4]; bxcs lr; add r1,r1,#1; strb r1,[r0]; bx lr
+#[test]
+fn garbage_on_the_stack_stays_off_code_in_ram() {
+    const CODE: [u32; 7] = [0xE5D01000, 0xE3510080, 0x2590D004, 0x212FFF1E, 0xE2811001, 0xE5C01000, 0xE12FFF1E];
+    let t = tempfile::tempdir().unwrap();
+    let rom = t.path().join("ram.gba");
+    std::fs::write(&rom, [fill(game().0.clone(), 0x4000, 0), words(&CODE)].concat()).unwrap();
+    let known = list(vec![one(0x03006800, 0x0300681B, "A", &["r0:4*"], 0)]);
+    let run = Recorder { program: engine().unwrap(), rom: &rom, base: 0x08000000, known: &known, out: t.path(), snapshot: "", runs: 4000, copies: vec!["8004000,3006800,1c".into()] };
+    let rows = run.attempt(&[0x03006800], "0".into()).unwrap();
+    let file = std::fs::read(t.path().join("03006800.rec")).unwrap();
+    let cases = u32::from_le_bytes(file[4..8].try_into().unwrap()) as usize;
+    assert!(cases > 0 && file[..4] == *b"ROM1", "{rows:?}");
+    let word = |at: usize| u32::from_le_bytes(file[at..at + 4].try_into().unwrap());
+    let mut at = 8;
+    for _ in 0..cases {
+        assert!(word(at + 16 + word(at + 12) as usize * 4) > 0, "a run that never read its list was not this code: {rows:?}");
+        at += 4 + word(at) as usize;
+    }
+}
+
+/// The start of a game fills the whole stack area, also above the stack of the test. adr r0,data; ldmia r0!,{r1,r2,r3}; again: sub r2,#4; str r1,[r2]; cmp r2,r3; bgt again; bx lr
+/// A function that takes something may not write there, as its address can be a random one: mov r0,#1; ldr r1,=0x03007F9C; str r0,[r1]; bx lr
+#[test]
+fn start_up_code_fills_the_stack_area() {
+    let code = [halves(&[0xA003, 0xC80E, 0x3A04, 0x6011, 0x429A, 0xDCFB, 0x4770, 0x46C0]), words(&[0x4D435A33, 0x03007FA0, 0x03006C14])].concat();
+    let got = small(code, vec![one(0x08004000, 0x0800400D, "T", &[], 0)]);
+    all_reached(&got);
+    assert_eq!(got.1, b"ROM1");
+    let t = tempfile::tempdir().unwrap();
+    let rom = t.path().join("small.gba");
+    std::fs::write(&rom, [fill(game().0.clone(), 0x4000, 0), halves(&[0x2001, 0x4902, 0x6008, 0x4770]), words(&[0, 0x03007F9C, 0])].concat()).unwrap();
+    for (arguments, writes) in [(&[][..], true), (&["r2:4"], false)] {
+        let known = list(vec![one(0x08004000, 0x08004007, "T", arguments, 0)]);
+        let got = record(&rom, 0x08000000, &known, &[0x08004000], t.path(), "", 400, &|| false).unwrap().swap_remove(&0x08004000).unwrap();
+        assert_eq!(got.cases > 0, writes, "{arguments:?} {got:?}");
+    }
+}
+
+/// A sound driver written by hand: mov r12,lr; bl helper; strb r0,[r1]; bx r12. The helper (mov r0,#7; bx lr) leaves r1 alone, so it still has the address.
+/// Only where lift.rs says that no way through the helper writes r1. With one that writes it (mov r1,#7) nobody may count on it.
+#[test]
+fn a_register_that_a_call_leaves_alone_is_still_there() {
+    for (helper, says, works) in [(0x2007, true, true), (0x2007, false, false), (0x2107, false, false)] {
+        let code = halves(&[0x46F4, 0xF000, 0xF803, 0x7008, 0x4760, 0x46C0, helper, 0x4770]);
+        let mut other = one(0x0800400C, 0x0800400F, "T", &[], 4);
+        if says { other.gives = vec!["r1".into()]; }
+        let got = small(code, vec![one(0x08004000, 0x08004009, "T", &["r0:4", "r1:4*"], 0), other]);
+        assert_eq!(got.0.cases > 0 && got.1 == b"ROM1", works, "{helper:x} {got:?}");
+    }
+}
+
+/// ldr r0,=0x040000B0; ldr r0,[r0,#8]; bx lr. The lowest 5 bits of the control of the copying hardware read as 0, as in gba.rs.
+#[test]
+fn bits_of_the_copying_hardware_that_do_not_exist() {
+    let t = tempfile::tempdir().unwrap();
+    let rom = t.path().join("small.gba");
+    std::fs::write(&rom, [fill(game().0.clone(), 0x4000, 0), halves(&[0x4801, 0x6880, 0x4770, 0x46C0]), words(&[0x040000B0])].concat()).unwrap();
+    let known = list(vec![one(0x08004000, 0x08004005, "T", &[], 4)]);
+    let got = record(&rom, 0x08000000, &known, &[0x08004000], t.path(), "", 400, &|| false).unwrap().swap_remove(&0x08004000).unwrap();
+    let file = std::fs::read(t.path().join("08004000.rec")).unwrap();
+    let word = |at: usize| u32::from_le_bytes(file[at..at + 4].try_into().unwrap());
+    let (mut at, mut results) = (8, vec![]);
+    for _ in 0..got.cases {
+        let inputs = at + 16 + word(at + 12) as usize * 4;
+        let i = (0..word(inputs)).fold(inputs + 4, |i, _| i + 8 + ((word(i + 4) as usize + 3) & !3));
+        assert_eq!(word(i), 3);
+        results.push(word(i + 4));
+        at += 4 + word(at) as usize;
+    }
+    assert!(results.iter().any(|x| *x != 0) && results.iter().all(|x| x & 0x1F_0000 == 0), "{results:x?}");
+}
+
+/// ldr r1,=0x0E001811; mov r0,#0; ldrsh r0,[r1,r0]; bx lr. The save chip has 8 wires and gets all bits of the address: the byte at the odd address, not the one before it.
+#[test]
+fn an_odd_address_in_the_save_memory() {
+    let t = tempfile::tempdir().unwrap();
+    let rom = t.path().join("small.gba");
+    std::fs::write(&rom, [fill(game().0.clone(), 0x4000, 0), halves(&[0x4901, 0x2000, 0x5E08, 0x4770]), words(&[0x0E001811])].concat()).unwrap();
+    let known = list(vec![one(0x08004000, 0x08004007, "T", &[], 4)]);
+    record(&rom, 0x08000000, &known, &[0x08004000], t.path(), "", 1000, &|| false).unwrap().swap_remove(&0x08004000).unwrap();
+    let file = std::fs::read(t.path().join("08004000.rec")).unwrap();
+    let word = |at: usize| u32::from_le_bytes(file[at..at + 4].try_into().unwrap());
+    let inputs = 8 + 16 + word(8 + 12) as usize * 4;
+    assert_eq!((word(inputs), word(inputs + 4), word(inputs + 8)), (1, 0x0E001811, 1), "it looks at this byte");
+    let (byte, end) = (file[inputs + 12] as i8, inputs + 16);
+    assert_eq!((word(end), word(end + 4)), (3, byte as i32 as u32));
+}
+
+/// An object that removes itself. The first function keeps its stack pointer in memory and calls the second, which takes it back and goes on in the middle of the first:
+/// `mov r4,#1` behind the call is passed over. The record says where it goes on, and with which registers.
+#[test]
+fn a_jump_that_throws_the_stack_away() {
+    let t = tempfile::tempdir().unwrap();
+    let rom = t.path().join("small.gba");
+    let code = words(&[
+        0xE92D4010, 0xE59F1018, 0xE581D000, 0xE3A04000, // push {r4,lr}; ldr r1,=0x02001000; str sp,[r1]; mov r4,#0
+        0xEB000004, 0xE3A04001, 0xE2840005, 0xE8BD4010, 0xE12FFF1E, 0x02001000, // bl second; mov r4,#1; HERE: add r0,r4,#5; pop {r4,lr}; bx lr
+        0xE59F1008, 0xE3A04003, 0xE591D000, 0xEAFFFFF7, 0x02001000, // ldr r1,=0x02001000; mov r4,#3; ldr sp,[r1]; b HERE
+    ]);
+    std::fs::write(&rom, [fill(game().0.clone(), 0x4000, 0), code].concat()).unwrap();
+    let (first, second, here) = (0x08004000u64, 0x08004028u64, 0x08004018u32);
+    let known = list(vec![one(first, 0x08004023, "A", &[], 4), one(second, 0x08004037, "A", &[], 0)]);
+    let got = record(&rom, 0x08000000, &known, &[first, second], t.path(), "", 400, &|| false).unwrap();
+    let read = |a: u64| {
+        assert!(got[&a].cases > 0, "nothing for {a:x}");
+        let file = std::fs::read(t.path().join(format!("{a:08x}.rec"))).unwrap();
+        assert_eq!(&file[..4], b"ROM1");
+        let words: Vec<u32> = file.chunks(4).map(|x| u32::from_le_bytes(x.try_into().unwrap())).collect();
+        words[2..3 + words[2] as usize / 4].to_vec()
+    };
+    let case = read(first);
+    let k = case.iter().position(|x| *x == here).expect("the place where it goes on");
+    assert_eq!((case[k - 1] >> 20 & 1, case[k + 1], case[k + 2 + 4]), (1, 0b10000, 3), "marked, with r4 alone, since r1 had this value before: {case:x?}");
+    assert_eq!(case[k + 15..k + 17], [3, 8], "then it ends by itself, with the result of the way over HERE: {case:x?}");
+    let case = read(second);
+    let k = case.iter().position(|x| *x == here).expect("the place where it goes on");
+    assert_eq!((case[k - 2], case[k + 1], case[k + 2 + 4]), (5, 0b10010, 3), "it set r1 and r4: {case:x?}");
+}
+
+/// ldr r1,=0x02001000; mov r2,#0x80; lsl r2,r2,#8; again: strb r2,[r1]; sub r2,#1; bne again; bx lr. It calls nothing and works for long, but it does end.
+#[test]
+fn a_long_loop_ends() {
+    let got = small([halves(&[0x4903, 0x2280, 0x0212, 0x700A, 0x3A01, 0xD1FC, 0x4770, 0x46C0]), words(&[0x02001000])].concat(), vec![one(0x08004000, 0x0800400D, "T", &[], 0)]);
+    assert!(got.0.cases > 0, "{got:?}");
+}
+
+/// ldr r1,=0x03007FF0; str r0,[r1]; bx lr. The console keeps the address of the sound there: not a part of the stack.
+#[test]
+fn the_address_of_the_sound() {
+    let got = small([halves(&[0x4901, 0x6008, 0x4770, 0x46C0]), words(&[0x03007FF0])].concat(), vec![one(0x08004000, 0x08004005, "T", &["r0:4"], 0)]);
+    assert!(got.0.cases > 0, "{got:?}");
 }
 
 #[test]
@@ -921,7 +1090,7 @@ fn timed_dma_io_write_observes_transfer_beat_without_clock_drift() {
         fn interrupt(&mut self, _: &mut gba::Gba) -> u16 { 0 }
         fn served(&mut self, _: &mut gba::Gba, _: u16) {}
         fn save_in(&mut self, _: &[u8]) {}
-        fn save_out(&mut self) -> u32 { 0 }
+        fn save_out(&mut self) -> Option<u32> { None }
     }
     let turns = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let writes = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -1081,4 +1250,28 @@ fn a_thumb_stub_is_followed_without_its_lowest_bit() {
         assert_eq!(m.real(stub), 0x0800_0081, "{stub:x}");
     }
     assert_eq!(m.real(0x0800_0040), 0x0800_0040);
+}
+
+#[test]
+fn the_rust_of_a_function_shows_how_much_it_takes() {
+    let src = "pub fn FUN_1(m: &mut Gba) {\n}\npub fn FUN_12(m: &mut Gba, param_1: u32, param_2: u64) -> u32 {\n}\n";
+    assert_eq!((slots_of(src, "FUN_1"), slots_of(src, "FUN_12"), slots_of(src, "FUN_2")), (Some(0), Some(3), None));
+}
+
+#[test]
+fn rust_that_would_be_written_in_another_way_now_is_found() {
+    let src = "pub fn FUN_1(m: &mut Gba) {\n    0\n}\npub fn FUN_12(m: &mut Gba) -> u32 {\n    // Thumb entry\n    m.arm7_step(0x08000000, true, 0x0, 0);\n    let r = m.bios(6, &[r0]);\n    return m.gives(r[0], r[1]) as u32;\n}\n";
+    let old = body_of(src, "FUN_12").unwrap();
+    assert_eq!(does(old), ["let r = m.bios(6, &[r0]);", "return m.gives(r[0], r[1]) as u32;"]);
+    assert_eq!(does(old), does("let r = m.bios(6, &[r0]);\n  m.arm7_step(0x08000000, true, 0xdf06, 0);\n  return m.gives(r[0], r[1]) as u32;\n"), "only the time is another");
+    assert_ne!(does(old), does("let r = m.bios(6, &[r0]);\nm.kept[3] = r[2]; return m.gives(r[0], r[1]) as u32;\n"), "a caller can need r3");
+    assert_eq!(body_of(src, "FUN_2"), None);
+}
+
+#[test]
+fn rust_without_the_time_of_a_shared_jump_is_found() {
+    let old = "m.arm7_step(0x08000000, true, 0xbc08, 0);\nr3 = m.load32(sp);\nlet to = r3;\n";
+    let new = "m.arm7_step(0x08000000, true, 0xbc08, 0);\nr3 = m.load32(sp);\nm.arm7_step(0x08000002, true, 0x4718, 0);\nlet to = r3;\n";
+    assert_eq!((skips(old, 0x0800_0000, 0x0800_0002), skips(new, 0x0800_0000, 0x0800_0002), skips("", 0x0800_0000, 0x0800_0002)), (true, false, false));
+    assert_eq!((unknown("m.arm7_step(0x03005e98, false, 0x0, 0);"), unknown("m.arm7_step(0x03005e98, false, 0xe92d0ff0, 0);")), (true, false));
 }

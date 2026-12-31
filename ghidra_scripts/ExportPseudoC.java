@@ -276,6 +276,32 @@ public class ExportPseudoC extends GhidraScript {
             if (dirty.add(caller)) queue.add(caller);
     }
 
+    private boolean broken(DecompileResults r) {
+        return r != null && r.getDecompiledFunction() != null && r.getDecompiledFunction().getC().contains("halt_baddata()");
+    }
+
+    /** A function can go on in RAM, in code that the program puts there later. There is nothing to read there yet: for once such a jump counts as a call. */
+    private DecompileResults withoutTheRest(DecompInterface decompiler, Function f, DecompileResults first) {
+        var changed = new java.util.LinkedHashMap<Instruction, FlowOverride>();
+        for (Instruction i : currentProgram.getListing().getInstructions(f.getBody(), true)) {
+            if (!i.getFlowType().isJump() || !i.getFlowType().isComputed()) continue;
+            boolean empty = false, code = false;
+            for (var r : i.getReferencesFrom()) if (r.getReferenceType().isJump()) {
+                var block = currentProgram.getMemory().getBlock(r.getToAddress());
+                if (getInstructionAt(r.getToAddress()) != null) code = true;
+                else if (block == null || block.isWrite()) empty = true;
+            }
+            if (empty && !code) changed.put(i, i.getFlowOverride());
+        }
+        if (changed.isEmpty()) return first;
+        for (Instruction i : changed.keySet()) i.setFlowOverride(FlowOverride.CALL_RETURN);
+        decompiler.flushCache();
+        DecompileResults r = decompiler.decompileFunction(f, 30, monitor);
+        for (var e : changed.entrySet()) e.getKey().setFlowOverride(e.getValue());
+        decompiler.flushCache();
+        return broken(r) || r == null || r.getDecompiledFunction() == null ? first : r;
+    }
+
     @Override
     public void run() throws Exception {
         DecompInterface decompiler = new DecompInterface();
@@ -329,8 +355,9 @@ public class ExportPseudoC extends GhidraScript {
                     continue;
                 }
                 DecompileResults r = decompiler.decompileFunction(f, 30, monitor);
+                if (rom && broken(r)) r = withoutTheRest(decompiler, f, r);
                 out.print("// address " + f.getEntryPoint() + ", " + f.getBody().getNumAddresses() + " bytes\n");
-                if (rom && r != null && r.getDecompiledFunction() != null && r.getDecompiledFunction().getC().contains("halt_baddata()")) {
+                if (rom && broken(r)) {
                     out.print("// NOT CODE, or only partly understood: " + f.getName() + ";\n\n");
                     junk++;
                 } else if (r != null && r.getDecompiledFunction() != null) {

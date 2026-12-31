@@ -782,9 +782,29 @@ fn ready(dest: &Path, cid: &str, project: &Path, say: &Say, made: Option<Value>)
 }
 
 /// The reason that a card is left for a model, with the functions that are not right yet.
-fn left_over(dest: &Path, cid: &str) -> String {
-    let said: Vec<String> = read_json(&dest.join(DATA).join("run").join(format!("{cid}.json"))).map(|x| strings(&x["wrong"])).unwrap_or_default().iter().map(|(n, why)| format!("{n}: {}", why.split('\n').nth(1).unwrap_or(""))).collect();
+fn left_over(wrong: &IndexMap<String, String>) -> String {
+    let said: Vec<String> = wrong.iter().map(|(n, why)| format!("{n}: {why}")).collect();
     if said.is_empty() { REST.into() } else { format!("{REST} ({})", said.join("; ")) }
+}
+
+/// A model has to do what is left of this card. What matches already does not wait for that: it becomes a card of its own. How many cards were set aside.
+fn rest(dest: &Path, cid: &str, say: &Say) -> Res<usize> {
+    let kept = read_json(&dest.join(DATA).join("run").join(format!("{cid}.json"))).unwrap_or_default();
+    let wrong: IndexMap<String, String> = strings(&kept["wrong"]).into_iter().map(|(n, why)| (n, why.split('\n').nth(1).unwrap_or("").to_owned())).collect();
+    let mut apart = wrong.clone();
+    if let Some(all) = load(dest)?.0["generated"][cid]["exports"].as_object() {
+        for name in all.keys().filter(|n| kept["bodies"].get(n.as_str()).is_none()) {
+            apart.entry(name.clone()).or_insert_with(|| "it is not written yet".into());
+        }
+    }
+    let parts = finish::keep_right(dest, cid, &apart, left_over)?;
+    if parts.is_empty() {
+        block(dest, cid, &left_over(&wrong))?;
+        return Ok(1);
+    }
+    let names = |aside: bool| parts.iter().filter(|x| x.1 == aside).map(|x| x.0.as_str()).collect::<Vec<_>>().join(", ");
+    say(&format!("  {cid} is several cards now. What matches goes on: {}. Set aside: {}", names(false), names(true)));
+    Ok(parts.iter().filter(|x| x.1).count())
 }
 
 /// Cards that were not right in a build: how often, and what they were then.
@@ -1134,9 +1154,10 @@ fn every_card(dest: &Path, project: &Path, models: &[String], o: &Options, ask: 
         let (areas, group): (HashMap<&str, String>, _) = (cards::cards(&data).iter().map(|c| (id(c), area(c).to_lowercase())).collect(), o.group.to_lowercase());
         Ok(status.as_object().into_iter().flatten().filter(|(k, v)| v["state"] == "blocked" && v["reason"] == WAITING && (group.is_empty() || group == ASIDE || areas.get(k.as_str()) == Some(&group))).map(|x| x.0.clone()).collect())
     };
-    let changed = cards::new_rules(dest)?;
-    if !changed.is_empty() {
-        tell(&changed);
+    for changed in [cards::new_rules(dest)?, cards::new_jumps(dest)?, cards::new_arguments(dest)?] {
+        if !changed.is_empty() {
+            tell(&changed);
+        }
     }
     let mut errors = 0;
     let (mut again, mut turns, mut prepared): (Vec<String>, Turns, Option<Ahead>) = (vec![], Turns::new(), None); // again: not right yet, they go into the next build
@@ -1212,10 +1233,7 @@ fn every_card(dest: &Path, project: &Path, models: &[String], o: &Options, ask: 
                     match end {
                         End::Alone => singled.push(cid),
                         End::Again => again.push(cid),
-                        End::Rest => {
-                            block(dest, &cid, &left_over(dest, &cid))?;
-                            counts.blocked += 1;
-                        }
+                        End::Rest => counts.blocked += rest(dest, &cid, &tell)?,
                         _ => counts.add(end),
                     }
                 }
@@ -1264,10 +1282,7 @@ fn every_card(dest: &Path, project: &Path, models: &[String], o: &Options, ask: 
                 }
             };
             match got {
-                End::Rest => {
-                    block(dest, &cid, &left_over(dest, &cid))?;
-                    counts.blocked += 1;
-                }
+                End::Rest => counts.blocked += rest(dest, &cid, &tell)?,
                 End::Failed => { // with one model only, the card waits for a run with both
                     let total = load(dest)?.0["generated"][&cid]["exports"].as_object().map_or(0, |x| x.len());
                     block(dest, &cid, &if turn.is_none() { WAITING.into() } else { format!("{STUCK}, see {cid}.json: a person or a stronger model has to look at it ({total} functions)") })?;

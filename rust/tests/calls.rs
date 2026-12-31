@@ -8,7 +8,7 @@ use std::process::Command;
 
 /// Name, arguments, result bytes, what a decompiler shows, the port, and a mistake in it with what must be said about that.
 type Row = (&'static str, &'static str, usize, &'static str, &'static str, [&'static str; 3]);
-const F: [Row; 7] = [
+const F: [Row; 8] = [
     ("Add", "r0:4,r1:4", 4, "uint Add(uint param_1,uint param_2)", "{ m.set32(0x03000010, m.u32(0x03000010) + param_1); m.u32(0x03000010) ^ param_2 }", ["^ param_2", "^ param_2 & 0x7fffffff", "Return value"]),
     ("Fill", "r0:4*,r1:4,r2:4", 0, "void Fill(char *param_1,int param_2,uint param_3)", "{ for i in 0..param_3 { m.set8(param_1 + i, param_2 + i); } }", ["0..param_3", "0..param_3 + 1", "the original does not"]),
     ("Local", "r0:4*,r1:4", 4, "int Local(short *param_1,uint param_2)", "{ let list = m.local(8); m.FUN_Fill(list, param_2, 8);\n    if m.i16(param_1 + 2) < 0 { m.u8(list + 2) as u32 } else { (m.u8(list + (param_2 & 7)) as i32 + m.i16(param_1) as i32) as u32 } }", ["m.i16(param_1) as i32", "m.u16(param_1) as i32", "Return value"]),
@@ -17,6 +17,8 @@ const F: [Row; 7] = [
     ("Through", "r0:4*", 0, "void Through(code *param_1)", "{ if param_2 == 77 { return 5; } m.call(param_1, &[param_2, 3]) as u32 + param_2 }", ["77", "78", "where the original"]),
     ("Divide", "r0:4,r1:4", 4, "int Divide(int param_1,int param_2)", "{ let r = m.bios(6, &[param_1, param_2]); r[0] + r[1] }", ["r[0] + r[1]", "r[0]", "Return value"]),
     ("Pair", "r0:4", 4, "uint Pair(uint param_1)", "{ let p = 0x03000040 + (param_1 & 63); let v = m.u16(p) as u32; m.set16(p + 2, v + 1); v }", ["v + 1", "v + 2", "The memory at"]),
+    // A write to the cartridge does nothing, but it must be the same one.
+    ("Stray", "r0:4*,r1:4", 0, "void Stray(char *param_1,char param_2)", "{ m.set8(param_1 + 4, 1); m.set8(0x08000104, param_2); m.set8(param_1 + 5, 2); }", ["0x08000104, param_2", "0x08000104, param_2 + 1", "0x08000104"]),
 ];
 const NEVER: Row = ("Never", "-", 4, "int Never(void)", "{ 0 }", ["", "", ""]);
 
@@ -73,7 +75,7 @@ fn a_port_of_a_rom() {
     let logic: BTreeMap<String, Vec<String>> = data["cards"].as_array().unwrap().iter().filter(|x| x["kind"] == "logic").map(|x| (x["id"].as_str().unwrap().into(), x["defines"].as_array().unwrap().iter().map(|x| x.as_str().unwrap()[4..].to_owned()).collect())).collect();
     let mut names: Vec<&str> = logic.values().flatten().map(|x| x.as_str()).collect();
     names.sort();
-    assert_eq!(names, ["Add", "Divide", "Fill", "Local", "Never", "Pair", "Screen", "Through"]);
+    assert_eq!(names, ["Add", "Divide", "Fill", "Local", "Never", "Pair", "Screen", "Stray", "Through"]);
 
     for (cid, names) in logic.iter().filter(|x| *x.1 != ["Never"]) {
         let said = go(&["original", "@work", cid, "@port"], &[]);

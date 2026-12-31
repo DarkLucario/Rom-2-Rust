@@ -52,6 +52,59 @@ fn failed(said: &str) -> BTreeSet<&str> {
 }
 
 #[test]
+fn sdk_stdio_links_even_when_an_unrelated_function_formats_text() {
+    let p = project(&[("format.c", r#"
+#include <winsock2.h>
+#include <stdio.h>
+int Increment(int x) { return x + 1; }
+void Format(char* dst, int x) { sprintf(dst, "%d", x); }
+"#)]);
+    let result = p.go(&["original", "@work", "format-c-001", "@port"]);
+    assert_eq!(result.code, 0, "{result:?}");
+    // Format can be split off when random destinations are unsuitable.
+    let cards = p.json("work/.rom2rust/cards.json");
+    assert!(cards["generated"].as_object().unwrap().values().any(|entry|
+        entry["compared"].as_array().is_some_and(|names| names.iter().any(|n| n == "Increment"))
+    ), "{result:?}");
+}
+
+#[test]
+fn raw_record_boolean_uses_valid_c_and_rust_inputs() {
+    let p = project(&[("flag.c", r#"
+struct Flags { union { int value; unsigned bits; }; _Bool enabled; };
+int Enabled(struct Flags* p) { if (p->enabled) p->value = 19; return p->value; }
+"#)]);
+    all_done(&p);
+    let (_, text) = port(&p);
+    assert!(text.contains("fn Enabled("));
+    assert!(text.contains("Flags::enabled"), "expected a byte-backed field access");
+}
+
+#[test]
+fn bounded_byte_comparisons_and_rotations() {
+    let p = project(&[("bytes.c", r#"
+#include <string.h>
+#include <stdlib.h>
+int Compare(unsigned char x, unsigned char y, unsigned n) {
+    unsigned char a[] = { x, 0, 255 }, b[] = { y, 0, 1 };
+    int d = memcmp(a, b, n & 3);
+    return (d > 0) - (d < 0);
+}
+int Prefix(char x, char y, unsigned n) {
+    char a[] = { x, 0, 'a' }, b[] = { y, 0, 'b' };
+    int d = strncmp(a, b, n & 3);
+    return (d > 0) - (d < 0);
+}
+unsigned Rotate(unsigned x, int count) { return _rotl(x, count) ^ _rotr(x, count + 1u); }
+"#)]);
+    all_done(&p);
+    let (_, text) = port(&p);
+    for name in ["Compare", "Prefix", "Rotate"] {
+        assert!(text.contains(&format!("fn {name}(")));
+    }
+}
+
+#[test]
 fn everything_matches_without_a_model() {
     const C: &str = include_str!("odd.c");
     let p = project(&[("game.c", C)]);

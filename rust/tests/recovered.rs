@@ -65,6 +65,11 @@ b2: movs r0, #23
  pop {pc}
 fallback: movs r0, #0
  pop {pc}
+ .balign 4
+.global picture
+picture: .hword 0x0020, 0xfe28, 0x2101, 0x3344, 0x0912, 0x4770, 0, 0
+.global picture_odd
+.set picture_odd, picture + 1
 "#;
 const DS: [&str; 2] = ["arm946e-s", "thumbv5te-none-eabi"];
 const BASE: u32 = 0x02000000;
@@ -104,11 +109,14 @@ struct Sample { unsigned char tag; signed short delta; u32 count; };
 N u32 read_keys(void) { return *(volatile u16 *)0x04000130; }
 N u32 read_line(void) { return *(volatile u16 *)0x04000006; }
 N u32 fields(volatile struct Sample *p) { return p->tag + p->delta + p->count; }
+extern const unsigned char picture_odd[];
+const unsigned char *volatile shown;
+N void show(const unsigned char *p) { shown = p; }
 N u32 combine(u32 a,u32 b,u32 c,u32 d,u32 e) { return a+b+c+d+e; }
 N u32 countdown(u32 n) { while (n) { asm volatile("" : "+r"(n)); --n; } return n; }
 "#;
     let gba_source = GAME.replace("int game_main", &format!("{extra}int game_main"))
-        .replace("relative();", "score = combine(score,state,read_keys(),read_line(),fields((void*)0x03000040)); score += countdown(state); relative();");
+        .replace("relative();", "score = combine(score,state,read_keys(),read_line(),fields((void*)0x03000040)); score += countdown(state); show(picture_odd); relative();");
     let (cart, gba) = link(&at("gba"), 0x08000000, &[("crt.s", &crt), ("game.c", &gba_source)], GBA);
     let module = (CRT.to_owned() + MODULE).replace("ldr r1,=game_main", "ldr r3,=0x01FF8000\n mov lr,pc\n bx r3\n ldr r1,=game_main");
     let (main, nds) = link(&at("nds"), BASE, &[("crt.s", &module), ("game.c", GAME)], DS);
@@ -163,6 +171,15 @@ fn thumb_leaf_called_and_branched_to_keeps_its_callers_continuation() {
     let call = format!("P\tCALL\t-\tm:{:x}:4", all.gba["clamp"]);
     let continuation = format!("I\t{:08x}\t", all.gba["exercise"] + 6);
     assert!(body.contains(&call) && body.contains(&continuation), "{body}");
+}
+
+#[test]
+fn a_picture_at_an_odd_address_is_no_function() {
+    let Some(all) = &*ALL else { return };
+    let found = &all.found["cart.gba"];
+    let picture = format!("{:08x}", all.gba["picture"]);
+    assert!(!found.by.contains_key(&picture), "{}", found.by[&picture]);
+    assert!(std::fs::read_to_string(found.folder.join("data-entries.tsv")).unwrap().contains(&picture), "the pointer to it does look like one to a function");
 }
 
 #[test]

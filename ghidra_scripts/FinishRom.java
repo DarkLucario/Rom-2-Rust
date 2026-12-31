@@ -189,6 +189,30 @@ public class FinishRom extends GhidraScript {
         return made;
     }
 
+    /** The code goes on, or jumps, to a place in the cartridge where there is no code: it is data that was read as instructions. */
+    private boolean runsOut(Function f) {
+        for (Instruction i : currentProgram.getListing().getInstructions(f.getBody(), true)) {
+            if (i.getFlowType().isCall()) continue; // the function may never come back
+            Address next = i.getFallThrough();
+            if (next != null && getInstructionAt(next) == null) return true;
+            for (Address to : i.getFlows())
+                if (to.getOffset() >= 0x08000000L && to.getOffset() < 0x0a000000L && getInstructionAt(to) == null) return true;
+        }
+        return false;
+    }
+
+    /** Thumb instructions that no program has: the second half of a `bl` without the first, or one that this processor does not know. */
+    private boolean impossible(Function f) throws Exception {
+        var tmode = currentProgram.getRegister("TMode");
+        for (Instruction i : currentProgram.getListing().getInstructions(f.getBody(), true)) {
+            var mode = currentProgram.getProgramContext().getValue(tmode, i.getAddress(), false);
+            if (mode == null || mode.signum() == 0 || i.getLength() != 2) continue;
+            int op = i.getShort(0) & 0xffff;
+            if ((op & 0xf800) == 0xe800 || (op & 0xf800) == 0xf800 && (op & 0x7ff) != 0) return true;
+        }
+        return runsOut(f);
+    }
+
     // The low bit also occurs on pointers to odd byte offsets. Require two
     // independent literal loads followed by indexed byte reads, or a run of
     // repeated switch targets surrounding the speculative entry. Never
@@ -239,10 +263,19 @@ public class FinishRom extends GhidraScript {
                 continue;
             }
             Instruction first = getInstructionAt(a);
-            if (first==null || first.getLength()!=2) continue;
-            boolean flow=false;
-            for (var ref:getReferencesTo(a)) flow |= ref.getReferenceType().isFlow();
+            if (first==null) continue;
+            boolean flow=false, constant=false;
+            for (var ref:getReferencesTo(a)) {
+                flow |= ref.getReferenceType().isFlow() && !f.getBody().contains(ref.getFromAddress());
+                Instruction from = ref.getReferenceType().isRead() ? getInstructionAt(ref.getFromAddress()) : null;
+                constant |= from!=null && from.getLength()==2 && (from.getShort(0)&0xf800)==0x4800;
+            }
             if (flow) continue;
+            if (constant && (pc&3)==0 && f.getBody().getNumAddresses()<=4 && runsOut(f) || (first.getShort(0)&0xff00)!=0xb500 && impossible(f)) {
+                tables.add(a);
+                continue;
+            }
+            if (first.getLength()!=2) continue;
             // A pointer low half may itself decode as push. Protect real
             // prologues from byte-read heuristics, but still test the full
             // run of aligned switch destinations around the candidate.
@@ -348,6 +381,7 @@ public class FinishRom extends GhidraScript {
         logTime("tablesAndJoins", t);
         println("TABLES " + tables + " more followed");
         println("JOINED " + joined + " functions, SEPARATED " + separateEntries() + ", SHOWN " + showRegisterCalls() + " calls through a register, " + describeBios() + " of the BIOS");
+        println("BEHIND " + codeBehindJumps() + " long jumps there is code that belongs to them");
         println("BRIDGES " + bridgesForThumb() + " that ARM code enters");
         println("RENAMED " + namesOfTheirOwn() + " functions that were named after a case of a switch");
         println("TABLE DATA " + tableEntries() + " speculative Thumb entries identified");
@@ -665,18 +699,34 @@ public class FinishRom extends GhidraScript {
         boolean called = false, back = false;
         for (Reference r : getReferencesTo(f.getEntryPoint())) called |= r.getReferenceType().isCall();
         if (!called) return false;
-        for (Instruction i : currentProgram.getListing().getInstructions(f.getBody(), true)) {
+        // Wherever it goes, also into the end that it shares with another function.
+        java.util.ArrayDeque<Address> todo = new java.util.ArrayDeque<>(java.util.List.of(f.getEntryPoint()));
+        for (Instruction i : currentProgram.getListing().getInstructions(f.getBody(), true)) todo.add(i.getAddress());
+        java.util.HashSet<Address> seen = new java.util.HashSet<>();
+        while (!todo.isEmpty()) {
+            Address at = todo.remove();
+            Instruction i = getInstructionAt(at);
+            if (i == null || !seen.add(at)) continue;
+            if (seen.size() > 4000) return false;
             String text = i.toString().toLowerCase();
             if (text.startsWith("pop") || text.contains("sp!") || i.getFlowType().isCall()) return false;
             back |= text.matches("bx\\s+lr");
+            if (i.getFallThrough() != null) todo.add(i.getFallThrough());
+            for (Address to : i.getFlows()) todo.add(to);
         }
         Instruction first = getInstructionAt(f.getEntryPoint()), second = first == null ? null : first.getNext();
         return back || second != null && first.getLength() == 2 && (first.getShort(0) & 0xf800) == 0x4800 && (second.getShort(0) & 0xffff) == (0x4700 | (first.getShort(0) >> 8 & 7) << 3);
     }
 
+    /** A `bx r3` at the end of a function can also serve as the call through a register: who calls it goes on behind the call. */
+    private boolean isCalled(Function f) {
+        for (Reference r : getReferencesTo(f.getEntryPoint())) if (r.getReferenceType().isCall()) return true;
+        return false;
+    }
+
     /** Is this only the rest of another function? It gives back a stack that it never took, and one function alone "calls" it or also jumps there. */
     private Function restOf(Function f) throws Exception {
-        if (isBridge(f) || f.isThunk() || comesBack(f)) return null;
+        if (isBridge(f) || f.isThunk() || comesBack(f) || isRegisterCall(f) && isCalled(f)) return null;
         Instruction before = getInstructionBefore(f.getEntryPoint());
         if (before != null && before.getMaxAddress().next().equals(f.getEntryPoint()) && before.hasFallthrough() && getFunctionContaining(before.getAddress()) != null
             && !isRegisterCall(getFunctionContaining(before.getAddress()))) {
@@ -725,8 +775,57 @@ public class FinishRom extends GhidraScript {
             removeFunctionAt(e.getKey());
             owners.add(owner);
         }
+        // The function in front of a call through a register, which ends in it, may have been cut off where Ghidra did not know yet where its jumps go.
+        for (Function f : currentProgram.getFunctionManager().getFunctions(true)) {
+            if (!isRegisterCall(f) || !isCalled(f)) continue;
+            Instruction before = getInstructionBefore(f.getEntryPoint());
+            if (before == null || !before.getMaxAddress().next().equals(f.getEntryPoint()) || !before.hasFallthrough()) continue;
+            Function owner = getFunctionContaining(before.getAddress());
+            if (owner != null) owners.add(owner.getEntryPoint());
+        }
         for (Address a : owners) if (getFunctionAt(a) != null) CreateFunctionCmd.fixupFunctionBody(currentProgram, getFunctionAt(a), monitor);
         return rest.size();
+    }
+
+    /** A BL that counts as a long jump can still be a call: what it goes to saves the way back itself, or shares its code with others.
+     *  Then the code behind it belongs to the function too. Behind a real long jump are constants, or code that something else goes to. */
+    private int codeBehindJumps() throws Exception {
+        int found = 0;
+        for (Function f : currentProgram.getFunctionManager().getFunctions(true)) {
+            java.util.ArrayDeque<Address> todo = new java.util.ArrayDeque<>();
+            for (Instruction i : currentProgram.getListing().getInstructions(f.getBody(), true))
+                if (i.getLength() == 4 && i.getMnemonicString().equalsIgnoreCase("bl") && i.getFlowOverride() == FlowOverride.BRANCH) todo.add(i.getMaxAddress().next());
+            while (!todo.isEmpty()) {
+                Address behind = todo.remove();
+                if (f.getBody().contains(behind)) continue;
+                ghidra.program.model.address.AddressSet part = connected(f, behind);
+                if (part == null) continue;
+                f.setBody(f.getBody().union(part));
+                found++;
+                for (Instruction i : currentProgram.getListing().getInstructions(part, true))
+                    if (i.getLength() == 4 && i.getMnemonicString().equalsIgnoreCase("bl") && i.getFlowOverride() == FlowOverride.BRANCH) todo.add(i.getMaxAddress().next());
+            }
+        }
+        return found;
+    }
+
+    /** All code from here that is in no function yet, up to where it ends or goes back into this one. None: some of it is no code. */
+    private ghidra.program.model.address.AddressSet connected(Function f, Address from) throws Exception {
+        ghidra.program.model.address.AddressSet part = new ghidra.program.model.address.AddressSet();
+        java.util.ArrayDeque<Address> todo = new java.util.ArrayDeque<>(java.util.List.of(from));
+        while (!todo.isEmpty()) {
+            Address at = todo.remove();
+            if (part.contains(at) || f.getBody().contains(at)) continue;
+            Function other = getFunctionContaining(at);
+            if (other != null) { if (at.equals(from)) return null; continue; }
+            Instruction i = getInstructionAt(at);
+            if (i == null || part.getNumAddresses() > 0x4000 || getShort(at) == 0) return null;
+            for (Reference r : getReferencesTo(at)) if (r.getReferenceType().isData()) return null;
+            part.add(i.getMinAddress(), i.getMaxAddress());
+            if (i.getFallThrough() != null) todo.add(i.getFallThrough());
+            if (!i.getFlowType().isCall()) for (Address to : i.getFlows()) todo.add(to);
+        }
+        return part;
     }
 
     /** Library code written by hand has functions that begin in the middle of others and share their end. Whatever another function calls is a function of its own. */

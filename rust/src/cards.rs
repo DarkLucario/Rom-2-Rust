@@ -299,11 +299,43 @@ pub fn threads() -> usize {
 
 /// Every card that is set aside is open again, for the next `run` or `convert`. Finished cards stay finished.
 pub fn again(dest: &Path) -> Res<String> {
+    again_selected(dest, &[])
+}
+
+fn reopen(status: &mut Value, ids: &[&str]) -> Res<usize> {
+    for id in ids {
+        if state(status, id) != ASIDE {
+            return Err(format!("{id} is not set aside. No cards were reopened."));
+        }
+    }
+    let open: Vec<String> = status.as_object().into_iter().flatten()
+        .filter(|(k, v)| v["state"] == ASIDE && (ids.is_empty() || ids.contains(&k.as_str())))
+        .map(|(k, _)| k.clone()).collect();
+    for k in &open {
+        remove(status, k);
+    }
+    Ok(open.len())
+}
+
+#[test]
+fn retry_only_the_selected_blocked_cards() {
+    let mut status = json!({"a":{"state":"blocked"}, "b":{"state":"blocked"}, "c":{"state":"done"}});
+    let before = status.clone();
+    assert!(reopen(&mut status, &["a", "c"]).is_err());
+    assert!(reopen(&mut status, &["unknown"]).is_err());
+    assert_eq!(status, before);
+    assert_eq!(reopen(&mut status, &["a", "a"]).unwrap(), 1);
+    assert!(status.get("a").is_none());
+    assert_eq!(status["b"], before["b"]);
+    assert_eq!(reopen(&mut status, &[]).unwrap(), 1);
+    assert_eq!(status, json!({"c":{"state":"done"}}));
+}
+
+pub(crate) fn again_selected(dest: &Path, ids: &[&str]) -> Res<String> {
     let (_, mut status) = load(dest)?;
-    let open: Vec<String> = status.as_object().into_iter().flatten().filter(|(_, v)| v["state"] == ASIDE).map(|(k, _)| k.clone()).collect();
-    open.iter().for_each(|k| { remove(&mut status, k); });
+    let count = reopen(&mut status, ids)?;
     save(dest, &status)?;
-    Ok(format!("{} cards that were set aside are open again. Finished cards stay as they are.\n{}", open.len(), progress(dest)?))
+    Ok(format!("{count} cards that were set aside are open again. Finished cards stay as they are.\n{}", progress(dest)?))
 }
 
 /// After a change in the prepare script: the cards that it now reads differently are open again. One card may write what another reads, so both must follow
@@ -337,6 +369,61 @@ pub fn new_rules(dest: &Path) -> Res<String> {
         out.push(format!("The prepare script no longer works for {}. Their cards stay as they are.", missed.join(", ")));
     }
     Ok(out.join("\n"))
+}
+
+/// Finished cards from before the pipeline knew jumps that throw a part of the stack away. No test reached those, so the cards were done, but the port stops there. Once for each project.
+pub fn new_jumps(dest: &Path) -> Res<String> {
+    let (mut data, mut status) = load(dest)?;
+    if data["jumps"] == true || !cards(&data).iter().any(|c| rom_calls::from_rom(&data, c)) {
+        return Ok(String::new());
+    }
+    let done = cards(&data).iter().any(|c| state(&status, id(c)) == "done");
+    let names = if done { rom_calls::jumpers(&data)? } else { HashSet::new() };
+    let again = open_done(&mut status, cards(&data), &names);
+    if !again.is_empty() {
+        save(dest, &status)?;
+    }
+    data["jumps"] = true.into();
+    save_cards(dest, &data)?;
+    Ok(if again.is_empty() { String::new() } else { format!("{} finished cards have a jump that no test reached until now. They are open again: {}", again.len(), again.join(", ")) })
+}
+
+/// Finished cards with functions that take more than anybody knew then. The tests could not show that either. Once for each version of what is found out about a ROM.
+pub fn new_arguments(dest: &Path) -> Res<String> {
+    let (mut data, mut status) = load(dest)?;
+    if data["arguments"].as_u64() == Some(rom_calls::LIFTED as u64) || !cards(&data).iter().any(|c| rom_calls::from_rom(&data, c)) {
+        return Ok(String::new());
+    }
+    let done = cards(&data).iter().any(|c| state(&status, id(c)) == "done" && rom_calls::from_rom(&data, c));
+    let names = if done { rom_calls::outgrown(dest, &mut data)? } else { HashSet::new() };
+    let again = open_done(&mut status, cards(&data), &names);
+    if !again.is_empty() {
+        save(dest, &status)?;
+        // Their Rust has the old arguments, and nothing compiles while it is next to calls with the new ones.
+        let mut projects = std::collections::BTreeSet::new();
+        for cid in &again {
+            let Some(project) = data["generated"][cid]["project"].as_str().map(PathBuf::from) else { continue };
+            if crate::finish::retire(dest, &mut data, cid, &project)? { projects.insert(project); }
+        }
+        for project in projects { rom_calls::write_calls(&data, &project)?; }
+    }
+    data["arguments"] = rom_calls::LIFTED.into();
+    save_cards(dest, &data)?;
+    Ok(if again.is_empty() { String::new() } else { format!("{} finished cards were written before this was known: more arguments, or the time of a shared jump. They are open again: {}", again.len(), again.join(", ")) })
+}
+
+fn open_done(status: &mut Value, cards: &[Value], names: &HashSet<String>) -> Vec<String> {
+    let with: Vec<String> = cards.iter().filter(|c| state(status, id(c)) == "done" && strs(c, "defines").iter().any(|n| names.contains(n))).map(|c| id(c).to_owned()).collect();
+    for k in &with { remove(status, k); }
+    with
+}
+
+#[test]
+fn only_done_cards_with_such_a_jump_are_open_again() {
+    let mut status = json!({"a": {"state": "done"}, "b": {"state": "done"}, "c": {"state": "blocked"}});
+    let cards = [json!({"id": "a", "defines": ["F", "G"]}), json!({"id": "b", "defines": ["H"]}), json!({"id": "c", "defines": ["G"]})];
+    assert_eq!(open_done(&mut status, &cards, &HashSet::from(["G".to_owned()])), ["a"]);
+    assert_eq!(status, json!({"b": {"state": "done"}, "c": {"state": "blocked"}}));
 }
 
 /// After a repair inside the copy of the original, on the same lines: the cards with those lines are open again. The other cards stay as they are.

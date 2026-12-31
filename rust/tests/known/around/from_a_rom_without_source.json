@@ -6,7 +6,7 @@
   ],
   "run @work @port --models none": [
     0,
-    "TIME  Run: without a model\nTIME  recovered-c-001\nTIME    Written without a model: 12 of 12 functions. 12 of the card's 12 match now\nTIME    Done: recovered-c-001, all of it matches the original.\nTIME    done, N min\nTIME  No cards are left. This run: 1 done, 0 set aside, N hours.\nEvery card had its turn. When none is set aside any more, the last step of the pipeline is to test the whole program: see \"The last step\" in the README.\nlogic     1/1 done (matches the original), about 1,932 tokens of source\ntotal     1/1 done, 0 left, 0 blocked, 0 partially compared\n",
+    "TIME  Run: without a model\nTIME  recovered-c-001\nTIME    Written without a model: 12 of 12 functions. 12 of the card's 12 match now\nTIME    Done: recovered-c-001, all of it matches the original.\nTIME    done, N min\nTIME  Checking the whole project once.\nTIME  No cards are left. This run: 1 done, 0 set aside, N hours.\nEvery card had its turn. When none is set aside any more, the last step of the pipeline is to test the whole program: see \"The last step\" in the README.\nlogic     1/1 done (matches the original), about 1,932 tokens of source\ntotal     1/1 done, 0 left, 0 blocked, 0 partially compared\n",
     ""
   ],
   "console @port": [
@@ -25,8 +25,8 @@
     "console/cpu.rs": "9e994a4de7d6",
     "console/exec.rs": "afa89414778e",
     "console/hostclock.rs": "2926532022b4",
-    "console/interp.rs": "ba768a7dc1f6",
-    "console/mod.rs": "13b5f9c2c4d0",
+    "console/interp.rs": "196b60fa62b3",
+    "console/mod.rs": "99efb5250b82",
     "console/picture.rs": "a packed file as it is",
     "console/rtc.rs": "93f1c79472e0",
     "console/screen/blend.rs": "c699cf3a4287",
@@ -35,7 +35,7 @@
     "console/screen/mod.rs": "d737e9b51169",
     "console/screen/profile.rs": "b33bb85ff8b3",
     "console/sound.rs": "5c47055aae51",
-    "gba.rs": "e8c869e400f6",
+    "gba.rs": "0f06538024c7",
     "lib.rs": "7cb33137f265",
     "port_recovered_c_001.rs": "a5b043e94f3d",
     "rom_calls.rs": "8b0eb16e3d76"
