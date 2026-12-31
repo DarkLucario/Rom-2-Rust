@@ -153,10 +153,22 @@ fn method_pointer<'a>(node: N<'a>, of: N<'a>, expr: &str, ctx: &Ctx<'a>) -> Resu
         Some(t[open + 1..].to_owned())
     };
     let (to, from) = (class(node.plain_type()).ok_or("pointer to a method")?, class(of.plain_type()).ok_or("pointer to a method")?);
+    let ty = |n: N<'a>| types::map_cpp_type(n.plain_type(), ctx);
+    // The part stands further back: a function of its own that takes the whole and gives the part.
+    if let Some((path, false)) = known::base_path(&to, &from, ctx) {
+        let (had, wanted) = (ty(of), ty(node));
+        let n = wanted.split_once("fn(").and_then(|(_, p)| {
+            let mut depth = 0;
+            let end = p.char_indices().find(|(_, c)| { match c { '(' | '[' | '<' => depth += 1, ')' | ']' => depth -= 1, '>' if depth > 0 => depth -= 1, _ => {} } depth < 0 })?.0;
+            Some(types::split_top(&p[..end], ",").len())
+        }).ok_or("pointer to a method")?;
+        let more: String = (1..n).map(|i| format!(", __{i}")).collect();
+        let lent = if had.contains("fn(&mut ") { "&mut " } else { "&" };
+        return Ok(format!("{{ const __F: {had} = unsafe {{ {expr} }}; let __f: {wanted} = Some(|__o{more}| (__F.unwrap())({lent}__o.{}{more})); __f }}", path.join(".")));
+    }
     if !known::base_path(&to, &from, ctx).or_else(|| known::base_path(&from, &to, ctx)).is_some_and(|p| p.1) {
         return Err("pointer to a method of a part that is not at the start".into());
     }
-    let ty = |n: N<'a>| types::map_cpp_type(n.plain_type(), ctx);
     Ok(format!("unsafe {{ std::mem::transmute::<{}, {}>({expr}) }}", ty(of), ty(node)))
 }
 

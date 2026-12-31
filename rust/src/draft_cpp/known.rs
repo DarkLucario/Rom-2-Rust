@@ -256,7 +256,7 @@ impl<'a> Known<'a> {
                     let Some(rest) = line.trim_start().strip_prefix('#').and_then(|l| l.trim_start().strip_prefix("define ")) else { continue };
                     let Some((name, rest)) = rest.trim_start().split_once('(') else { continue };
                     let Some((params, body)) = rest.split_once(')') else { continue };
-                    if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_') || !body.contains("offsetof") {
+                    if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
                         continue;
                     }
                     let found = (params.split(',').map(|p| p.trim().to_owned()).collect(), body.trim().to_owned());
@@ -303,28 +303,54 @@ fn replace_word(text: &str, word: &str, by: &str) -> String {
     out + rest
 }
 
+/// What the one `offsetof` is given that `call` comes to, through as many macros as it takes.
+fn asked_offset(call: &str, ctx: &Ctx<'_>, deep: usize) -> Result<Vec<String>, String> {
+    let (name, args) = call_parts(call).ok_or("offsetof: cannot be read")?;
+    if matches!(name, "offsetof" | "__builtin_offsetof") {
+        return Ok(args.iter().map(|a| a.to_string()).collect());
+    }
+    let unclear = || format!("offsetof: written by the macro {name}");
+    // Where each name stands that is followed by `(`.
+    let calls = |text: &str| -> Vec<String> {
+        let part = |c: char| c.is_alphanumeric() || c == '_';
+        text.match_indices('(').filter_map(|(at, _)| {
+            let from = text[..at].char_indices().rev().take_while(|(_, c)| part(*c)).last()?.0;
+            Some(text[from..].to_owned())
+        }).collect()
+    };
+    let only = |text: &str| {
+        let mut found: Vec<Vec<String>> = calls(text).iter().filter(|c| c.starts_with("offsetof(") || c.starts_with("__builtin_offsetof(") || deep > 0 && c.split('(').next().is_some_and(|n| ctx.known.macro_named(n).is_some()))
+            .filter_map(|c| asked_offset(c, ctx, deep.saturating_sub(1)).ok()).collect();
+        found.dedup();
+        (found.len() == 1).then(|| found.remove(0))
+    };
+    // Given to the macro, as in `LOG("{}", offsetof(A, b))`.
+    let given = args.join(", ");
+    if given.contains("offsetof(") {
+        return only(&given).ok_or_else(unclear);
+    }
+    let (params, body) = ctx.known.macro_named(name).ok_or_else(unclear)?;
+    if params.len() != args.len() {
+        return Err(unclear());
+    }
+    let mut body = body.clone();
+    for (p, a) in params.iter().zip(&args) {
+        body = replace_word(&body, p, a);
+    }
+    only(&body).ok_or_else(unclear)
+}
+
 /// Clang's listing has only the type of an `offsetof`, so what it asks is read from the source.
 /// One offset for each step: a field of a union may be wrapped, and Rust does not look through that.
 pub fn offset_of<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<String, String> {
     let bytes = std::fs::read(node.begin.file).map_err(|_| "offsetof: its source file is missing")?;
     let from = bytes.get(node.begin.offset..).ok_or("offsetof: not in its source file")?;
     let text = String::from_utf8_lossy(&from[..from.len().min(4000)]).into_owned();
-    let (name, args) = call_parts(&text).ok_or("offsetof: cannot be read")?;
-    let written = if matches!(name, "offsetof" | "__builtin_offsetof") {
-        args.iter().map(|a| a.to_string()).collect::<Vec<_>>()
-    } else {
-        let (params, body) = ctx.known.macro_named(name).ok_or_else(|| format!("offsetof: written by the macro {name}"))?;
-        if params.len() != args.len() || body.matches("offsetof").count() != 1 {
-            return Err(format!("offsetof: written by the macro {name}"));
-        }
-        let mut body = body[body.find("offsetof").unwrap_or(0)..].to_owned();
-        for (p, a) in params.iter().zip(&args) {
-            body = replace_word(&body, p, a);
-        }
-        call_parts(&body).ok_or("offsetof: cannot be read")?.1.iter().map(|a| a.to_string()).collect()
-    };
+    let written = asked_offset(&text, ctx, 8)?;
     let [ty, path] = written.as_slice() else { return Err("offsetof: cannot be read".into()) };
-    let (mut ty, mut sum) = (ty.clone(), Vec::new());
+    // `using T = Settings;` in the function that asks.
+    let here = ctx.local_names.get(ty.trim()).cloned();
+    let (mut ty, mut sum) = (here.unwrap_or_else(|| ty.clone()), Vec::new());
     for step in path.split('.') {
         let (field, index) = match step.trim().split_once('[') {
             Some((f, i)) => (f, Some(i.trim_end_matches(']').trim().parse::<usize>().map_err(|_| "offsetof: index is not a number")?)),

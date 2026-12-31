@@ -96,6 +96,22 @@ pub fn draft_outside<'a>(node: N<'a>, ctx: &mut Ctx<'a>) {
 
 type Fields<'a> = (Vec<(String, String)>, std::collections::HashMap<String, N<'a>>, bool);
 
+/// True for a constructor that only takes another object of its class.
+fn takes_its_own(ctor: N<'_>) -> bool {
+    let params: Vec<_> = ctor.inner().iter().filter(|p| p.kind == "ParmVarDecl").collect();
+    let class = ctor.name();
+    let Some(first) = params.first().filter(|_| params[1..].iter().all(|p| p.init)) else { return false };
+    let said = types::strip_cv(first.plain_type().trim_end_matches(['&', ' ']));
+    let short = said.split('<').next().unwrap_or(&said).rsplit("::").next().unwrap_or(&said);
+    first.plain_type().ends_with('&') && short.trim() == class.split('<').next().unwrap_or(class)
+}
+
+/// The constructor with which a class copies itself, where it does more than to copy its fields.
+fn copier<'a>(class: N<'a>) -> Option<(String, N<'a>)> {
+    known::made(class).into_iter().find(|(_, k)| k.kind == "CXXConstructorDecl" && !k.is_defaulted && takes_its_own(k) && !super::templates::is_version(k)
+        && k.inner().iter().find(|p| p.kind == "ParmVarDecl").is_some_and(|p| !p.plain_type().ends_with("&&") && types::is_const_qualified(p.plain_type())))
+}
+
 /// A copy of a field. A shared number has none in Rust, so it is read.
 fn again(place: &str, ty: &str) -> String {
     if super::keys::own_name(ty) == Some("CppAtomic") {
@@ -178,9 +194,10 @@ fn draft_class_body<'a>(node: N<'a>, rust_raw_name: &str, name: String, ctx: &mu
     let unknown = known::fields_of(node).iter().any(|(_, k)| k.init && known::own_value(k).is_none());
     let shared = !union && fields.iter().any(|(_, t)| t.contains("std::sync::atomic::Atomic"));
     let plain = own.is_empty() && !unknown && !fields.iter().any(|(_, t)| t.starts_with('[') || types::is_span(t)) && !dynamic;
-    if union || dynamic || (shared && !plain) {
+    let copies = if union { None } else { copier(node) };
+    if union || dynamic || ((shared || copies.is_some()) && !plain) {
         // Written by hand below.
-    } else if shared {
+    } else if shared || copies.is_some() {
         ctx.push("#[derive(Default)]");
     } else if (!own.is_empty() || unknown) || fields.iter().any(|(_, t)| t.starts_with('[') || types::is_span(t)) {
         ctx.push("#[derive(Clone)]");
@@ -202,7 +219,13 @@ fn draft_class_body<'a>(node: N<'a>, rust_raw_name: &str, name: String, ctx: &mu
     }
     ctx.push("");
 
-    if shared || dynamic {
+    if let Some((new, k)) = &copies {
+        // The class says itself how it is copied. Of a version of a template that nobody copies Clang has no body.
+        let body = k.inner().iter().any(|c| c.kind == "CompoundStmt");
+        let version = ctx.known.places.class(node.id).is_some_and(|c| c.full.contains('<'));
+        let value = if body || !version && node.kind != "ClassTemplateSpecializationDecl" { format!("Self::{new}(self)") } else { super::unwritten("a copy of a version that no file copies") };
+        ctx.push(format!("impl Clone for {name} {{ fn clone(&self) -> Self {{ {value} }} }}"));
+    } else if shared || dynamic {
         let all: Vec<String> = fields.iter().map(|(n, t)| format!("{n}: {}", again(&format!("self.{n}"), t))).collect();
         ctx.push(format!("impl Clone for {name} {{ fn clone(&self) -> Self {{ {}Self {{ {} }}{} }} }}", if dynamic { "let mut this = " } else { "" }, all.join(", "), if dynamic { "; this.cpp_tables(); this" } else { "" }));
     }
@@ -213,13 +236,12 @@ fn draft_class_body<'a>(node: N<'a>, rust_raw_name: &str, name: String, ctx: &mu
     // `derive` knows no tables of more than 32 places.
     let table = fields.iter().any(|(n, t)| n == "vptr" || t.starts_with('[') || types::is_span(t));
     if !fields.is_empty() && (union || table || dynamic || (!own.is_empty() || unknown)) {
-        if unknown {
-            let reason = "the first values of a version that no file makes";
-            for line in [format!("impl Default for {name} {{"), "    fn default() -> Self {".into(), format!("        {}", super::unwritten(reason)), "    }".into(), "}".into()] {
-                ctx.push(line);
-            }
-        } else {
-            draft_default(node, &name, &fields, &own, union, ctx);
+        let from = ctx.out.len();
+        draft_default(node, &name, &fields, &own, union, ctx);
+        // Clang only works out the first values of a version where some file makes one. Another
+        // file may, and what it wrote is taken before this.
+        if unknown && let Some(line) = ctx.out[from..].iter_mut().find(|l| l.contains("fn default() -> Self {")) {
+            *line = line.replacen("{", &format!("{{ {UNSEEN}"), 1);
         }
     }
 
@@ -435,6 +457,9 @@ fn wrap(ty: &str, value: String) -> String {
     if ty.starts_with("std::mem::ManuallyDrop<") { format!("std::mem::ManuallyDrop::new({value})") } else { value }
 }
 
+/// Stands in the first values of a version of a template that this file never makes.
+pub const UNSEEN: &str = "/* no file made one here */";
+
 /// The way to a member of an unnamed struct or union, with its type there.
 fn inside_unnamed<'a>(class: N<'a>, id: &str, ctx: &Ctx<'a>) -> Option<(String, String)> {
     fn go<'a>(record: N<'a>, id: &str, around: &[&str], ctx: &Ctx<'a>) -> Option<(String, String)> {
@@ -450,7 +475,11 @@ fn inside_unnamed<'a>(class: N<'a>, id: &str, ctx: &Ctx<'a>) -> Option<(String, 
             if !k.name().is_empty() {
                 return None;
             }
-            let of = ctx.known.records(k.plain_type()).into_iter().find(|r| !around.contains(&r.id))?;
+            // Every version of a template has its own, though all stand at one place of the file.
+            let here = types::unnamed_type(k.plain_type());
+            let mut own = record.inner().iter().copied().filter(|r| r.kind == "CXXRecordDecl" && r.complete && r.name().is_empty() && !around.contains(&r.id));
+            let own = own.find(|r| known::fields_of(r).iter().any(|(_, f)| f.id == id) || here.is_some() && known::fields_of(r).iter().any(|(_, f)| f.name().is_empty()));
+            let of = own.or_else(|| ctx.known.records(k.plain_type()).into_iter().find(|r| !around.contains(&r.id)))?;
             let (below, ty) = go(of, id, &around, ctx)?;
             Some((format!("{name}.{below}"), ty))
         })
@@ -492,6 +521,13 @@ fn draft_ctor<'a>(
     let pad = "    ".repeat(ctx.indent + 1);
     let sig = format!("{pad}pub fn {fn_name}({}) -> Self {{", params.join(", "));
     let unwritten = |reason: &str| Some(vec![sig.clone(), format!("{pad}    {}", super::unwritten(reason)), format!("{pad}}}")]);
+    // `A(const A&) = default;`: Clang only writes down what it does where a file uses it.
+    if node.is_defaulted && takes_its_own(node) && let Some(name) = params.first().and_then(|p| p.split(": ").next()) {
+        let name = name.trim_start_matches("mut ");
+        let value = if given[0].plain_type().ends_with("&&") { format!("std::mem::take(&mut *{name})") } else { format!("(*{name}).clone()") };
+        ctx.leave_fn_scope(saved);
+        return Some(vec![sig, format!("{pad}    unsafe {{ {value} }}"), format!("{pad}}}")]);
+    }
     // What uses the object itself has to wait until there is one.
     let uses_it = |v: N<'a>| crate::ast::walk(v).any(|k| k.kind == "CXXThisExpr");
     let mut late = std::collections::HashSet::new();
@@ -807,6 +843,10 @@ pub fn draft_member_call<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<String, S
                 let fixed = types::is_const_qualified(base.plain_type()) || mname.starts_with('c');
                 let far = if mname.ends_with("end") { format!(".wrapping_add({base_rs}.len())") } else { String::new() };
                 return Ok(format!("{}(&{base_rs}){}{far}", ctx.own("cpp_wide"), if fixed { "" } else { ".cast_mut()" }));
+            }
+            // What is made for the list, or moved into it, is not copied: some things have no copy.
+            if mname == "push_back" && ty.starts_with("Vec<") && let ([value], Some(from)) = (args.as_slice(), kids.get(1)) {
+                return Ok(format!("{{ let __v = {}; {base_rs}.push(__v) }}", taken(value, *from)));
             }
             if let Some(done) = super::library::idiom(&base_rs, types::is_const_qualified(base.plain_type()), &ty, mname, &args, ctx) {
                 return Ok(done);
@@ -1438,7 +1478,7 @@ pub fn draft_construct<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<String, Str
         };
     }
     let library = types::strip_cv(node.plain_type()).trim_start_matches("::").starts_with("std::");
-    if !library && let [(_, ctor), ..] = found.as_slice() && ctor.is_implicit && !known::taken_over(ctor) && let [arg] = args.as_slice() {
+    if !library && let [(_, ctor), ..] = found.as_slice() && (ctor.is_implicit || ctor.is_defaulted) && !known::taken_over(ctor) && let [arg] = args.as_slice() {
         // Only copying and moving take something and are made by the compiler.
         return Ok(taken(arg, given[0]));
     }
@@ -1672,6 +1712,16 @@ fn got<'a>(of: N<'a>, node: N<'a>, ctx: &mut Ctx<'a>) -> Option<Result<String, S
     let parts = types::parts(&ty)?;
     // `typename tuple_element<1UL, tuple<…>>::type &(…)`: some libraries say it after all.
     if let Some(i) = crate::ast::walk(node).filter_map(|k| k.refers()).find(|r| r.name() == "get").and_then(|r| r.plain_type().split_once("tuple_element<")?.1.split(|c: char| !c.is_ascii_digit()).next()?.parse::<usize>().ok()).filter(|i| *i < parts.len()) {
+        return Some(expr::draft_expr(of, ctx).map(|v| format!("{v}.{i}")));
+    }
+    // Two parts are alike: then only the source says which one it is.
+    let written = |count: usize| {
+        let bytes = std::fs::read(node.begin.file).ok()?;
+        let text = String::from_utf8_lossy(bytes.get(node.begin.offset..)?.get(..40).unwrap_or_default()).into_owned();
+        let i: usize = text.strip_prefix("std::").unwrap_or(&text).strip_prefix("get<")?.split_once('>')?.0.trim().parse().ok()?;
+        (i < count).then_some(i)
+    };
+    if parts.iter().filter(|p| **p == gives).count() > 1 && let Some(i) = written(parts.len()) {
         return Some(expr::draft_expr(of, ctx).map(|v| format!("{v}.{i}")));
     }
     let mut fits = parts.iter().enumerate().filter(|(_, p)| **p == gives);

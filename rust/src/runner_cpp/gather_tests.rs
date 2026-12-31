@@ -1596,9 +1596,13 @@ unsigned opened(unsigned n) { auto kept = std::make_shared<int>(3); const auto [
 fn owners_and_constants_run_like_the_original() {
     runs_alike(r#"
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <memory>
+#include <sstream>
 #include <string>
+#include <tuple>
 #include <type_traits>
 #include <vector>
 using u32 = std::uint32_t;
@@ -1610,5 +1614,47 @@ struct Reads { using is_reading = std::true_type; u32 at = 5; }; struct Writes {
 template <class A> u32 turn(A& a) { if (A::is_reading::value) { return a.at; } return a.at * 2; }
 u32 turned(u32 n) { Reads r; Writes w; return n + turn(r) * 100 + turn(w); }
 u32 texts(u32 n) { try { if (n % 2) throw "odd"; return 1; } catch (const char* str) { return static_cast<u32>(str[0]) + n; } }
-"#, &["owned", "listed", "turned", "texts"]);
+struct Base { virtual ~Base() = default; virtual u32 is() const { return 1; } }; struct More : Base { u32 n = 0; ~More() override { gone += 1; } u32 is() const override { return n * 3; } };
+static std::unique_ptr<Base> make(u32 n) { std::unique_ptr<More> it = std::make_unique<More>(); it->n = n; return it; }
+static std::shared_ptr<Base> share(u32 n) { auto it = std::make_shared<More>(); it->n = n; if (n > 9) return nullptr; return it; }
+u32 handed(u32 n) { gone = 0; u32 all = 0; { auto a = make(n); auto b = share(n); all = a->is() + (b ? b->is() + static_cast<u32>(b.use_count()) : 0); } return all * 10 + gone; }
+struct No {}; struct In {}; template <class T> struct Un { T v; Un(T a) : v(a) {} };
+template <class T, class E> struct Hold { template <class... A> constexpr Hold(In, A&&... a) : val{std::forward<A>(a)...}, has{true} {} template <class... A> constexpr explicit Hold(No, A&&... a) : bad{std::forward<A>(a)...}, has{false} {} ~Hold() {} union { T val; Un<E> bad; }; bool has; };
+struct Pair { u32 a; u32 b; }; struct Code { u32 raw; };
+u32 holding(u32 n) { Hold<u32, Code> a(In{}, n + 1); Hold<Pair, Code> b(In{}, Pair{n, 5}); Hold<Pair, Code> c(No{}, Code{n * 7}); Hold<u32, Code> d(No{}, Code{n * 9}); return a.val + b.val.a * 3 + b.val.b + c.bad.v.raw + d.bad.v.raw + a.has * 1000 + c.has * 5000; }
+struct Left { u32 x = 1; virtual ~Left() = default; }; struct Right { u32 y = 2; u32 add(u32 a, u32 b) { return y + a * b; } }; struct Both : Left, Right { u32 z = 3; };
+u32 called(u32 n) { u32 (Both::*f)(u32, u32) = &Right::add; Both o; o.y = n; return (o.*f)(n, 3) + o.x; }
+#define INDEX(field) (offsetof(Regs, field) / sizeof(u32))
+#define MASK(base, bits) (((1ULL << bits) - 1) << (INDEX(base) & 0x3f))
+#define ONE(base) MASK(base, 1)
+#define PART(x) static_cast<u32>(offsetof(T, x)), static_cast<u32>(sizeof(x))
+struct Regs { u32 a; u32 b[3]; struct { u32 c; u32 d; } in; };
+static u32 two(u32 a, u32 b) { return a * 100 + b; }
+u32 places(u32 n) { using T = Regs; return n + static_cast<u32>(ONE(in.d) + MASK(b[2], 2)) + two(static_cast<u32>(offsetof(T, in)), 1); }
+struct Keeper { std::vector<std::unique_ptr<Thing>> all; std::vector<std::string> names; u32 n; Keeper(u32 n) : n(n) { for (u32 i = 0; i < 3; ++i) all.push_back(std::make_unique<Thing>(Thing{this->n + i})); auto one = std::make_unique<Thing>(Thing{9}); all.push_back(std::move(one)); all.push_back(nullptr); std::string s = "ab"; names.push_back(s); s += "c"; names.push_back(std::move(s)); names.push_back(names[0]); } };
+u32 pushed(u32 n) { Keeper k(n); u32 all = 0; for (auto& t : k.all) all = all * 3 + (t ? t->n : 5); for (auto& s : k.names) all = all * 7 + static_cast<u32>(s.size()); return all; }
+template <class T, bool ranged> struct Set { Set() = default; explicit Set(T v) requires(!ranged) : value{v}, first{v} {} virtual ~Set() = default; virtual u32 get() const { return static_cast<u32>(value) + static_cast<u32>(first); } T value{}; T first{}; std::string label{}; }; struct All { Set<u32, false> a{4}; Set<bool, false> b{true}; };
+u32 settings(u32 n) { All all; all.a.value = n; return all.a.get() * 10 + all.b.get(); }
+struct Op { enum class Kind : u32 { One, Two, Three }; };
+u32 labels(u32 n) { switch (static_cast<Op::Kind>(n % 4)) { using Kind = Op::Kind; case Kind::One: return 5; case Kind::Two: { return 6 * n; } case Kind::Three: return 7; default: return n; } }
+u32 alike(u32 n) { std::vector<std::tuple<bool, u32, u32>> all{{true, n, 5}, {false, 2, n}}; u32 sum = 0; for (const auto& m : all) sum = sum * 10 + std::get<1>(m) * 2 + std::get<2>(m) + std::get<0>(m); return sum; }
+u32 rests(u32 n) { std::stringstream in; in << "ab " << n << "\\nx"; in.get(); std::string s(std::istreambuf_iterator<char>(in), {}); u32 h = 0; for (char c : s) h = h * 31 + static_cast<u32>(c); return h * 10 + static_cast<u32>(s.size()); }
+static u32 copies = 0;
+struct Counted { u32 n; Counted(u32 n) : n(n) {} Counted(const Counted& o) : n(o.n + 1) { ++copies; } Counted& operator=(const Counted&) = default; };
+struct Wraps { Counted c{3}; std::vector<u32> v; Wraps() = default; Wraps(const Wraps&) = default; Wraps(Wraps&&) = default; };
+template <class T> struct Slot { union { T val; u32 none; }; bool has; Slot() : none(0), has(false) {} Slot(const T& v) : val(v), has(true) {} Slot(const Slot& o) : none(0), has(false) { if (o.has) { new (&val) T(o.val); has = true; } } ~Slot() { if (has) val.~T(); } };
+template <class T> struct Around : Slot<T> { using Slot<T>::Slot; Around() = default; Around(const Around&) = default; }; struct Holder { Around<std::shared_ptr<Thing>> a; u32 n = 0; };
+u32 copied(u32 n) { copies = 0; Wraps w; w.v.push_back(n); Wraps x = w; std::vector<Wraps> all; all.push_back(x); auto t = std::make_shared<Thing>(Thing{n}); Holder h; { Holder g{Around<std::shared_ptr<Thing>>(t), 1}; Holder i = g; h.n = static_cast<u32>(t.use_count()) + i.a.val->n; } return all[0].c.n * 1000 + copies * 100 + h.n * 10 + static_cast<u32>(t.use_count()); }
+"#, &["owned", "listed", "turned", "texts", "handed", "holding", "called", "places", "pushed", "settings", "labels", "alike", "rests", "copied"]);
+}
+
+#[test]
+fn a_copy_of_its_own_comes_before_an_older_one() {
+    let mut parts = Parts::default();
+    parts.add("#[repr(C)]\n#[derive(Clone, Default)]\npub struct Slot_int {\n    pub a: u32,\n}\n");
+    parts.add("impl Clone for Slot_int { fn clone(&self) -> Self { unimplemented!(\"{}\", \"not translated yet: x\") } }\n");
+    parts.add("impl Clone for Slot_int { fn clone(&self) -> Self { Self::new_1(self) } }\n");
+    parts.settle();
+    let text = parts.lines().collect::<Vec<_>>().join("\n");
+    assert!(text.contains("#[derive(Default)]") && text.contains("new_1") && !text.contains("not translated"), "{text}");
 }

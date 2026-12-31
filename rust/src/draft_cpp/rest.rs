@@ -69,6 +69,11 @@ pub fn free(name: &str, given: &[String], result: &str) -> Option<String> {
         ("remove", 3) if row && shared(e) && at(ty(2)) == Some(e) => "let v = (*p2).get(); let (mut i, mut to) = (p0, p0); while i != p1 { if (*i).get() != v { if to != i { std::ptr::swap(to, i); } to = to.wrapping_add(1); } i = i.wrapping_add(1); } to".into(),
         ("transform", 4) if row && at(ty(2)).is_some() => format!("let (mut i, mut to) = (p0, p2); while i != p1 {{ *to = {}; i = i.wrapping_add(1); to = to.wrapping_add(1); }} to", asks(3, "i")?),
         ("transform", 5) if row && at(ty(2)).is_some() && at(ty(3)).is_some() => format!("let (mut i, mut j, mut to) = (p0, p2, p3); while i != p1 {{ *to = {}; i = i.wrapping_add(1); j = j.wrapping_add(1); to = to.wrapping_add(1); }} to", asks(4, "i, j")?),
+        // How far it goes stands in a type of the library that is only a number.
+        ("next" | "prev", 2) if super::keys::place(ty(0)).is_some() && ty(1).contains("iterator_traits_") => format!("p0.by({}(p1 as i64))", if name == "prev" { "-" } else { "" }),
+        // `bits[i]` of the program's own: it says itself whether it is set.
+        ("exchange", 2) if e == "bool" && result == "bool" && at(ty(1)).is_some_and(|t| t.starts_with("crate::cpp::") && !t.contains("::library::") && !t.contains("::cpp_own::")) => "let new = (*p1).op_to_bool(); std::ptr::replace(p0, new)".into(),
+        ("operator|", 2) if ty(0) == "i32" && ty(1) == "i32" && result == "i32" => "p0 | p1".into(),
         ("clamp", 3) if ty(0) == ty(1) && ty(1) == ty(2) && e.contains("CppTime<") => "if *p0 < *p1 { p1 } else if *p2 < *p0 { p2 } else { p0 }".into(),
         ("operator<=>", 2) if e.strip_prefix("Option<").and_then(|t| t.strip_suffix('>')) == at(ty(1)) && result == "f32" => "(*p0).partial_cmp(&Some((*p1).clone())).map_or(f32::NAN, |o| o as i8 as f32)".into(),
         // `ar & x` where the saving and the loading stand apart.
@@ -89,6 +94,8 @@ pub fn method(owner: &str, name: &str, given: &[String], result: &str) -> Option
         ("String", "assign", 3) if at(ty(1)) == Some("i8") => "let more = std::slice::from_raw_parts(p1.cast::<u8>(), p2 as usize).to_vec(); *p0 = String::from_utf8_unchecked(more); p0".into(),
         ("String", "erase", 3) if at(ty(1)) == Some("i8") && ty(1) == ty(2) => format!("let v = (*p0).as_mut_vec(); let from = p1.cast::<u8>().offset_from(v.as_ptr()) as usize; let to = p2.cast::<u8>().offset_from(v.as_ptr()) as usize; v.drain(from..to); v.as_mut_ptr().wrapping_add(from) as {result}"),
         ("String", "replace", 5) if ty(4) == "i8" => "let v = (*p0).as_mut_vec(); let from = p1 as usize; let to = from + (v.len() - from).min(p2 as usize); v.splice(from..to, std::iter::repeat_n(p4 as u8, p3 as usize)); p0".into(),
+        // Nothing here makes one from a pattern, so there only are those without one.
+        (o, "empty", 1) if o.ends_with("boost_basic_regex_char") => "let _ = p0; true".into(),
         ("String", "shrink_to_fit", 1) => "(*p0).shrink_to_fit();".into(),
         (_, "cbegin", 1) if owner.starts_with("*const [") || owner.starts_with("*mut [") => format!("(*p0).cast::<{}>()", at(result)?),
         (_, "cend", 1) if owner.starts_with("*const [") || owner.starts_with("*mut [") => format!("(*p0).cast::<{}>().wrapping_add((*p0).len())", at(result)?),
@@ -100,6 +107,12 @@ pub fn method(owner: &str, name: &str, given: &[String], result: &str) -> Option
         (_, _, 1) if own == Some("CppHeld") && result == "bool" => "!(*p0).get().is_null()".into(),
         (_, "release", 1) if own == Some("CppHeld") => "(*p0).release()".into(),
         (_, "reset", _) if own == Some("CppHeld") => format!("(*p0).reset({});", if n == 2 { "p1" } else { "std::ptr::null_mut()" }),
+        (_, "operator->", 1) if owner.starts_with("Option<") && at(result).is_some_and(|r| owner[7..].strip_suffix('>') == Some(r)) => "(*p0).as_mut().unwrap()".into(),
+        (_, "emplace_back", 2) if owner.starts_with("Vec<") && owner.contains("CppBits<") && matches!(ty(1), "i32" | "u32" | "u64") => {
+            let words = owner.trim_end_matches('>').rsplit(',').next()?.trim();
+            format!("let mut bits = [0u64; {words}]; bits[0] = p1 as u64; (*p0).push(CppBits(bits)); (*p0).last_mut().unwrap()")
+        }
+        (_, "insert", 3) if owner.starts_with("std::collections::VecDeque<") && ty(1).contains("CppDequeAt<") && ty(2).starts_with("Vec<") => "let mut i = p1.index(); for a in p2 { (*p0).insert(i, a); i += 1; } p1".into(),
         (_, "operator-", 1) if own == Some("CppTime") => "CppTime(-(*p0).0)".into(),
         (_, "operator->" | "get", 1) if matches!(own, Some("CppShared" | "CppUnique")) => "(*p0).get()".into(),
         (_, "operator=", 2) if own == Some("CppUnique") && ty(1) == owner => "*p0 = p1; p0".into(),
@@ -141,6 +154,8 @@ mod tests {
             ("erase", "String", &["*mut String", "*const i8", "*const i8"], "*mut i8", "let mut a = String::from(\"hello\"); let p = a.as_ptr().cast::<i8>(); F(&mut a, p.add(1), p.add(3)); assert_eq!(a, \"hlo\");"),
             ("replace", "String", &["*mut String", "u64", "u64", "u64", "i8"], "*mut String", "let mut a = String::from(\"hello\"); F(&mut a, 1, 2, 4, 45); assert_eq!(a, \"h----lo\");"),
             ("assign", "String", &["*mut String", "*const i8", "u64"], "*mut String", "let mut a = String::from(\"x\"); F(&mut a, b\"abc\".as_ptr().cast(), 2); assert_eq!(a, \"ab\");"),
+            ("operator->", "Option<u32>", &["*mut Option<u32>"], "*mut u32", "let mut a = Some(4u32); *F(&mut a) = 5; assert_eq!(a, Some(5));"),
+            ("operator|", "", &["i32", "i32"], "i32", "assert_eq!(F(5, 8), 13);"),
             ("cbegin", "*const [u16]", &["*mut *const [u16]"], "*const u16", "let a = [1u16, 2]; let mut p: *const [u16] = &a; assert_eq!(F(&mut p), a.as_ptr());"),
             ("cend", "*const [u16]", &["*mut *const [u16]"], "*const u16", "let a = [1u16, 2]; let mut p: *const [u16] = &a; assert_eq!(F(&mut p), a.as_ptr().add(2));"),
         ];

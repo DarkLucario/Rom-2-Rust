@@ -196,6 +196,14 @@ pub fn made(ty: &str, given: &[String]) -> Option<String> {
     if super::keys::own_name(ty) == Some("CppHeld") && given.len() == 2 {
         return Some("CppHeld::new(p0, p1)".into());
     }
+    // A place in a stream, and all that is left from there on.
+    let reads = |t: &str| t.ends_with("::CppReads") || t == "CppReads";
+    match given {
+        [stream] if reads(ty) && stream.ends_with("CppStream") => return Some("CppReads((&raw const *p0).cast_mut())".into()),
+        [from, to] if reads(from) && reads(to) && ty == "String" => return Some("let _ = p1; String::from_utf8_unchecked(p0.rest())".into()),
+        [from, to] if reads(from) && reads(to) && ty == "Vec<u8>" => return Some("let _ = p1; p0.rest()".into()),
+        _ => {}
+    }
     // The letters between two places.
     if let ("String", [from, to]) = (ty, given) && let (Some("i8" | "u8"), Some("i8" | "u8")) = (at(from), at(to)) {
         return Some("let (a, b) = (p0 as *const u8, p1 as *const u8); String::from_utf8_unchecked(std::slice::from_raw_parts(a, b.offset_from(a) as usize).to_vec())".into());
