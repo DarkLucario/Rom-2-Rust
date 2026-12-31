@@ -315,12 +315,33 @@ fn difference(a: &Path, b: &Path, wav: bool) -> Res<Option<usize>> {
     }
 }
 
+/// How many bytes of the fast memory differ only where the original's stack was (1), or where a function there has put registers aside (2). A port keeps
+/// those in its own variables. Or the first byte that differs anywhere else. None: it is not known what the stack was. `headless/gba/watch.h` decides it, from
+/// the original alone.
+fn stack_only(a: &Path, b: &Path, n: usize) -> Option<Result<[usize; 2], usize>> {
+    let (left, right) = (fs::read(a.join(format!("{n:06}.iwram.bin"))).ok()?, fs::read(b.join(format!("{n:06}.iwram.bin"))).ok()?);
+    let kind = fs::read(a.join(format!("{n:06}.leftover.bin"))).ok()?;
+    if left.len() != right.len() || left.len() != kind.len() { return None; }
+    let mut count = [0; 2];
+    for (at, kind) in kind.into_iter().enumerate().filter(|x| left[x.0] != right[x.0]) {
+        match kind { 1 | 2 => count[kind as usize - 1] += 1, _ => return Some(Err(at)) }
+    }
+    Some(Ok(count))
+}
+
 fn checkpoint(check: &mut Check, a: &Path, b: &Path, n: usize, save: bool) {
     for bank in BANKS {
         let name = format!("{n:06}.{bank}.bin");
         match difference(&a.join(&name), &b.join(&name), false) {
             Ok(None) => (),
-            Ok(Some(at)) => {
+            Ok(Some(mut at)) => {
+                let stack = (bank == "iwram").then(|| stack_only(a, b, n)).flatten();
+                if let Some(Err(real)) = stack { at = real; }
+                if let Some(Ok([left, aside])) = stack {
+                    let bytes = |n: usize| if n == 1 { "1 byte".into() } else { format!("{n} bytes") };
+                    check.issues.push(format!("Frame {n}: iwram differs only in the original's stack, which does not count as a failure: {} left below the stack pointer, {} of registers put aside", bytes(left), bytes(aside)));
+                    continue;
+                }
                 use std::io::{Seek, SeekFrom};
                 let byte = |dir: &Path| {
                     let mut value = [0u8];
@@ -567,7 +588,7 @@ fn replay(
     };
     let mut original = cmd!["emulate"];
     original.extend(args(&a, "original", frames, &at));
-    original.extend(cmd!["--writes", "1"]);
+    original.extend(cmd!["--writes", "1", "--raw-sound"]);
     if reference.is_none() {
         step(root, exe, "Play the original", original, &p.folder)?;
     }
@@ -660,7 +681,7 @@ fn replay(
             Ok(None) => (),
             Ok(Some(byte)) => {
                 // The first picture starts partway into scanline 126.
-                let elapsed = ((byte / 4) as u64 / 4 * 2 + 1) * 1024;
+                let elapsed = (byte / 4) as u64 / 2 * 1024;
                 let frame = 1 + elapsed.saturating_sub(40999).div_ceil(280896) as usize;
                 check.fail(
                     frame.min(frames),
@@ -1228,6 +1249,34 @@ mod tests {
         assert_eq!(check.first, Some(10));
         assert!(check.issues[0].contains("iwram first differs at byte 0x1"));
         assert!(check.issues[1].contains("sav"));
+    }
+
+    #[test]
+    fn what_a_stack_leaves_behind_is_listed_and_does_not_fail() {
+        let t = tempfile::tempdir().unwrap();
+        let (a, b) = (t.path().join("a"), t.path().join("b"));
+        for (d, iwram) in [(&a, [1, 2, 3, 4, 5]), (&b, [1, 9, 9, 4, 5])] {
+            fs::create_dir(d).unwrap();
+            for bank in BANKS {
+                fs::write(d.join(format!("000010.{bank}.bin")), if bank == "iwram" { iwram } else { [0; 5] }).unwrap()
+            }
+        }
+        let run = |left: Option<&[u8]>| {
+            let file = a.join("000010.leftover.bin");
+            let _ = fs::remove_file(&file);
+            if let Some(x) = left { fs::write(&file, x).unwrap(); }
+            let mut check = Check::default();
+            checkpoint(&mut check, &a, &b, 10, false);
+            check
+        };
+        let good = run(Some(&[0, 1, 2, 0, 0]));
+        assert!(good.first.is_none(), "{:?}", good.issues);
+        assert!(good.issues[0].contains("1 byte left") && good.issues[0].contains("1 byte of registers"), "{:?}", good.issues);
+        // Anything else fails: another byte, another bank, no list, or a list of another length.
+        assert!(run(Some(&[0, 1, 0, 0, 0])).issues.iter().any(|x| x.contains("iwram first differs at byte 0x2")));
+        for left in [None, Some(&[0, 1, 2][..])] { assert_eq!(run(left).first, Some(10)); }
+        fs::write(b.join("000010.ewram.bin"), [0, 7, 0, 0, 0]).unwrap();
+        assert_eq!(run(Some(&[0, 1, 2, 0, 0])).first, Some(10));
     }
 
     #[test]

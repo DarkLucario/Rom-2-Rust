@@ -508,7 +508,7 @@ pub(crate) fn recover(binary: &Path, out: &Path, minutes: u64, previous: Option<
         cmd.extend(cmd!["-postScript", "ExportPseudoC.java", &target]);
         cmd.extend(is_rom.then(|| "rom".into()));
         cmd.extend(cmd!["-deleteProject", "-analysisTimeoutPerFile", (minutes * 60).to_string()]);
-        leash::output(&cmd, &std::env::current_dir().map_err(said)?, minutes * 90)?.text
+        ghidra::start(&cmd, minutes, &|| ghidra::unmade(tmp, "split"))?.text
     };
     drop(folder);
     if !target.is_file() || !done.contains("EXPORTED") {

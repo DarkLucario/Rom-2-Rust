@@ -103,6 +103,93 @@ fn arm7_fetch_bus_refill_and_internal_cycles() {
 }
 
 #[test]
+fn the_cartridge_reads_ahead_while_an_instruction_waits() {
+    // ldrh r0,[r0] from the slow memory: one of 2 or 3 cycles to fetch it, 3 for the data, 1 inside.
+    let took = |control: u32| {
+        let mut m = gba::Gba::new(vec![0; 0x400], 0x0800_0000, |_| None);
+        m.beside = Some(Box::new(StubBeside(false)));
+        m.set_raw(0x0400_0212, 0xd00);
+        m.set_raw(0x0400_0204, control);
+        m.arm7_step(0x0800_0000, true, 0x8800, 0);
+        m.load16(0x0200_0000u32);
+        m.clock.get()
+    };
+    assert_eq!(took(0x0014), 2 + 3 + 1 + 2, "the next instruction is not in a row any more");
+    assert_eq!(took(0x4014), 2, "it was read meanwhile");
+}
+
+#[test]
+fn something_can_happen_between_the_halves_of_a_long_call() {
+    struct When(std::sync::Arc<std::sync::Mutex<Vec<u64>>>);
+    impl gba::Beside for When {
+        fn read(&self, _: &gba::Gba, _: u32) -> Option<u32> { None }
+        fn written(&mut self, _: &mut gba::Gba, _: u32, _: u32, _: u32) {}
+        fn turn(&mut self, m: &mut gba::Gba, _: bool) { self.0.lock().unwrap().push(m.clock.get()); m.next = u64::MAX; }
+        fn begin(&mut self, _: &mut gba::Gba) {}
+        fn interrupt(&mut self, _: &mut gba::Gba) -> u16 { 0 }
+        fn served(&mut self, _: &mut gba::Gba, _: u16) {}
+        fn save_in(&mut self, _: &[u8]) {}
+        fn save_out(&mut self) -> u32 { 0 }
+    }
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut m = gba::Gba::new(vec![0; 0x400], 0x0800_0000, |_| None);
+    m.beside = Some(Box::new(When(seen.clone())));
+    m.next = 1;
+    m.arm7_step(0x0800_0000, true, 0xf000, 0);
+    assert_eq!((seen.lock().unwrap().clone(), m.clock.get()), (vec![3], 6));
+    m.arm7_step(0x0800_0100, true, 0x46c0, 0);
+    assert_eq!(m.clock.get(), 6 + 8 + 3);
+}
+
+#[test]
+fn restored_registers_that_nobody_uses_take_their_time() {
+    let mut m = gba::Gba::new(vec![0; 0x400], 0x0800_0000, |_| None);
+    m.beside = Some(Box::new(StubBeside(false)));
+    m.arm7_step(0x0300_0000, false, 0xe8bd_0030, 0); // ldmfd sp!,{r4,r5}
+    m.arm7_step(0x0300_0004, false, 0xe1a0_0000, 0);
+    assert_eq!(m.clock.get(), 1 + 3 + 1);
+}
+
+#[test]
+fn a_copy_at_once_starts_three_cycles_after_its_instruction() {
+    let mut m = gba::Gba::new(vec![0; 0x400], 0x0800_0000, |_| None);
+    m.beside = Some(Box::new(StubBeside(false)));
+    m.store32(0x0200_0000u32, 77u32);
+    m.store32(0x0400_00d4u32, 0x0200_0000u32);
+    m.store32(0x0400_00d8u32, 0x0300_0100u32);
+    m.clock.set(0);
+    m.arm7_step(0x0300_0000, true, 0x6081, 0);
+    m.store32(0x0400_00dcu32, 0x8400_0001u32);
+    m.arm7_step(0x0300_0002, true, 0x46c0, 0); // after two cycles: this one still runs first
+    assert_eq!(m.raw(0x0300_0100), 0);
+    m.arm7_step(0x0300_0004, true, 0x46c0, 0);
+    assert_eq!(m.raw(0x0300_0100), 77);
+}
+
+/// The table of a copied function has addresses in the cartridge, so it goes on there, with the time of the cartridge.
+#[test]
+fn a_table_of_jumps_leaves_the_copy() {
+    fn jumps(m: &mut gba::Gba, _: &[u32]) -> u64 {
+        m.arm7_step(0x0800_1200, true, 0x6800, 0);
+        m.load32(0x0800_0040u32);
+        m.arm7_step(0x0800_1202, true, 0x4687, 0);
+        m.arm7_step(0x0800_1220, true, 0x46c0, 0);
+        let before = m.clock.get();
+        m.arm7_step(0x0800_1222, true, 0x46c0, 0);
+        m.clock.get() - before
+    }
+    fn ported(a: u32) -> Option<gba::Ported> { (a == 0x0800_1200).then_some(jumps) }
+    let mut rom = vec![0u8; 0x2000];
+    rom[0x40..0x44].copy_from_slice(&0x0800_1220u32.to_le_bytes());
+    let code: Vec<u8> = (0..40u8).map(|i| i.wrapping_mul(5).wrapping_add(1)).collect();
+    rom[0x1200..0x1228].copy_from_slice(&code);
+    let mut m = gba::Gba::new(rom, 0x0800_0000, ported);
+    m.beside = Some(Box::new(StubBeside(false)));
+    for (i, b) in code.iter().enumerate() { m.set8(0x0300_7d38u32 + i as u32, *b as u32); }
+    assert_eq!(m.call(0x0300_7d39u32, &[]), 3);
+}
+
+#[test]
 fn interrupt_dispatches_to_dma_copied_handler_and_restores_stack() {
     fn handler(m: &mut gba::Gba, _: &[u32]) -> u64 {
         m.store32(0x0200_0000u32, m.sp);
@@ -656,6 +743,31 @@ fn indirect_call_preserves_outer_kept_registers() {
     assert_eq!(m.kept[5], 0x0300_0be2, "indirect call must not clobber outer kept[5]");
 }
 
+/// A function that pushes a register gives it back at its end. The slot for it was used for calls of its own in between.
+/// In Metroid Fusion a menu got 1 instead of 0 from such a register and closed too early.
+#[test]
+fn a_pushed_register_comes_back_from_a_call() {
+    fn callee(m: &mut gba::Gba, _: &[u32]) -> u64 {
+        for r in 4..12 { m.kept[r] = 100 + r as u32; }
+        0
+    }
+    let changed = |code: Vec<u8>, thumb: fn(u32) -> Option<bool>| {
+        let mut rom = vec![0u8; 0x5000];
+        rom[0x4000..0x4000 + code.len()].copy_from_slice(&code);
+        let mut m = gba::Gba::new(rom, 0x0800_0000, |a| (a == 0x0800_4000).then_some(callee as gba::Ported));
+        m.thumb = thumb;
+        for r in 4..12 { m.kept[r] = r as u32; }
+        m.reach(m.sp, 0x0800_4000, [0u32; 13], |_| &[]);
+        (4..12).filter(|r| m.kept[*r] != *r as u32).collect::<Vec<_>>()
+    };
+    // push {r4-r6,lr}; mov r6,r9; mov r5,r8; push {r5,r6}; bl
+    assert_eq!(changed(halves(&[0xB570, 0x464E, 0x4645, 0xB460, 0xF000, 0xF800]), |_| Some(true)), [7, 10, 11]);
+    // stmdb sp!,{r4,r5,r10,lr}
+    assert_eq!(changed(0xE92D_4430u32.to_le_bytes().to_vec(), |_| Some(false)), [6, 7, 8, 9, 11]);
+    // add r6,#1; push {r4,lr}: what it changes without having pushed it is for the caller.
+    assert_eq!(changed(halves(&[0x3601, 0xB510]), |_| Some(true)), [4, 5, 6, 7, 8, 9, 10, 11]);
+}
+
 /// lsl r0,r4,#1; lsr r0,#31; bx lr: a bit of r4 that both kinds of garbage have. The port has 0 there.
 #[test]
 fn garbage_that_agrees_by_chance() {
@@ -818,11 +930,12 @@ fn timed_dma_io_write_observes_transfer_beat_without_clock_drift() {
     m.set_raw(0x0400_0212, 0x0d00);
     m.arm7_step(0x0800_0000, true, 0x6081, 0);
     let start = m.clock.get();
+    m.next = 0; // something is always due
     let (mut from, mut to) = (0x0200_0000, 0x0400_0010);
     // 2 word transfers from EWRAM (3*2=6) to IO (1) -> beat advances by 7 per transfer, +2 internal at end.
     m.copy(&mut from, &mut to, 2, 0x8500);
     assert_eq!(*writes.lock().unwrap(), [(0x0400_0010, start), (0x0400_0014, start + 7)]);
-    assert_eq!(*turns.lock().unwrap(), [start, start + 7]);
+    assert_eq!(*turns.lock().unwrap(), [start, start + 7, start + 15]); // and in the last cycle in which the bus is taken
     assert_eq!(m.clock.get(), start + 16);
 }
 
@@ -938,4 +1051,34 @@ fn lz77_uncomp_vram_advances_bios_stall_cycles() {
     m.bios(18, &[0x0800_0000, 0x0600_0000]);
     let with_prefetch = m.clock.get();
     assert!(with_prefetch < without_prefetch, "prefetch should reduce LZ77 VRAM stall ({with_prefetch} vs {without_prefetch})");
+}
+
+/// A run that stopped before a card was finished leaves its Rust behind. After a repair of the writer that is out of date.
+#[test]
+fn what_an_older_pipeline_wrote_is_made_again() {
+    let (t, card) = (tempfile::tempdir().unwrap(), json!({"id": "c-1"}));
+    let kept = t.path().join(DATA).join("compare").join("c-1");
+    std::fs::create_dir_all(&kept).unwrap();
+    std::fs::write(kept.join("stub.rs"), "").unwrap();
+    let made = |recorder: Value| json!({"rom": true, "ask": compare::ASK, "recorder": recorder});
+    assert!(crate::cards::written(t.path(), &made(json!(RECORDER)), &card));
+    assert!(!crate::cards::written(t.path(), &made(json!(RECORDER - 1)), &card));
+    assert!(!crate::cards::written(t.path(), &made(Value::Null), &card)); // from before this was noted
+}
+
+/// `bx r3` takes the lowest bit off, so the pointer that a port has then is even. In front of the function there can still be `ldr r3,[constant]; bx r3`.
+#[test]
+fn a_thumb_stub_is_followed_without_its_lowest_bit() {
+    let mut rom = vec![0; 0x100];
+    for (at, words, constant) in [(0x20, 0, 0x24), (0x32, 1, 0x38)] {
+        rom[at..at + 4].copy_from_slice(&[words, 0x4B, 0x18, 0x47]); // ldr r3,[constant]; bx r3
+        rom[constant..constant + 4].copy_from_slice(&0x0800_0081u32.to_le_bytes());
+    }
+    rom[0x40..0x44].copy_from_slice(&[0x00, 0x4B, 0x10, 0x47]); // ldr r3; bx r2: that goes elsewhere
+    let m = gba::Gba::new(rom, 0x0800_0000, |_| None);
+    for stub in [0x0800_0020, 0x0800_0032] {
+        assert_eq!(m.real(stub + 1), 0x0800_0081);
+        assert_eq!(m.real(stub), 0x0800_0081, "{stub:x}");
+    }
+    assert_eq!(m.real(0x0800_0040), 0x0800_0040);
 }

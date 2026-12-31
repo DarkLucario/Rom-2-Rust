@@ -150,6 +150,54 @@ fn a_thumb_stub_leaves_the_loaded_pointer_in_r4() {
     assert!(code.contains("0x8000301u32"), "{code}");
 }
 
+/// `f(x) { return g(x, 17); }` is as short as a bridge, but a call of it is no call of g.
+#[test]
+fn a_short_function_that_sets_an_argument_is_no_bridge() {
+    for (second, to) in [("mov r1,#17\nP|COPY|r:24:4|c:11:4", "0x08000200"), ("nop", "0x08000300")] {
+        let code = write(&format!("F|08000100|caller
+            I|08000100|08000104|bl 0x08000200
+            P|CALL|-|m:8000200:4
+            I|08000104|-|bx lr
+            BACK
+            F|08000200|short
+            I|08000200|08000202|ldr r3,[0x08000208]
+            P|COPY|r:2c:4|c:8000301:4
+            I|08000202|08000204|{second}
+            I|08000204|-|bx r3
+            P|INT_AND|r:5c:4|r:2c:4|c:fffffffe:4
+            P|BRANCHIND|-|r:5c:4
+            J|08000300
+            F|08000300|other
+            I|08000300|-|bx lr
+            BACK"), 0x08000100, false).unwrap();
+        assert!(code.contains(&format!("m.reach(sp, {to},")), "{second}: {code}");
+    }
+}
+
+/// The stub's pointer is still in r3 when another way through the function comes together with this one.
+#[test]
+fn a_thumb_stub_leaves_its_pointer_for_later_blocks() {
+    let p = program(&rows("F|08000100|caller
+        I|08000100|08000102|beq
+        P|INT_EQUAL|u:0:1|r:20:4|c:0:4
+        P|CBRANCH|-|m:8000106:4|u:0:1
+        I|08000102|08000106|bl 0x08000200
+        P|CALL|-|m:8000200:4
+        I|08000106|08000108|mov r0,r3
+        P|COPY|r:20:4|r:2c:4
+        I|08000108|-|bx lr
+        BACK
+        T|08000200|08000300
+        F|08000300|callee
+        I|08000300|-|bx lr
+        BACK")).unwrap();
+    let known = simple(&p, &[], 4);
+    let mut bytes = vec![0; 0x200];
+    bytes.extend([0, 0x4b, 0x18, 0x47, 1, 3, 0, 8]); // ldr r3,[pc]; bx r3
+    let code = lift::lift(&p, &known[&0x08000100], &known, &lift::reader(&bytes, 0x08000000)).unwrap();
+    assert!(code.contains("r3 = 0x8000301u32;"), "{code}");
+}
+
 #[test]
 fn thumb_bl_lr_continues_after_indirect_call() {
     let code = write("F|08000100|caller

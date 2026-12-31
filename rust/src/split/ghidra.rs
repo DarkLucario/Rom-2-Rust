@@ -1,7 +1,74 @@
 //! Project-local, immutable GBA import. FinishRom always starts from the same
 //! pre-recovery state so deleted functions do not survive a rule change.
 use super::*;
+use crate::batch;
 use std::fs;
+use std::time::{Duration, Instant};
+
+/// GB that Ghidra needs besides its heap: the rest of Java, and the decompiler that runs next to it.
+const BESIDE: f64 = 1.0;
+// What Java says when Windows gives it no memory. A full heap (OutOfMemoryError) is something else: waiting does not help there.
+re!(STARVED, r"insufficient memory for the Java Runtime|Could not reserve enough space|[Nn]ative memory allocation \(|errno=1455");
+
+/// GB that Ghidra can take at most, by the limits that its start script reads.
+fn need(limits: [Option<String>; 2]) -> f64 {
+    let gb = |x: String| {
+        let x = x.trim().to_ascii_uppercase();
+        let (n, unit) = x.split_at(x.find(|c: char| !c.is_ascii_digit()).unwrap_or(x.len()));
+        let part = match unit { "T" => 1024.0, "G" => 1.0, "M" => 1.0 / 1024.0, "K" => 1.0 / 1048576.0, "" => 1.0 / 1073741824.0, _ => return None };
+        n.parse::<f64>().ok().map(|n| n * part)
+    };
+    limits.into_iter().flatten().find_map(gb).unwrap_or(2.0) + BESIDE
+}
+
+/// Starts Ghidra when there is memory for it. Other programs can still take it all while Ghidra runs: then it starts once more, after `clean`.
+pub(super) fn start(cmd: &[OsString], minutes: u64, clean: &dyn Fn() -> Res<()>) -> Res<leash::Said> {
+    let folder = std::env::current_dir().map_err(err)?;
+    let limit = |name: &str| std::env::var(name).ok();
+    let need = need([limit("GHIDRA_HEADLESS_MAXMEM"), limit("GHIDRA_MAXMEM")]) + batch::ROOM;
+    patient(need, Duration::from_secs(1800), Duration::from_secs(5), &|| [batch::free_memory(), batch::free_promise()], &|| leash::output(cmd, &folder, minutes * 90), clean)
+}
+
+fn patient(need: f64, most: Duration, pause: Duration, free: &dyn Fn() -> [f64; 2], run: &dyn Fn() -> Res<leash::Said>, clean: &dyn Fn() -> Res<()>) -> Res<leash::Said> {
+    let mut again = true;
+    loop {
+        let (began, mut told) = (Instant::now(), false);
+        loop {
+            let [now, promise] = free();
+            if now >= need && promise >= need {
+                break;
+            }
+            if began.elapsed() >= most {
+                return Err(format!("Too little memory is free for Ghidra: it needs {need:.1} GB, {now:.1} GB are free, and Windows can still give out {promise:.1} GB. Close other programs and start the same command again."));
+            }
+            if !std::mem::replace(&mut told, true) {
+                println!("  Only {:.1} GB of memory is free. Ghidra waits for {need:.1} GB.", now.min(promise));
+            }
+            std::thread::sleep(pause);
+        }
+        let done = run()?;
+        if !STARVED.is_match(&done.text) {
+            return Ok(done);
+        }
+        if !std::mem::replace(&mut again, false) {
+            return Err("Ghidra ended twice because other programs took the memory. Close some of them and start the same command again.".into());
+        }
+        println!("  Ghidra ended because other programs took the memory. It starts once more.");
+        clean()?;
+    }
+}
+
+/// Takes away what an import that broke off left of its project.
+pub(super) fn unmade(folder: &Path, name: &str) -> Res<()> {
+    for ending in ["gpr", "rep", "lock", "lock~"] {
+        let path = folder.join(format!("{name}.{ending}"));
+        let done = if path.is_dir() { fs::remove_dir_all(&path) } else { fs::remove_file(&path) };
+        if let Err(e) = done && e.kind() != std::io::ErrorKind::NotFound {
+            return Err(format!("{}: {e}", path.display()));
+        }
+    }
+    Ok(())
+}
 
 pub(crate) fn installation(root: &Path) -> Res<String> {
     let file = common::tools(root).join("ghidra/Ghidra/application.properties");
@@ -62,7 +129,7 @@ fn import(
     ];
     cmd.extend(before.iter().map(OsString::from));
     cmd.extend(cmd!["-analysisTimeoutPerFile", (minutes * 60).to_string()]);
-    let run = leash::output(&cmd, &std::env::current_dir().map_err(err)?, minutes * 90)?;
+    let run = start(&cmd, minutes, &|| unmade(folder, "base"))?;
     if run.code != 0
         || !run.text.contains("PREPARED ")
         || !folder.join("base.gpr").is_file()
@@ -181,7 +248,7 @@ impl Replay<'_> {
                 "rom",
                 cache.unwrap_or(Path::new("NONE"))
             ];
-            let run = leash::output(&cmd, &std::env::current_dir().map_err(err)?, minutes * 90)?;
+            let run = start(&cmd, minutes, &|| Ok(()))?;
             if run.code != 0
                 || !run.text.contains("RENAMED ")
                 || !run.text.contains("EXPORTED ")
@@ -353,6 +420,57 @@ fn cold_and_incremental_exports_match() {
             );
         }
     }
+}
+
+#[test]
+fn ghidra_waits_for_memory_and_starts_once_more() {
+    use std::cell::Cell;
+    let some = |x: &str| Some(x.to_owned());
+    assert_eq!(need([None, None]), 3.0);
+    assert_eq!(need([some("6G"), some("4g")]), 7.0);
+    assert_eq!(need([None, some("4096m")]), 5.0);
+    assert_eq!(need([some("much"), None]), 3.0);
+
+    let ms = Duration::from_millis;
+    let (asked, runs, cleaned) = (Cell::new(0), Cell::new(0), Cell::new(0));
+    let count = |c: &Cell<i32>| { c.set(c.get() + 1); c.get() };
+    let dead = "# There is insufficient memory for the Java Runtime Environment to continue.";
+    let said = |code, text: &str| Ok(leash::Said { code, text: text.into() });
+    let clean = || { count(&cleaned); Ok(()) };
+    let reset = || for c in [&asked, &runs, &cleaned] { c.set(0) };
+
+    // Both kinds of memory must be there before it starts.
+    let free = || match count(&asked) { 1 => [1.0, 9.0], 2 => [9.0, 1.0], _ => [9.0, 9.0] };
+    assert_eq!(patient(5.0, ms(5000), ms(1), &free, &|| { count(&runs); said(0, "EXPORTED") }, &clean).unwrap().text, "EXPORTED");
+    assert_eq!((asked.get(), runs.get(), cleaned.get()), (3, 1, 0));
+    // It does not start at all without it.
+    reset();
+    let e = patient(5.0, ms(5), ms(1), &|| [1.0, 9.0], &|| { count(&runs); said(0, "") }, &clean).err().unwrap();
+    assert!(e.contains("needs 5.0 GB, 1.0 GB are free"), "{e}");
+    assert_eq!(runs.get(), 0);
+    // The memory went away while it ran: once more, and only once.
+    let plenty = || [9.0, 9.0];
+    let done = patient(5.0, ms(5), ms(1), &plenty, &|| if count(&runs) == 1 { said(1, dead) } else { said(0, "EXPORTED") }, &clean).unwrap();
+    assert_eq!((done.code, runs.get(), cleaned.get()), (0, 2, 1));
+    reset();
+    assert!(patient(5.0, ms(5), ms(1), &plenty, &|| { count(&runs); said(1, dead) }, &clean).err().unwrap().contains("ended twice"));
+    assert_eq!(runs.get(), 2);
+    // Other failures, a full heap among them, are for the caller.
+    reset();
+    assert_eq!(patient(5.0, ms(5), ms(1), &plenty, &|| { count(&runs); said(1, "java.lang.OutOfMemoryError") }, &clean).unwrap().code, 1);
+    assert_eq!((runs.get(), cleaned.get()), (1, 0));
+}
+
+#[test]
+fn a_broken_import_leaves_nothing_behind() {
+    let t = tempfile::tempdir().unwrap();
+    let file = |x: &str| t.path().join(x);
+    fs::create_dir_all(file("base.rep/idata")).unwrap();
+    for x in ["base.gpr", "base.lock", "base.rep/idata/a", "probe.rom"] { fs::write(file(x), "").unwrap() }
+    unmade(t.path(), "base").unwrap();
+    unmade(t.path(), "base").unwrap();
+    let left: Vec<_> = fs::read_dir(t.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(left, ["probe.rom"]);
 }
 
 #[test]
