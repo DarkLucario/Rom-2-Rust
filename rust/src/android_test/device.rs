@@ -225,6 +225,8 @@ impl Events {
     pub fn parse(text: &str) -> Events { Events(text.lines().filter(|l| !l.is_empty()).map(|l| l.split('\t').map(str::to_owned).collect()).collect()) }
     pub fn count(&self, what: &str) -> usize { self.0.iter().filter(|e| e[0] == what).count() }
     pub fn last(&self, what: &str) -> Option<&Vec<String>> { self.0.iter().rfind(|e| e[0] == what) }
+    /// Whether the app paused once more than in `before`. On a busy PC, Android can pause an app while it is still starting it.
+    pub fn paused_since(&self, before: &Events) -> bool { self.count("pause") > before.count("pause") }
     /// The last frame that it told.
     pub fn frame(&self) -> u32 { self.0.iter().filter(|e| ["at", "pause", "done"].contains(&e[0].as_str())).filter_map(|e| e.get(1)?.parse().ok()).max().unwrap_or(0) }
 }

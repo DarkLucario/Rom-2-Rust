@@ -13,7 +13,7 @@ use crate::leash::{Out, Program, own_exe, step_back};
 use crate::source::re;
 use crate::{cmd, flame, relatives};
 
-const USAGE: &str = "convert ROM_OR_SOURCE [FOLDER] [--models FIRST,SECOND] [--cards N] [--no-apk] [--no-apk-test]";
+const USAGE: &str = "convert ROM_OR_SOURCE [FOLDER] [--models FIRST,SECOND] [--cards N] [--no-apk] [--apk-anyway] [--no-apk-test]";
 mod analysis;
 mod gameplay;
 mod probe;
@@ -259,6 +259,12 @@ fn apk(root: &Path, p: &Places) -> Res<(String, PathBuf)> {
     Ok((format!("Private ARM64 debug-signed APK: {}", file.display()), app))
 }
 
+/// Building the two apps takes most of a repeated run, and an app of a port that is wrong on the PC is wrong too.
+fn worth_an_app(passed: bool, anyway: bool) -> bool {
+    passed || anyway
+}
+const NO_APP: &str = "## The Android app\n\nNOT BUILT: the port did not pass its check on the PC, so the app and its test in the emulator were left out. An APK of an earlier run is as it was. The same command with --apk-anyway builds them all the same.";
+
 fn verify(root: &Path, exe: &Path, p: &Places, models: &OsString) -> Res<gameplay::Outcome> {
     cards::doing(&p.cards, "Compare gameplay with the original")?;
     let mut run = gameplay::play(root, exe, p, None)?;
@@ -370,13 +376,14 @@ fn convert_source(root: &Path, source: &Path, folder: Option<&Path>, models: &Os
 }
 
 pub fn start(root: &Path, args: &[OsString]) -> Res<u32> {
-    let (mut android, mut test) = (true, true);
+    let (mut android, mut anyway, mut test) = (true, false, true);
     let mut max_cards = 0usize;
     let (mut given, mut models, mut rest) =
         (Vec::<PathBuf>::new(), OsString::from("none"), args.iter());
     while let Some(x) = rest.next() {
         match x.to_str() {
             Some("--no-apk") => android = false,
+            Some("--apk-anyway") => anyway = true,
             Some("--no-apk-test") => test = false,
             Some("--models") => models = rest.next().ok_or(USAGE)?.clone(),
             Some("--cards") => {
@@ -481,8 +488,10 @@ pub fn start(root: &Path, args: &[OsString]) -> Res<u32> {
     publish("Waiting for the current playback check.")?;
     let console = go("Put the console around it", cmd!["console", &p.port]);
     let available = console.is_ok();
+    let mut passed = false;
     let mut result = match console.and_then(|()| verify(root, &exe, &p, &models)) {
         Ok(run) => {
+            passed = run.ok;
             if !run.ok {
                 problems
                     .push("Gameplay verification failed. See the replay evidence above.".into());
@@ -498,7 +507,10 @@ pub fn start(root: &Path, args: &[OsString]) -> Res<u32> {
     if let Some(upgrade) = upgrade {
         upgrade.accept()?;
     }
-    if android && available {
+    if android && available && !worth_an_app(passed, anyway) {
+        result += &format!("\n\n{NO_APP}");
+        println!("\n{NO_APP}");
+    } else if android && available {
         cards::doing(&p.cards, "Build the ARM64 Android app")?;
         match apk(root, &p) {
             Ok((made, app)) => {
@@ -653,6 +665,12 @@ mod tests {
                 .contains("\"step\": \"Cut it into cards\"")
         );
         assert!(!t.path().join(DATA).join("cards.json").exists()); // else the cards would never be cut
+    }
+
+    #[test]
+    fn a_port_that_is_wrong_on_the_pc_gets_an_app_only_when_asked() {
+        assert!(worth_an_app(true, false) && worth_an_app(false, true) && !worth_an_app(false, false));
+        assert!(NO_APP.contains("NOT BUILT") && NO_APP.contains("--apk-anyway"));
     }
 
     #[test]

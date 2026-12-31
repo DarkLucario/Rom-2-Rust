@@ -80,6 +80,12 @@ pub fn stage(app: &Path, to: &Path, abi: &str) -> Res<()> {
     Ok(())
 }
 
+/// How Cargo builds the copy. The app for players gets the slowest and most thorough build, which is most of the time of this test. The emulator
+/// does not need that: Rust promises the same results with less. With `--abi arm64-v8a` the settings stay those of the app, to test exactly these.
+pub fn lighter(abi: &str) -> &'static [(&'static str, &'static str)] {
+    match abi { "x86_64" => &[("CARGO_PROFILE_RELEASE_LTO", "off"), ("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "64"), ("CARGO_PROFILE_RELEASE_OPT_LEVEL", "2")], _ => &[] }
+}
+
 pub fn build(app: &Path, work: &Path, abi: &str) -> Res<Built> {
     re!(PACKAGE, r#"<manifest[^>]*\bpackage="([^"]+)""#);
     re!(ACTIVITY, r#"<activity[^>]*\bandroid:name="([^"]+)""#);
@@ -99,7 +105,9 @@ pub fn build(app: &Path, work: &Path, abi: &str) -> Res<Built> {
     let _ = fs::remove_file(&made);
     // Many builds at once have run this PC out of memory.
     let jobs = std::env::var("CARGO_BUILD_JOBS").unwrap_or_else(|_| "3".into());
-    let done = Program::new("powershell").args(["-NoProfile", "-File", "build.ps1"]).folder(&copy).env("CARGO_BUILD_JOBS", jobs).at_most(Duration::from_secs(3 * 3600)).run().map_err(|e| match e { Problem::TooSlow => "The test build took more than three hours.".into(), e => format!("The test build: {e}") })?;
+    let mut build = Program::new("powershell").args(["-NoProfile", "-File", "build.ps1"]).folder(&copy).env("CARGO_BUILD_JOBS", jobs);
+    for (name, value) in lighter(abi) { build = build.env(name, value) }
+    let done = build.at_most(Duration::from_secs(3 * 3600)).run().map_err(|e| match e { Problem::TooSlow => "The test build took more than three hours.".into(), e => format!("The test build: {e}") })?;
     if done.code != 0 || !made.is_file() { return Err(format!("The test build failed. For the processor's Rust: rustup target add {}", triple(abi).unwrap_or_default())) }
     let apk = work.join(format!("{name}-{abi}-test.apk"));
     fs::copy(&made, &apk).map_err(|e| format!("{}: {e}", apk.display()))?;

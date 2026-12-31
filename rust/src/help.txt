@@ -1,7 +1,7 @@
 rom2rust COMMAND
 
 A ROM, everything at once
-  convert ROM_OR_ZIP [FOLDER] [--models FIRST,SECOND] [--no-apk] [--no-apk-test]
+  convert ROM_OR_ZIP [FOLDER] [--models FIRST,SECOND] [--no-apk] [--apk-anyway] [--no-apk-test]
                                              replay gameplay.json when present, build an ARM64 APK and test it in an Android emulator, unless skipped
                                              GBA: unpack, cut into cards, write and compare the Rust, take over the data, add the console, play it against the original, and write REPORT.md. Without a model unless you name one. The same command goes on after a stop
 

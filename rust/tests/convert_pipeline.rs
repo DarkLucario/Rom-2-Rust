@@ -90,11 +90,12 @@ fn run_fixture(inspect: bool) {
     assert!(report.contains("Pictures at the same frame: 10 matched"), "{report}");
     assert!(!report.contains("io first differs at byte 0x4 ("), "{report}");
     assert!(!report.contains("ewram first differs"), "{report}");
-    assert!(report.contains("All sampled stores match in cycle."), "{report}");
-    assert!(report.contains("No difference in ") && report.contains("observed EWRAM writes within the trace limit."), "{report}");
-    assert!(report.contains("observed IO or video writes within the trace limit."), "{report}");
     assert!(!report.contains("PCM difference"), "{report}");
-    assert_eq!(status.success(), result["passed"] == true);
+    // Pictures, memory, saves and sound are all the original's. So there is no list of writes that explains a difference.
+    assert_eq!(result["passed"], true, "{report}");
+    assert!(!report.contains("write difference"), "{report}");
+    assert!(status.success(), "{report}");
+    assert!(!report.contains("played in an earlier run"), "{report}");
     let cards = project.join("cards");
     let suite = rom2rust::cards::read_json(&project.join("regression.json")).unwrap();
     assert_eq!(suite["checks"].as_array().unwrap().len(), 2);
@@ -109,10 +110,6 @@ fn run_fixture(inspect: bool) {
     assert_eq!(probe["trials"].as_array().unwrap().len(), 6); // the configured route and five explorations
     assert!(probe["entries"].as_u64().unwrap() > 0);
     assert!(probe["linked"].as_u64().unwrap() > 0, "{probe}");
-    assert!(
-        report.contains("First observed CPU write difference"),
-        "{report}"
-    );
     let entry = format!("{}.entry.bin", rom2rust::rom_calls::snapshot_of(&cards));
     assert!(fs::read(entry).unwrap().starts_with(b"R2E1"));
     let path = cards.join(".rom2rust/cards.json");
@@ -154,6 +151,9 @@ fn run_fixture(inspect: bool) {
             .unwrap()
     };
     let resumed = resume();
+    // The original's files of the first run are used again, and the port is still held against them.
+    let again = fs::read_to_string(project.join("REPORT.md")).unwrap();
+    assert!(again.contains("The original was played in an earlier run") && again.contains("Pictures at the same frame: 10 matched"), "{again}");
     let current = rom2rust::cards::read_json(&path).unwrap();
     assert_eq!(current["analysis"], expected);
     let cache = &current["last_upgrade"]["ghidra"];
@@ -212,7 +212,7 @@ fn run_fixture(inspect: bool) {
         prior["analysis"]["route"].as_str().unwrap()
     ));
     assert!(best.is_file());
-    fs::write(&best, r#"{"prefix":10,"verified":[]}"#).unwrap();
+    fs::write(&best, r#"{"prefix":11,"verified":[]}"#).unwrap();
     prior["analysis"]["regions"] = "earlier".into();
     fs::write(&path, prior.to_string()).unwrap();
     let source = project.join("port/src/lib.rs");
@@ -221,7 +221,7 @@ fn run_fixture(inspect: bool) {
     assert!(project.join(".rom2rust-upgrade/restored").exists());
     assert_eq!(fs::read(&source).unwrap(), original);
     assert_eq!(rom2rust::cards::read_json(&path).unwrap(), prior);
-    assert_eq!(rom2rust::cards::read_json(&best).unwrap()["prefix"], 10);
+    assert_eq!(rom2rust::cards::read_json(&best).unwrap()["prefix"], 11);
 }
 
 #[test]

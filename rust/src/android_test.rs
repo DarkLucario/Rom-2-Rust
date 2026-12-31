@@ -19,7 +19,7 @@ use device::{Device, FOLDER, Wants};
 use judge::{Frames, Picture};
 use report::{Report, Shot, State};
 pub use judge::{listen, pairs, wav};
-pub use stage::{HARNESS, stage};
+pub use stage::{HARNESS, lighter, stage};
 
 pub const USAGE: &str = "android-test PROJECT [APP] [--input KEYS.txt] [--input-after KEYS.txt] [--late SAVE.sav] [--input-late KEYS.txt] [--frames N] [--at 60,600] [--pc FOLDER] [--original FOLDER] [--abi x86_64|arm64-v8a] [--avd NAME] [--screen 1080x1920]";
 
@@ -158,16 +158,24 @@ fn find_rom(project: &Path) -> Option<PathBuf> {
 }
 
 /// One player on the PC: the port or the original, with the arguments that all of them share.
-struct Player { exe: PathBuf, before: Vec<OsString>, folder: PathBuf, rom: PathBuf }
+/// `store`: where its files are kept for the next run. Only the original has one, because the port changes.
+struct Player { exe: PathBuf, before: Vec<OsString>, folder: PathBuf, rom: PathBuf, store: Option<PathBuf> }
 impl Player {
     fn play(&self, out: &Path, keys: &Path, frames: u32, at: &[u32], save: Option<&Path>) -> Res<Frames> {
         let at = at.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+        let kept = self.store.as_ref().and_then(|store| {
+            let files: Vec<&Path> = [&*self.exe, &*self.rom, keys].into_iter().chain(save).collect();
+            let options: Vec<OsString> = self.before.iter().cloned().chain(cmd![frames.to_string(), &at]).collect();
+            emulate::kept::Kept::new(store, &files, &options).ok()
+        });
+        if kept.as_ref().is_some_and(|k| k.take(out)) { return Frames::read(&out.join("frames.tsv")) }
         let mut all = cmd![&self.exe];
         all.extend(self.before.iter().cloned());
         all.extend(cmd![&self.rom, "--out", out, "--frames", frames.to_string(), "--at", at, "--input", keys]);
         if let Some(save) = save { all.extend(cmd!["--save", save]) }
         let done = leash::output(&all, &self.folder, 3600)?;
         if done.code != 0 { return Err(format!("{} ended with code {}: {}", file_name(&self.exe), done.code, tail(done.text.trim(), 900))) }
+        if let Some(k) = kept && let Err(e) = k.put(out) { eprintln!("The original's playback was not kept for the next time. {e}") }
         Frames::read(&out.join("frames.tsv"))
     }
 }
@@ -282,10 +290,10 @@ impl Test<'_> {
     /// The home button in the middle of the script, a pause, and back into the app.
     fn home(&mut self) -> Res<()> {
         let third = self.frames / 3;
-        self.device.wait(&self.package, |e| e.frame() >= third)?;
+        let playing = self.device.wait(&self.package, |e| e.frame() >= third)?;
         let before = self.device.process(&self.package)?;
         self.device.shell("input keyevent KEYCODE_HOME")?;
-        let paused = self.device.wait(&self.package, |e| e.count("pause") > 0)?;
+        let paused = self.device.wait(&self.package, |e| e.paused_since(&playing))?;
         let at = paused.last("pause").map_or(0, |p| p[1].parse().unwrap_or(0));
         sleep(Duration::from_secs(3));
         let still = self.device.events(&self.package)?;
@@ -450,8 +458,8 @@ fn run(root: &Path, args: &[OsString]) -> Res<(u32, String, PathBuf)> {
 
     // On the PC: the port, and the original.
     let port = o.project.join("port");
-    let ported = rom.as_ref().filter(|_| port.join("src/bin/headless.rs").is_file()).map(|rom| Player { exe: "cargo".into(), before: cmd!["run", "--release", "--bin", "headless", "--"], folder: port.clone(), rom: rom.clone() });
-    let real = rom.as_ref().and_then(|rom| emulate::emulator_for(root, rom).filter(|e| e.is_file()).map(|exe| Player { before: unsmoothed(&exe), exe, folder: folder.clone(), rom: rom.clone() }));
+    let ported = rom.as_ref().filter(|_| port.join("src/bin/headless.rs").is_file()).map(|rom| Player { exe: "cargo".into(), before: cmd!["run", "--release", "--bin", "headless", "--"], folder: port.clone(), rom: rom.clone(), store: None });
+    let real = rom.as_ref().and_then(|rom| emulate::emulator_for(root, rom).filter(|e| e.is_file()).map(|exe| Player { before: unsmoothed(&exe), exe, folder: folder.clone(), rom: rom.clone(), store: Some(work.join("originals")) }));
     let (pc_folder, original_folder) = (folder.join("pc"), folder.join("original"));
     println!("On the PC: the port and the original, {} frames", o.frames);
     let play = |given: &Option<PathBuf>, player: &Option<Player>, to: &Path| match (given, player) {
@@ -471,6 +479,7 @@ fn run(root: &Path, args: &[OsString]) -> Res<(u32, String, PathBuf)> {
     let device = Device::start(&sdk, o.avd.as_deref(), &o.screen, &folder)?;
     device.install(&built.apk)?;
     let mut report = Report::new(file_name(&app), format!("{begun}. {} build, {} frames, {}.", o.abi, o.frames, kind.map_or("unknown console", |c| c.name)));
+    if !stage::lighter(&o.abi).is_empty() { report.note("The test app was built with quicker settings than the app for players. --abi arm64-v8a tests it with the same ones.") }
     if keys.trim().is_empty() { report.note("There was no button script, so the scripted part pressed nothing. Give one with --input.") }
     let mut t = Test { device, package: built.package, activity: built.activity, folder: &folder, frames: o.frames, report };
 
@@ -615,6 +624,14 @@ mod tests {
         assert_eq!(neutral("1 STICK:0,154", by(".3ds")).unwrap(), "1 STICK:0,-1\n");
         assert_eq!(neutral("1 STICK:255,0", by(".pbp")).unwrap(), "1 STICK:0.9921875,-1\n");
         for wrong in ["A", "x A", "0 A", "5 A\n3 B", "1 STICK:1,1", "1 TOUCH:7", "1 RSTICK:1,1"] { assert!(neutral(wrong, by(".gba")).is_err(), "{wrong}") }
+    }
+
+    #[test]
+    fn a_pause_while_the_app_starts_is_not_the_home_button() {
+        let of = device::Events::parse;
+        let playing = of("started\npause\t41\nat\t140\n");
+        assert!(!of("started\npause\t41\nat\t140\nat\t150\n").paused_since(&playing));
+        assert!(of("started\npause\t41\nat\t140\nat\t150\npause\t157\n").paused_since(&playing));
     }
 
     #[test]

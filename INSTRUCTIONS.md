@@ -205,13 +205,13 @@ To test a longer route, put `gameplay.json` in the conversion folder next to `po
 
 Use increasing frame numbers for the main route. Omit scenes you have yet to identify. Each input line sets the held buttons from that frame until the next change. Combine buttons with `+` and release with `-`. Supply save and reload together. The reload frame counts from a separate restart with each player's own matching save. Use a known route that loads that save. Menu, new game and gameplay each require an observed button press and a picture change since the preceding checkpoint. Ending requires all preceding milestones on the same route.
 
-The report links the run to `replays/run-*/`. Each run retains both players' frame logs, pictures, checkpoint memory and sound, plus the Rust player's recent calls. Keep these files private. The first detected difference includes exact frame order, button masks and polls, checkpoint memory, save bytes or stereo PCM samples. Audio sample positions convert to approximate frame numbers. Timing and hardware register differences can fail strict checks even with visually similar output.
+The report links the run to `replays/run-*/`. Each run retains both players' frame logs, pictures, checkpoint memory and sound, plus the Rust player's recent calls. Keep these files private. The files of the original's player are kept in `replays/originals` too. When the ROM, buttons, save and player are the same in the next run, they are checked and used again, and only the port is played. The first detected difference includes exact frame order, button masks and polls, checkpoint memory, save bytes or stereo PCM samples. Audio sample positions convert to approximate frame numbers. Timing and hardware register differences can fail strict checks even with visually similar output.
 
 Repeating the conversion checks the best matching prefix and previously verified milestones for the same ROM and route. A missing function with a unique blocked owner gets one automatic retry per address and recorder version. The pipeline reruns playback after that attempt. Unknown addresses, completed cards and ambiguous owners stay unchanged.
 
 ### Android from a GBA conversion
 
-By default `convert` builds a private debug-signed ARM64 APK under `android` when the console is available. Check `REPORT.md` for the exact path and gameplay failures. An incomplete port can still package successfully. For desktop-only conversion, clear **Build private Android APK (ARM64)** in the launcher or pass `--no-apk`. The pipeline does not install or launch the app on a device.
+By default `convert` builds a private debug-signed ARM64 APK under `android` when the port has passed its gameplay check on the PC. Otherwise it leaves out the app and its emulator test, says so in `REPORT.md`, and keeps an APK of an earlier run as it was. `--apk-anyway` builds them all the same, so an incomplete port can still package successfully. Check `REPORT.md` for the exact path and gameplay failures. For desktop-only conversion, clear **Build private Android APK (ARM64)** in the launcher or pass `--no-apk`. The pipeline does not install or launch the app on a device.
 
 For a separate Android project after the console step, choose a new folder with a distinct name for each app. The first path is the conversion folder containing `rom` and `port`. Use the Android tools from step 1.
 
@@ -226,7 +226,7 @@ Generated GBA apps request the display width automatically. On a 16:9 display, a
 
 ### Test the app in an emulator
 
-`convert` does this by itself after it has built the APK, and writes the result into `REPORT.md`. It plays the route in `gameplay.json`, or the scripts in `android-test`. `--no-apk-test` leaves it out. By hand:
+`convert` does this by itself after it has built the APK, and writes the result into `REPORT.md`. It plays the route in `gameplay.json`, or the scripts in `android-test`. `--no-apk-test` leaves it out. The x86_64 test app has quicker build settings than the ARM64 app for players. `--abi arm64-v8a` tests with exactly the settings of that app, more slowly. By hand:
 
 Once: `rustup target add x86_64-linux-android`, and in Android Studio's Device Manager a virtual device with an x86_64 image. Then:
 
