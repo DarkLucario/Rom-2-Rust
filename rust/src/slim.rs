@@ -67,7 +67,9 @@ fn with(project: &Path, cards: &[String]) -> Res<PathBuf> {
     let to = small.join("src");
     let modules: Vec<String> = cards.iter().map(|x| module_of(x)).collect();
     let mine: HashSet<String> = modules.iter().cloned().collect();
-    for (part, keep) in [("src", mine.iter().map(|m| format!("{m}.rs")).chain(["lib.rs", "gba.rs", "rom_calls.rs"].map(String::from)).collect::<HashSet<_>>()), ("tests", HashSet::new()), ("original", HashSet::new())] {
+    // A PSP port has its own console, and calls by address: there is no rom_calls.rs.
+    let shared: &[&str] = if from.join("psp.rs").is_file() { &["psp"] } else { &["gba", "rom_calls"] };
+    for (part, keep) in [("src", mine.iter().map(|m| format!("{m}.rs")).chain(shared.iter().map(|x| format!("{x}.rs"))).chain(["lib.rs".to_owned()]).collect::<HashSet<_>>()), ("tests", HashSet::new()), ("original", HashSet::new())] {
         let place = small.join(part);
         std::fs::create_dir_all(&place).map_err(|e| format!("{}: {e}", place.display()))?;
         for e in std::fs::read_dir(&place).map_err(|e| e.to_string())?.flatten() {
@@ -77,9 +79,10 @@ fn with(project: &Path, cards: &[String]) -> Res<PathBuf> {
     put(&small.join("Cargo.toml"), &settings(&any_text(&project.join("Cargo.toml"))?))?;
     let own = any_text(&from.join("lib.rs"))?;
     let first: String = own.lines().filter(|x| x.starts_with("#![")).map(|x| format!("{x}\n")).collect();
-    put(&to.join("lib.rs"), &(first + &["gba".to_owned(), "rom_calls".to_owned()].iter().chain(&modules).map(|m| format!("pub mod {m};\n")).collect::<String>()))?;
-    put(&to.join("gba.rs"), &any_text(&from.join("gba.rs"))?)?;
-    let whole = any_text(&from.join("rom_calls.rs"))?;
+    put(&to.join("lib.rs"), &(first + &shared.iter().copied().chain(modules.iter().map(String::as_str)).map(|m| format!("pub mod {m};\n")).collect::<String>()))?;
+    let console = format!("{}.rs", shared[0]);
+    put(&to.join(&console), &any_text(&from.join(&console))?)?;
+    let whole = if shared.contains(&"rom_calls") { any_text(&from.join("rom_calls.rs"))? } else { String::new() };
     let mut texts = vec![whole.split_once("\nmod alt_entries {").map_or(String::new(), |x| x.1.to_owned())];
     for m in &modules {
         let text = any_text(&from.join(format!("{m}.rs")))?;
@@ -87,7 +90,7 @@ fn with(project: &Path, cards: &[String]) -> Res<PathBuf> {
         texts.push(text);
     }
     let used: HashSet<&str> = texts.iter().flat_map(|t| WORD.find_iter(t)).map(|m| m.as_str()).collect();
-    put(&to.join("rom_calls.rs"), &calls(&whole, &mine, &used))?;
+    if !whole.is_empty() { put(&to.join("rom_calls.rs"), &calls(&whole, &mine, &used))?; }
     Ok(small)
 }
 
@@ -131,6 +134,23 @@ mod tests {
         assert!(!small.join("src/port_one.rs").exists() && !small.join("tests/all.rs").exists());
         assert!(any_text(&small.join("src/rom_calls.rs")).unwrap().contains("crate::port_two::Two(m)"));
         assert!(run().status.success());
+    }
+
+    #[test]
+    fn a_port_of_a_psp_program_has_no_gba_in_it() {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(t.path().join("src")).unwrap();
+        let file = |name: &str, text: &str| std::fs::write(t.path().join(name), text).unwrap();
+        file("Cargo.toml", "[package]\nname = \"whole\"\nversion = \"0.1.0\"\nedition = \"2024\"\n");
+        file("src/lib.rs", "pub mod psp;\npub mod port_one;\npub mod port_two;\n");
+        file("src/psp.rs", "pub struct Psp;\n");
+        file("src/port_one.rs", "use crate::psp::*;\npub fn One(_: &mut Psp) {}\n");
+        file("src/port_two.rs", "this is not Rust\n");
+        let small = with(t.path(), &["one".to_owned()]).unwrap();
+        assert_eq!(any_text(&small.join("src/lib.rs")).unwrap(), "pub mod psp;\npub mod port_one;\n");
+        assert!(small.join("src/psp.rs").is_file() && !small.join("src/gba.rs").exists() && !small.join("src/port_two.rs").exists());
+        with(t.path(), &["one".to_owned()]).unwrap();
+        assert!(small.join("src/psp.rs").is_file());
     }
 
     /// How long a round takes on a real port, and whether its finished cards still match: ROM2RUST_WORK=folder ROM2RUST_PORT=folder cargo test --lib a_round_of_a_real_port -- --ignored --nocapture

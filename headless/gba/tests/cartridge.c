@@ -1,5 +1,6 @@
 /* A tiny cartridge for the tests. Its header says BPEE, so mGBA gives it this hardware: 128 KB flash and a clock.
- * Every frame: the top of the screen gets the colour KEYS. A saves a byte and prints a line, START plays a tone, B crashes. */
+ * Every frame: the top of the screen gets the colour KEYS. A saves a byte and prints a line, START plays a tone, B crashes.
+ * With EEPROM defined it has another name, and mGBA finds an 8 KB EEPROM when the game writes 8 bytes to it. */
 typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32;
 #define R16(a) (*(volatile u16*) (a))
 #define FLASH(a) (*(volatile u8*) (0x0E000000 + (a)))
@@ -7,8 +8,14 @@ typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32;
 #define FRAMES (*(volatile u32*) 0x03000200)
 #define FOUND (*(volatile u32*) 0x03000204)
 
+#ifdef EEPROM
+#define NAME "ZZZZ01"
+#else
+#define NAME "BPEE01"
+#endif
+
 __attribute__((naked, section(".start"))) void start(void) {
-	__asm__("b 1f\n .space 0xA8\n .ascii \"BPEE01\"\n .byte 0x96\n .space 29\n"
+	__asm__("b 1f\n .space 0xA8\n .ascii \"" NAME "\"\n .byte 0x96\n .space 29\n"
 	        "1: ldr sp, =0x03007F00\n ldr r0, =play\n bx r0\n .ltorg\n");
 }
 
@@ -50,6 +57,16 @@ __attribute__((noinline)) static u32 deep(u32 keys) {
 
 __attribute__((noinline)) static void waits(void) { __asm__ volatile("mov r4, #0xA7\n push {r4, lr}\n sub sp, #4\n mov r5, #0x5A\n str r5, [sp]\n 1: b 1b" ::: "r4", "r5"); }
 
+#ifdef EEPROM
+void play(void) {
+	u16 bits[81]; /* write, 14 bits for the place (65: byte 520, which only the large chip has), 8 bytes, stop */
+	for (int i = 0; i < 81; ++i) bits[i] = i == 0 || i == 9 || i == 15 || (i >= 16 && i < 80 && (0x42 >> (7 - (i & 7)) & 1));
+	*(volatile u32*) 0x040000D4 = (u32) bits;
+	*(volatile u32*) 0x040000D8 = 0x0D000000;
+	*(volatile u32*) 0x040000DC = 0x80000000 | 81;
+	for (;;);
+}
+#else
 void play(void) {
 	u32 before = 0;
 	FOUND = FLASH(7);
@@ -73,3 +90,4 @@ void play(void) {
 		if (pressed & 2) ((void (*)(void)) 0x01000000)();
 	}
 }
+#endif

@@ -33,7 +33,7 @@
   ],
   "work @cards nonsense": [
     1,
-    "Check failed: work FOLDER [show ID | done ID -- CHECK | block ID REASON | report | aside | again | changed | map]\n",
+    "Check failed: work FOLDER [show ID | done ID -- CHECK | block ID REASON | report | aside | again [ID ...] | changed | map]\n",
     ""
   ],
   "work @cards show no-such-card": [
@@ -43,7 +43,7 @@
   ],
   "work @cards block": [
     1,
-    "Check failed: work FOLDER [show ID | done ID -- CHECK | block ID REASON | report | aside | again | changed | map]\n",
+    "Check failed: work FOLDER [show ID | done ID -- CHECK | block ID REASON | report | aside | again [ID ...] | changed | map]\n",
     ""
   ]
 }
