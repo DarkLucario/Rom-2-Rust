@@ -1639,5 +1639,22 @@ struct Op { enum class Kind : u32 { One, Two, Three }; };
 u32 labels(u32 n) { switch (static_cast<Op::Kind>(n % 4)) { using Kind = Op::Kind; case Kind::One: return 5; case Kind::Two: { return 6 * n; } case Kind::Three: return 7; default: return n; } }
 u32 alike(u32 n) { std::vector<std::tuple<bool, u32, u32>> all{{true, n, 5}, {false, 2, n}}; u32 sum = 0; for (const auto& m : all) sum = sum * 10 + std::get<1>(m) * 2 + std::get<2>(m) + std::get<0>(m); return sum; }
 u32 rests(u32 n) { std::stringstream in; in << "ab " << n << "\\nx"; in.get(); std::string s(std::istreambuf_iterator<char>(in), {}); u32 h = 0; for (char c : s) h = h * 31 + static_cast<u32>(c); return h * 10 + static_cast<u32>(s.size()); }
-"#, &["owned", "listed", "turned", "texts", "handed", "holding", "called", "places", "pushed", "settings", "labels", "alike", "rests"]);
+static u32 copies = 0;
+struct Counted { u32 n; Counted(u32 n) : n(n) {} Counted(const Counted& o) : n(o.n + 1) { ++copies; } Counted& operator=(const Counted&) = default; };
+struct Wraps { Counted c{3}; std::vector<u32> v; Wraps() = default; Wraps(const Wraps&) = default; Wraps(Wraps&&) = default; };
+template <class T> struct Slot { union { T val; u32 none; }; bool has; Slot() : none(0), has(false) {} Slot(const T& v) : val(v), has(true) {} Slot(const Slot& o) : none(0), has(false) { if (o.has) { new (&val) T(o.val); has = true; } } ~Slot() { if (has) val.~T(); } };
+template <class T> struct Around : Slot<T> { using Slot<T>::Slot; Around() = default; Around(const Around&) = default; }; struct Holder { Around<std::shared_ptr<Thing>> a; u32 n = 0; };
+u32 copied(u32 n) { copies = 0; Wraps w; w.v.push_back(n); Wraps x = w; std::vector<Wraps> all; all.push_back(x); auto t = std::make_shared<Thing>(Thing{n}); Holder h; { Holder g{Around<std::shared_ptr<Thing>>(t), 1}; Holder i = g; h.n = static_cast<u32>(t.use_count()) + i.a.val->n; } return all[0].c.n * 1000 + copies * 100 + h.n * 10 + static_cast<u32>(t.use_count()); }
+"#, &["owned", "listed", "turned", "texts", "handed", "holding", "called", "places", "pushed", "settings", "labels", "alike", "rests", "copied"]);
+}
+
+#[test]
+fn a_copy_of_its_own_comes_before_an_older_one() {
+    let mut parts = Parts::default();
+    parts.add("#[repr(C)]\n#[derive(Clone, Default)]\npub struct Slot_int {\n    pub a: u32,\n}\n");
+    parts.add("impl Clone for Slot_int { fn clone(&self) -> Self { unimplemented!(\"{}\", \"not translated yet: x\") } }\n");
+    parts.add("impl Clone for Slot_int { fn clone(&self) -> Self { Self::new_1(self) } }\n");
+    parts.settle();
+    let text = parts.lines().collect::<Vec<_>>().join("\n");
+    assert!(text.contains("#[derive(Default)]") && text.contains("new_1") && !text.contains("not translated"), "{text}");
 }

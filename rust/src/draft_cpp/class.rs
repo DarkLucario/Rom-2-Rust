@@ -96,6 +96,22 @@ pub fn draft_outside<'a>(node: N<'a>, ctx: &mut Ctx<'a>) {
 
 type Fields<'a> = (Vec<(String, String)>, std::collections::HashMap<String, N<'a>>, bool);
 
+/// True for a constructor that only takes another object of its class.
+fn takes_its_own(ctor: N<'_>) -> bool {
+    let params: Vec<_> = ctor.inner().iter().filter(|p| p.kind == "ParmVarDecl").collect();
+    let class = ctor.name();
+    let Some(first) = params.first().filter(|_| params[1..].iter().all(|p| p.init)) else { return false };
+    let said = types::strip_cv(first.plain_type().trim_end_matches(['&', ' ']));
+    let short = said.split('<').next().unwrap_or(&said).rsplit("::").next().unwrap_or(&said);
+    first.plain_type().ends_with('&') && short.trim() == class.split('<').next().unwrap_or(class)
+}
+
+/// The constructor with which a class copies itself, where it does more than to copy its fields.
+fn copier<'a>(class: N<'a>) -> Option<(String, N<'a>)> {
+    known::made(class).into_iter().find(|(_, k)| k.kind == "CXXConstructorDecl" && !k.is_defaulted && takes_its_own(k) && !super::templates::is_version(k)
+        && k.inner().iter().find(|p| p.kind == "ParmVarDecl").is_some_and(|p| !p.plain_type().ends_with("&&") && types::is_const_qualified(p.plain_type())))
+}
+
 /// A copy of a field. A shared number has none in Rust, so it is read.
 fn again(place: &str, ty: &str) -> String {
     if super::keys::own_name(ty) == Some("CppAtomic") {
@@ -178,9 +194,10 @@ fn draft_class_body<'a>(node: N<'a>, rust_raw_name: &str, name: String, ctx: &mu
     let unknown = known::fields_of(node).iter().any(|(_, k)| k.init && known::own_value(k).is_none());
     let shared = !union && fields.iter().any(|(_, t)| t.contains("std::sync::atomic::Atomic"));
     let plain = own.is_empty() && !unknown && !fields.iter().any(|(_, t)| t.starts_with('[') || types::is_span(t)) && !dynamic;
-    if union || dynamic || (shared && !plain) {
+    let copies = if union { None } else { copier(node) };
+    if union || dynamic || ((shared || copies.is_some()) && !plain) {
         // Written by hand below.
-    } else if shared {
+    } else if shared || copies.is_some() {
         ctx.push("#[derive(Default)]");
     } else if (!own.is_empty() || unknown) || fields.iter().any(|(_, t)| t.starts_with('[') || types::is_span(t)) {
         ctx.push("#[derive(Clone)]");
@@ -202,7 +219,13 @@ fn draft_class_body<'a>(node: N<'a>, rust_raw_name: &str, name: String, ctx: &mu
     }
     ctx.push("");
 
-    if shared || dynamic {
+    if let Some((new, k)) = &copies {
+        // The class says itself how it is copied. Of a version of a template that nobody copies Clang has no body.
+        let body = k.inner().iter().any(|c| c.kind == "CompoundStmt");
+        let version = ctx.known.places.class(node.id).is_some_and(|c| c.full.contains('<'));
+        let value = if body || !version && node.kind != "ClassTemplateSpecializationDecl" { format!("Self::{new}(self)") } else { super::unwritten("a copy of a version that no file copies") };
+        ctx.push(format!("impl Clone for {name} {{ fn clone(&self) -> Self {{ {value} }} }}"));
+    } else if shared || dynamic {
         let all: Vec<String> = fields.iter().map(|(n, t)| format!("{n}: {}", again(&format!("self.{n}"), t))).collect();
         ctx.push(format!("impl Clone for {name} {{ fn clone(&self) -> Self {{ {}Self {{ {} }}{} }} }}", if dynamic { "let mut this = " } else { "" }, all.join(", "), if dynamic { "; this.cpp_tables(); this" } else { "" }));
     }
@@ -498,6 +521,13 @@ fn draft_ctor<'a>(
     let pad = "    ".repeat(ctx.indent + 1);
     let sig = format!("{pad}pub fn {fn_name}({}) -> Self {{", params.join(", "));
     let unwritten = |reason: &str| Some(vec![sig.clone(), format!("{pad}    {}", super::unwritten(reason)), format!("{pad}}}")]);
+    // `A(const A&) = default;`: Clang only writes down what it does where a file uses it.
+    if node.is_defaulted && takes_its_own(node) && let Some(name) = params.first().and_then(|p| p.split(": ").next()) {
+        let name = name.trim_start_matches("mut ");
+        let value = if given[0].plain_type().ends_with("&&") { format!("std::mem::take(&mut *{name})") } else { format!("(*{name}).clone()") };
+        ctx.leave_fn_scope(saved);
+        return Some(vec![sig, format!("{pad}    unsafe {{ {value} }}"), format!("{pad}}}")]);
+    }
     // What uses the object itself has to wait until there is one.
     let uses_it = |v: N<'a>| crate::ast::walk(v).any(|k| k.kind == "CXXThisExpr");
     let mut late = std::collections::HashSet::new();
@@ -1448,7 +1478,7 @@ pub fn draft_construct<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<String, Str
         };
     }
     let library = types::strip_cv(node.plain_type()).trim_start_matches("::").starts_with("std::");
-    if !library && let [(_, ctor), ..] = found.as_slice() && ctor.is_implicit && !known::taken_over(ctor) && let [arg] = args.as_slice() {
+    if !library && let [(_, ctor), ..] = found.as_slice() && (ctor.is_implicit || ctor.is_defaulted) && !known::taken_over(ctor) && let [arg] = args.as_slice() {
         // Only copying and moving take something and are made by the compiler.
         return Ok(taken(arg, given[0]));
     }

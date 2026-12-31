@@ -23,6 +23,11 @@ struct Parts {
     seen: BTreeSet<(String, String)>,
 }
 
+/// How little an item knows of what it should do.
+fn unsure(item: &str) -> i32 {
+    if item.contains("unimplemented!(\"{}\", \"not translated yet: ") { 2 } else { i32::from(item.contains(crate::draft_cpp::class::UNSEEN)) }
+}
+
 impl Parts {
     fn add(&mut self, code: &str) {
         let mut lines = code.lines().peekable();
@@ -43,9 +48,12 @@ impl Parts {
             let Some(at) = whole.iter().position(|l| l.starts_with("impl ") && l.ends_with('{')).filter(|_| whole.len() > 2) else {
                 // C++ has one item of a name, so the first stays.
                 let said = whole.iter().find(|l| !l.starts_with(['#', '/'])).map_or("", |l| l);
-                let said = if said.starts_with("pub ") { said.split([':', '(', '=', ';', '{']).next().unwrap_or(said).trim() } else { said };
+                let said = if said.starts_with("pub ") { said.split([':', '(', '=', ';', '{']).next().unwrap_or(said).trim() } else if said.starts_with("impl Clone for ") { said.split(" {").next().unwrap_or(said) } else { said };
+                let text = whole.join("\n");
                 if self.seen.insert((String::new(), said.to_owned())) {
-                    self.items.push((whole.join("\n"), Vec::new()));
+                    self.items.push((text, Vec::new()));
+                } else if said.starts_with("impl Clone for ") && let Some(old) = self.items.iter_mut().find(|i| i.0.starts_with(&format!("{said} {{"))) && unsure(&old.0) > unsure(&text) {
+                    old.0 = text;
                 }
                 continue;
             };
@@ -60,11 +68,10 @@ impl Parts {
                 let one = std::mem::take(&mut one);
                 let name = one.iter().find(|l| !l.trim_start().starts_with(['#', '/'])).map_or("", |l| l).split('(').next().unwrap_or_default();
                 // A file that knows what stands there is better than one that could not say it.
-                let open = |i: &str| if i.contains("unimplemented!(\"{}\", \"not translated yet: ") { 2 } else { i32::from(i.contains(crate::draft_cpp::class::UNSEEN)) };
                 if !self.seen.insert((head.clone(), name.to_owned())) {
                     let text = one.join("\n");
                     let old = self.items.iter_mut().find(|i| i.0 == head).and_then(|i| i.1.iter_mut().find(|i| i.contains(&format!("{name}("))));
-                    if let Some(old) = old && open(old) > open(&text) {
+                    if let Some(old) = old && unsure(old) > unsure(&text) {
                         *old = text;
                     }
                 } else {
@@ -73,6 +80,17 @@ impl Parts {
                         None => self.items.push((head.clone(), vec![one.join("\n")])),
                     }
                 }
+            }
+        }
+    }
+
+    /// What says itself how it is copied does not also get Rust's own way, which an older draft may have.
+    fn settle(&mut self) {
+        let own: BTreeSet<String> = self.items.iter().filter_map(|i| Some(i.0.strip_prefix("impl Clone for ")?.split(" {").next()?.to_owned())).collect();
+        for (item, _) in &mut self.items {
+            let name = item.lines().find_map(|l| l.strip_prefix("pub struct ")).map(|l| l.trim_end_matches(['{', ' ', ';']).to_owned());
+            if name.is_some_and(|n| own.contains(&n)) {
+                *item = item.replacen("#[derive(Clone, Default)]", "#[derive(Default)]", 1).replacen("#[derive(Clone)]\n", "", 1);
             }
         }
     }
@@ -306,8 +324,9 @@ pub(super) fn gather(out: &Path, versions: &Path, modules: &mut BTreeSet<String>
     }
     for (module, made) in all {
         let mut space = Space::default();
-        for ((inside, _), parts) in made {
+        for ((inside, _), mut parts) in made {
             let pad = "    ".repeat(inside.len());
+            parts.settle();
             space.at(&inside).lines.extend(parts.lines().map(|l| if l.is_empty() { l.to_owned() } else { format!("{pad}{l}") }));
         }
         let mut lines = vec![
