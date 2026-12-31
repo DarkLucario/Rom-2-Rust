@@ -61,6 +61,84 @@ fn unique_copy(rom: &[u8], bytes: &str) -> Option<u32> {
     }
     BASE.checked_add(pos as u32)
 }
+/// Functions that ran in RAM as a copy of code in the ROM: where they ran, and where they come from.
+type Copies = BTreeSet<(u32, u32)>;
+
+fn copies(p: &Places) -> Copies {
+    cards::read_json(&p.cards.join(DATA).join("probe.json"))
+        .ok()
+        .and_then(|x| serde_json::from_value(x["copies"].clone()).ok())
+        .unwrap_or_default()
+}
+
+/// The address in the ROM of a function that ran in RAM. A function that was recovered at its place in RAM stays there.
+pub(super) fn home(p: &Places, address: u32) -> Res<u32> {
+    let (data, _) = cards::load(&p.cards)?;
+    let known = crate::rom_calls::functions(Path::new(cards::text(&data, "root")))?;
+    let source = copies(p).into_iter().find(|x| x.0 == address).map(|x| x.1);
+    Ok(source.filter(|a| !known.contains_key(&(address as u64)) && known.contains_key(&(*a as u64))).unwrap_or(address))
+}
+
+/// Where the wanted functions can run too.
+fn in_ram(wanted: &BTreeSet<u32>, copies: &Copies) -> BTreeSet<u32> {
+    copies
+        .iter()
+        .flat_map(|(at, from)| [0, 1].map(|t| (at | t, from | t)))
+        .filter(|x| wanted.contains(&x.1))
+        .map(|x| x.0)
+        .collect()
+}
+
+/// The states of wanted functions that ran in RAM get the name of the function in the ROM, where the recorder looks for them.
+fn at_home(states: &mut [u8], wanted: &BTreeSet<u32>, copies: &Copies) {
+    let mut from = 0;
+    while from + 88 <= states.len() {
+        let number = |i: usize| u32::from_le_bytes(states[from + i..from + i + 4].try_into().unwrap());
+        let (key, size) = (number(4), number(12) as usize);
+        let source = copies.iter().find(|x| x.0 == key & !1).map(|x| x.1 | key & 1);
+        if let Some(a) = source.filter(|a| !wanted.contains(&key) && wanted.contains(a)) {
+            states[from + 4..from + 8].copy_from_slice(&a.to_le_bytes());
+        }
+        from += 88 + 0x60c00 + size;
+    }
+}
+
+/// States from an earlier run of functions that have none now. A finished card that is opened again by a better split needs its state again.
+fn keep_states(states: &mut Vec<u8>, earlier: &[u8]) {
+    let Ok(mut count) = valid_states(states) else { return };
+    if valid_states(earlier).is_err() { return }
+    let number = |x: &[u8], i: usize| u32::from_le_bytes(x[i..i + 4].try_into().unwrap());
+    let each = |all: &[u8]| -> Vec<(u32, std::ops::Range<usize>)> {
+        let (mut from, mut out) = (0, vec![]);
+        while from < all.len() {
+            let end = from + 88 + 0x60c00 + number(all, from + 12) as usize;
+            out.push((number(all, from + 4), from..end));
+            from = end;
+        }
+        out
+    };
+    let mut have: HashSet<u32> = each(states).into_iter().map(|x| x.0).collect();
+    for (key, part) in each(earlier) {
+        if count < 32 && have.insert(key) {
+            states.extend_from_slice(&earlier[part]);
+            count += 1;
+        }
+    }
+}
+
+/// The registers seen in RAM, once more for the function in the ROM.
+fn samples_at_home(samples: &str, copies: &Copies) -> String {
+    samples
+        .lines()
+        .filter_map(|row| {
+            let (key, rest) = row.split_once('\t')?;
+            let key = u32::from_str_radix(key, 16).ok()?;
+            let source = copies.iter().find(|x| x.0 == key & !1)?.1 | key & 1;
+            Some(format!("{source:08x}\t{rest}\n"))
+        })
+        .collect()
+}
+
 fn targets(p: &Places) -> Res<BTreeSet<u32>> {
     let mut wanted = BTreeSet::new();
     if !p.cards.join(DATA).join("cards.json").exists() {
@@ -128,21 +206,11 @@ pub(super) fn gather(root: &Path, exe: &Path, p: &Places, route: &Value) -> Res<
     let started = std::time::Instant::now();
     let wanted = targets(p)?;
     let request = tmp.path().join("requested.txt");
-    write_text(
-        &request,
-        &format!(
-            "0\n{}",
-            wanted
-                .iter()
-                .map(|a| format!("{a:08x}\n"))
-                .collect::<String>()
-        ),
-    )?;
     let rom = fs::read(&p.rom).map_err(|e| e.to_string())?;
     let frames = route["frames"].as_u64().ok_or("Missing route length")? as usize;
     let mut seen = BTreeSet::new();
     let mut discovered = BTreeSet::new();
-    let mut ram = BTreeSet::new();
+    let mut ram = copies(p);
     let mut trials = vec![];
     let mut samples = String::new();
     let mut states = Vec::new();
@@ -151,6 +219,16 @@ pub(super) fn gather(root: &Path, exe: &Path, p: &Places, route: &Value) -> Res<
     let mut best = 0;
     let mut retained = String::new();
     for i in 0..6 {
+        write_text(
+            &request,
+            &format!(
+                "0\n{}",
+                wanted
+                    .union(&in_ram(&wanted, &ram)) // the turn before can have found more of them
+                    .map(|a| format!("{a:08x}\n"))
+                    .collect::<String>()
+            ),
+        )?;
         let count = if i == 0 { frames } else { frames.min(1800) };
         let keys = if i == 0 {
             cards::text(route, "keys").to_owned()
@@ -219,8 +297,9 @@ pub(super) fn gather(root: &Path, exe: &Path, p: &Places, route: &Value) -> Res<
             }
         }
         let gained = seen.len() - before;
-        let bytes = fs::read(out.join("entry.bin")).map_err(|e| e.to_string())?;
+        let mut bytes = fs::read(out.join("entry.bin")).map_err(|e| e.to_string())?;
         let entries = valid_states(&bytes)?;
+        at_home(&mut bytes, &wanted, &ram);
         let mut rest = bytes.as_slice();
         while !rest.is_empty() && saved.len() < 32 {
             let len = 88 + 0x60c00 + u32::from_le_bytes(rest[12..16].try_into().unwrap()) as usize;
@@ -232,6 +311,7 @@ pub(super) fn gather(root: &Path, exe: &Path, p: &Places, route: &Value) -> Res<
         }
         if i == 0 || gained > 0 {
             samples += &observed;
+            samples += &samples_at_home(&observed, &ram);
         }
         if i > 0 {
             if gained > best {
@@ -242,6 +322,11 @@ pub(super) fn gather(root: &Path, exe: &Path, p: &Places, route: &Value) -> Res<
         }
         trials.push(json!({"new_targets":gained,"frames":count,"entry_states":entries}));
     }
+    let prefix = crate::rom_calls::snapshot_of(&p.cards);
+    if !prefix.is_empty() {
+        keep_states(&mut states, &fs::read(format!("{prefix}.entry.bin")).unwrap_or_default());
+    }
+    keep_states(&mut states, &fs::read(dir.join("entry.bin")).unwrap_or_default());
     fs::write(dir.join("entry.bin"), states).map_err(|e| e.to_string())?;
     cards::write_whole(&dir.join("probe.tsv"), &samples)?;
     cards::write_whole(&dir.join("explore.txt"), &retained)?;
@@ -252,7 +337,6 @@ pub(super) fn gather(root: &Path, exe: &Path, p: &Places, route: &Value) -> Res<
             .map(|k| format!("{k:08x}\n"))
             .collect::<String>(),
     )?;
-    let prefix = crate::rom_calls::snapshot_of(&p.cards);
     if !prefix.is_empty() {
         fs::copy(dir.join("entry.bin"), format!("{prefix}.entry.bin"))
             .map_err(|e| e.to_string())?;
@@ -286,6 +370,35 @@ mod tests {
         assert_ne!(variant(240, 0), variant(240, 1));
         assert_ne!(variant(240, 1), variant(240, 4));
     }
+
+    #[test]
+    fn a_function_that_runs_in_ram_is_found_at_its_place_in_the_rom() {
+        let copies = Copies::from([(0x0300404C, 0x080AE904), (0x03005F40, 0x080B172C)]);
+        let wanted = BTreeSet::from([0x080AE905, 0x08000119]);
+        assert_eq!(in_ram(&wanted, &copies), BTreeSet::from([0x0300404D]));
+
+        let state = |key: u32, last: u8| {
+            let mut x = vec![last; 88 + 0x60c00 + 4];
+            x[..4].copy_from_slice(b"R2E1");
+            x[4..8].copy_from_slice(&key.to_le_bytes());
+            x[12..16].copy_from_slice(&4u32.to_le_bytes());
+            x
+        };
+        // the second is wanted under its own name, and nobody wants the third
+        let mut all = [state(0x0300404D, 1), state(0x08000119, 2), state(0x03005F40, 3)].concat();
+        at_home(&mut all, &wanted, &copies);
+        assert_eq!(all, [state(0x080AE905, 1), state(0x08000119, 2), state(0x03005F40, 3)].concat());
+        assert_eq!(valid_states(&all).unwrap(), 3);
+
+        // what an earlier run saw stays, unless this one saw it again
+        let mut now = state(0x08000119, 9);
+        keep_states(&mut now, &all);
+        assert_eq!(now, [state(0x08000119, 9), state(0x080AE905, 1), state(0x03005F40, 3)].concat());
+        keep_states(&mut now, b"no states");
+        assert_eq!(valid_states(&now).unwrap(), 3);
+
+        assert_eq!(samples_at_home("0300404d\t1\t2\n08000119\t3\n", &copies), "080ae905\t1\t2\n");
+    }
 }
 
 pub(super) fn focus(root: &Path, exe: &Path, p: &Places, a: u32) -> Res<bool> {
@@ -301,7 +414,8 @@ pub(super) fn focus(root: &Path, exe: &Path, p: &Places, a: u32) -> Res<bool> {
     let out = tmp.path().join("target");
     let input = tmp.path().join("keys.txt");
     let targets = tmp.path().join("entries.txt");
-    write_text(&targets, &format!("{a:08x}\n{:08x}\n", a | 1))?;
+    let (wanted, copies) = (BTreeSet::from([a, a | 1]), copies(p));
+    write_text(&targets, &wanted.union(&in_ram(&wanted, &copies)).map(|a| format!("{a:08x}\n")).collect::<String>())?;
     write_text(&input, cards::text(&route, "keys"))?;
     step(
         root,
@@ -322,10 +436,12 @@ pub(super) fn focus(root: &Path, exe: &Path, p: &Places, a: u32) -> Res<bool> {
         ],
         &p.folder,
     )?;
-    let bytes = fs::read(out.join("entry.bin")).map_err(|e| e.to_string())?;
+    let mut bytes = fs::read(out.join("entry.bin")).map_err(|e| e.to_string())?;
     if valid_states(&bytes)? == 0 {
         return Ok(false);
     }
+    at_home(&mut bytes, &wanted, &copies);
+    keep_states(&mut bytes, &fs::read(format!("{prefix}.entry.bin")).unwrap_or_default());
     fs::write(format!("{prefix}.entry.bin"), bytes).map_err(|e| e.to_string())?;
     Ok(true)
 }

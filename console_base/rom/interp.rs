@@ -332,7 +332,7 @@ mod tests {
         fn interrupt(&mut self, _: &mut Gba) -> u16 { 0 }
         fn served(&mut self, _: &mut Gba, _: u16) {}
         fn save_in(&mut self, _: &[u8]) {}
-        fn save_out(&mut self) -> u32 { 0 }
+        fn save_out(&mut self) -> Option<u32> { None }
     }
     #[test]
     fn an_interrupt_leaves_the_stack_of_interpreted_code_alone() {

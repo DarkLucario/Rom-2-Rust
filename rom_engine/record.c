@@ -18,7 +18,11 @@
  *        one bit for each that counts, the arguments, ranges: what the other function read of our stack, ranges: what it wrote, r0, r1,
  *        and the flags N Z C V as the lowest 4 bits (after a function of the BIOS: r3).
  *        Bits 4 to 16 stand for r0 to r12. They tell what else it gives, against the usual rules: the values follow
+ *        Bit 20: it did not come back to the place after the call. It took an older stack pointer from memory and went on in the middle of the tested
+ *        function (an object that removes itself while the list of objects is worked off). Then follow the address,
+ *        one bit for each of r0 to r12 that is not as before the call, and those 13 values (0 without the bit)
  *     3  the end: r0, r1, ranges: what the function had written. 4 instead of 3: the last call never came back
+ *     5  instead of 3: it does such a thing itself: stack pointer, address, bits and values as above, ranges: what it had written
  * Ranges are: how many, then for each one its address, its length and its bytes, filled up to a multiple of 4.
  *
  * With -DNDS it is the recorder for the main processor of the Nintendo DS (ARMv5TE). ROM is then a file with the memory after the start: address, length and
@@ -74,6 +78,7 @@ static double worked(void) { return (double) clock() / CLOCKS_PER_SEC; }
 #define KEEP 32                /* cases for each function, besides those that reach something new */
 #define KEEP_ALL 320           /* the same with those that go another way through the function */
 #define OWN_STEPS 60000
+#define LONG_STEPS 1000000     /* for a function that calls nothing and is not done by then: it fills or copies a lot */
 #define CALL_STEPS 60000
 #define MAX_POKES 24
 #define MAX_ROM 0x2000000
@@ -197,6 +202,7 @@ static struct { int call; u32 to; } unfilled[256]; /* calls that could not run, 
 static int unfilledCount;
 static int oddly;          /* numbers at addresses that do not fit their size count, as the console reads and writes them. Only when nothing else works: mostly it is a random pointer */
 static int loose;          /* what was left in registers and on the stack may count, and there is a 0 where no memory is */
+static u32 deepest = DEEPEST;  /* less for a function in RAM: garbage must not lie over its own code */
 static u32 room = STACK;   /* the free stack of this function. More only when it needs that: the program can have its own data there */
 static const char* full = ""; /* which limit was reached */
 static int popping;        /* registers are taken back from the stack */
@@ -219,7 +225,8 @@ static struct { int f; u8 old; } undo[1 << 19];
 static int undone;
 static int inputs[1 << 19], inputCount, own[1 << 19], ownCount, callee[1 << 19], calleeCount, spied[1 << 14], spiedCount;
 static u8 calleeOld[1 << 19];
-static struct { u32 at, count; } polled[64], polledDeep[64];
+#define POLLED 64  /* gba.rs has the same */
+static struct { u32 at, count; } polled[POLLED], polledDeep[POLLED];
 
 static u8 out[1 << 22];    /* the record of this run */
 static u32 outSize;
@@ -272,7 +279,16 @@ static void bad(u32 address) {
 	if (state == FINE) { state = FAULT; faultAt = address; }
 }
 
+/* The lowest 5 bits of the control of the copying hardware do not exist: nothing is ever in them. gba.rs has the same. */
+static u8 there(int f, u8 v) {
+#ifndef NDS
+	if (f >= IO_AT + 0xBA && f <= IO_AT + 0xDE && (f - IO_AT - 0xBA) % 12 == 0) return v & 0xE0;
+#endif
+	return v;
+}
+
 static void change(int f, u8 v) {
+	v = there(f, v);
 	if (wroteAt[f] != run) {
 		if (undone == sizeof(undo) / sizeof(undo[0])) { tooMuch("changed memory"); return; }
 		undo[undone].f = f; undo[undone++].old = mem[f];
@@ -290,6 +306,7 @@ static void change(int f, u8 v) {
 }
 
 static void looked(int f) {
+	if (wroteAt[f] != run) mem[f] = there(f, mem[f]);  /* a test put any number there */
 	if (depth) {  /* what does a function that was called see of the caller's stack? */
 		if (wroteAt[f] == run && calleeAt[f] != stamp && spyAt[f] != stamp && f >= EWRAM && f < IO_AT && unflat(f) >= callSp && unflat(f) < SP0 && spiedCount < (int) (sizeof(spied) / sizeof(spied[0]))) {
 			spyAt[f] = stamp; spied[spiedCount++] = f;
@@ -320,7 +337,7 @@ static void looked(int f) {
 
 /* A hardware register that is read over and over changes in the end, or a loop that waits for it would never stop. */
 static u32 poll(u32 address, int reset) {
-	for (int i = 0; i < 64; ++i) {
+	for (int i = 0; i < POLLED; ++i) {
 		if (depth) {
 			if (polledDeep[i].at == address || !polledDeep[i].at) { polledDeep[i].at = address; return polledDeep[i].count = reset ? 0 : polledDeep[i].count + 1; }
 		} else if (polled[i].at == address || !polled[i].at) { polled[i].at = address; return polled[i].count = reset ? 0 : polled[i].count + 1; }
@@ -344,12 +361,13 @@ static int isWhole(u32 a, u32 v) {
 #define isOwn(a) 0
 #endif
 static u32 load(u32 address, int size) {
+	u32 exact = address;
 	address &= ~(size - 1);
 	u32 v = 0;
 	if (inRom(address)) { memcpy(&v, rom + (address & (MAX_ROM - 1)), size); return v; }
 	int f = flat(address);
 	if (f < 0) { if (!loose || (address >= 0x4000 && address < 0x10000000)) bad(address); return 0; }
-	if (f >= SAVE_AT) { looked(f); v = mem[f] * 0x01010101u; }  /* this chip has 8 wires */
+	if (f >= SAVE_AT) { f = flat(exact); looked(f); v = mem[f] * 0x01010101u; }  /* this chip has 8 wires, and all bits of the address. gba.rs has the same */
 	else {
 		if (!depth && !literal && !isOwn(address) && wroteAt[f] != run && sources < 256 && !(address >= SP0 - room && address < SP0 + ABOVE)) {
 			u32 whole = 0; memcpy(&whole, mem + f, size);
@@ -390,6 +408,7 @@ static void dma(int channel) {
 	 * that were already configured on entry, even without a CPU load. */
 	for (int i = 0; i < 12; ++i) looked(r + i);
 	int size = control & 0x400 ? 4 : 2, stepTo = control >> 5 & 3, stepFrom = control >> 7 & 3;
+	if (stepFrom == 3) stepFrom = 0;  /* no program means to do that. mGBA goes up then, and so does gba.rs */
 #ifdef NDS
 	u32 n = count | (control & 0x1F) << 16;
 	if (!n) n = 0x200000;
@@ -414,9 +433,17 @@ static void dma(int channel) {
 static void store(u32 address, u32 v, int size) {
 	address &= ~(size - 1);
 	int f = flat(address);
+#ifndef NDS
+	/* Nothing changes in a cartridge that is written to. Some games do it by mistake, and the port has to make the same one. */
+	if (oddly && address >> 24 >= 8 && address >> 24 < 14) {
+		if (!depth) { put32(1); put32(address); put32(size); put32(size == 4 ? v : v & ((1u << size * 8) - 1)); }
+		return;
+	}
+#endif
 	if (f < 0) { bad(address); return; }
-	/* A fuzzed DMA or block copy must not overwrite the test stack above SP0 (keep 0x03007FF8 INTR_CHECK_BUF and 0x03007FFC INTR_VECTOR open). */
-	if (!depth && address >= SP0 + ABOVE && address < 0x03007FF8u) { bad(address); return; }
+	/* A fuzzed DMA or block copy must not overwrite the test stack above SP0 (keep 0x03007FF0 SOUND_INFO_PTR, 0x03007FF8 INTR_CHECK_BUF and 0x03007FFC INTR_VECTOR open).
+	 * Start-up code that fills the whole stack area does so with its own constants: it takes nothing, and has read nothing yet that a test could have changed. */
+	if (!depth && (now->all || inputCount) && address >= SP0 + ABOVE && address < 0x03007FF0u) { bad(address); return; }
 	if (isHardware(f)) {
 		if (f >= SAVE_AT) size = 1;
 		poll(address, 1);
@@ -594,11 +621,21 @@ static int loadsPc(u32 pc) {
 static int isLiteral(u32 pc) { return cpu.executionMode == MODE_THUMB ? (opcodeAt(pc, 1) & 0xF800) == 0x4800 : (opcodeAt(pc, 0) & 0x0F7F0000) == 0x051F0000; }
 #endif
 
+/* ldr sp,[r11,#12]: it takes back a stack pointer that was kept in memory, and what is on the stack below that is thrown away.
+ * Start-up code loads a constant (`ldr sp,[pc,#8]`), which is not the same thing. lift.rs looks for the same. */
+static u32 ownSteps = OWN_STEPS;
+static int thrown, left;    /* by a function that was called, and by the tested one */
+static int throwsStack(u32 pc) {
+	if (cpu.executionMode != MODE_ARM) return 0;
+	u32 op = opcodeAt(pc, 0), from = op >> 16 & 15;
+	return (op & 0x0C10F000) == 0x0410D000 && from != 13 && from != 15;
+}
+
 static void step(void) {
 	cpu.cycles = 0;
 	cpu.nextEvent = 1 << 30;
 	u32 here = at();
-	int strange = leadsNowhere(here);
+	int strange = leadsNowhere(here), throws = throwsStack(here);
 #ifdef NDS
 	int jumps = loadsPc(here);
 	if (newer(here)) goto done;
@@ -612,10 +649,12 @@ static void step(void) {
 	if (jumps && state == FINE) goTo(loadedPc);
 #endif
 	if (state == FINE && strange) state = LOST;
+	if (throws) { if (depth) thrown = 1; else left = 1; }
 #ifdef NDS
 done:
 #endif
 	if (cpu.privilegeMode != MODE_SYSTEM && cpu.privilegeMode != MODE_USER) return;  /* start-up code gives the interrupts a stack of their own */
+	if (left) return;  /* this is another stack */
 	if ((u32) cpu.gprs[ARM_SP] < calleeLow) calleeLow = cpu.gprs[ARM_SP];
 	if (!depth && (u32) cpu.gprs[ARM_SP] < lowest) lowest = cpu.gprs[ARM_SP];
 	if (lowest < SP0 - room) tooMuch("the stack");
@@ -624,7 +663,7 @@ done:
 /* ---- Calls ---- */
 
 static void beginCall(void) {
-	depth = 1; callSp = calleeLow = cpu.gprs[ARM_SP]; calleeCount = spiedCount = 0;
+	depth = 1; thrown = 0; callSp = calleeLow = cpu.gprs[ARM_SP]; calleeCount = spiedCount = 0;
 	++stamp;
 }
 
@@ -863,10 +902,20 @@ static void nop(struct ARMCore* c) { (void) c; }
 
 static u32 trash(int which) { return (mix(garbage, which + 77) ^ turned) | 0x40000000u; }
 
+static int inBody(u32 pc);
+
+/* Where it goes on, and the registers that are not as they were. What nobody set is garbage. */
+static void putLeap(u32 to, const u32* old) {
+	u32 set = 0;
+	for (int i = 0; i < 13; ++i) set |= (u32) ((u32) cpu.gprs[i] != old[i]) << i;
+	put32(to); put32(set);
+	for (int i = 0; i < 13; ++i) put32(set >> i & 1 ? cpu.gprs[i] : 0);
+}
+
 static void call(u32 back) {
 	u32 target = at(), args[20], sp = cpu.gprs[ARM_SP], top = 0;
 	struct Fn* f = find(target);
-	int count = f ? f->slots : 4, more4 = 0, k = given++, good = 0, before = state, undoneBefore = undone;
+	int count = f ? f->slots : 4, more4 = 0, k = given++, good = 0, landed = 0, before = state, undoneBefore = undone;
 	u32 old[13], more = 0;
 	memcpy(old, cpu.gprs, sizeof(old));
 	if (!isCode(target) && target >> 24 != 2 && target >> 24 != 3) { badTarget = 1; bad(target); return; }  /* no code can be there */
@@ -888,6 +937,7 @@ static void call(u32 back) {
 		struct ARMRegisterFile saved = cpu.regs;
 		int steps = 0;
 		while (state == FINE && steps < CALL_STEPS && !(at() == (back & ~1u) && (u32) cpu.gprs[ARM_SP] == sp)) {
+			if (thrown && (u32) cpu.gprs[ARM_SP] == sp && inBody(at()) && !find(at())) { landed = 1; break; }
 			int where = flat(at());
 			if (!inRom(at()) && (where < 0 || where >= IO_AT)) state = LOST;
 			else { step(); ++steps; }
@@ -915,6 +965,13 @@ static void call(u32 back) {
 		if (sources < 256) source[sources++] = *p;
 	}
 	endCall(count, args, top, more4);
+	if (landed) {
+		if (back == (RET | now->thumb)) { state = LOST; return; }
+		put32(0); put32(0); put32((u32) cpu.cpsr.packed >> 28 | 1u << 20);
+		putLeap(at(), old);
+		go(at(), cpu.executionMode == MODE_THUMB);
+		return;
+	}
 	if (!good) {
 		failed = k + 1;
 		for (int i = 0; i < count && k < 256; ++i) if (args[i] >= sp && args[i] < SP0 && unfilledCount < 256) { unfilled[unfilledCount].call = k; unfilled[unfilledCount++].to = args[i]; }
@@ -925,6 +982,7 @@ static void call(u32 back) {
 	for (int i = 0; i < playing->pokes; ++i) if (playing->poke[i].kind == GIVEN && playing->poke[i].at == (u32) k) cpu.gprs[0] = playing->poke[i].value;
 	if (sources < 256) source[sources++] = (struct Poke) { GIVEN, 4, 0, k, cpu.gprs[0] };
 	/* Nobody may use what a function leaves in r1, r2, r3 and r12, so they hold garbage, except where it is known that a caller looks at them (`gives`).
+	 * One that the function did not touch still has what the caller had there. r1 only where no way through the function touches it, which `gives` says too: lift.rs, `steady`.
 	 * r4 to r11 are as before. Only code that is written by hand breaks these rules. */
 	for (int i = 1; i < 13; ++i) {
 		int free = i < 4 || i == 12, given = good && f && f->gives >> i & 1;
@@ -949,6 +1007,13 @@ static u32 shape, trail;    /* which jumps this run made, and in which order */
 
 static int inBody(u32 pc) {
 	for (int i = 0; i < now->ranges; ++i) if (pc >= now->range[2 * i] && pc <= now->range[2 * i + 1]) return 1;
+	return 0;
+}
+
+/* In the middle of a function that is not the tested one. */
+static int inOther(u32 pc) {
+	if (find(pc)) return 0;
+	for (int k = 0; k < fnCount; ++k) for (int i = 0; i < fns[k].ranges; ++i) if (pc >= fns[k].range[2 * i] && pc <= fns[k].range[2 * i + 1]) return 1;
 	return 0;
 }
 
@@ -1045,12 +1110,14 @@ static u32 intrMainPush(const struct Fn* f) {
 /* BITS says which parts that the function should not look at get a second kind of garbage: registers 0 to 12, the free stack, the stack above.
  * With PORT the registers that a function has to give back are 0, as in the Rust of lift.rs. */
 enum { PORT = 1 << 15 };
+static u32 above[ABOVE / 4];  /* what the caller of a captured state had on the stack. `loadEntry` fills it */
+
 static void play(const struct Case* c, u32 bits) {
 	static u8 real[DEEPEST + ABOVE], old[MAX_POKES][4];
 	int stack = flat(SP0 - room);
 	mem = flavour[c->flavour];
 	playing = c;
-	state = FINE; badTarget = 0; depth = given = failed = unfilledCount = waited = 0; seenAt = 0; faultAt = lostAt = lostMore = 0; lowest = calleeLow = SP0;
+	state = FINE; badTarget = 0; depth = given = failed = unfilledCount = waited = thrown = left = 0; seenAt = 0; faultAt = lostAt = lostMore = 0; lowest = calleeLow = SP0;
 	undone = inputCount = ownCount = calleeCount = spiedCount = sources = compares = edgeCount = codeCount = callCount = 0;
 	outSize = headSize = afterCall = 0;
 	++run; ++stamp;
@@ -1061,6 +1128,7 @@ static void play(const struct Case* c, u32 bits) {
 		u32 v = mix(garbage, i - (room - STACK) / 4) ^ (0u - (bits >> (i * 4 < room ? 13 : 14) & 1));
 		memcpy(mem + stack + i * 4, &v, 4);
 	}
+	if (c->flavour == 3 && oddly) memcpy(mem + flat(SP0), above, ABOVE);  /* a function that is jumped to can work on in the frame of the one before it */
 	memset(&cpu.regs, 0, sizeof(cpu.regs));
 	u32 intrPush = intrMainPush(now);
 	cpu.cpsr.priv = intrPush ? MODE_IRQ : MODE_SYSTEM; cpu.privilegeMode = intrPush ? MODE_IRQ : MODE_SYSTEM;
@@ -1081,6 +1149,8 @@ static void play(const struct Case* c, u32 bits) {
 	cpu.gprs[ARM_LR] = RET | now->thumb;
 	if (isIpReturn(now)) cpu.gprs[12] = RET;
 	if (intrPush) { cpu.bankedRegisters[BANK_NONE][0] = SP0 - intrPush; cpu.bankedRegisters[BANK_NONE][1] = RET; }
+	u32 start[13];
+	memcpy(start, cpu.gprs, sizeof(start));
 	go(now->address, now->thumb);
 	u32 steps = 0, before = 0, beforeThumb = 0, ended = 0, bridge = 0, bridgeThumb = 0, hops = 0;
 	u32 open = 0;  /* where a `bl` inside this function has to come back to, and has not yet */
@@ -1092,7 +1162,17 @@ static void play(const struct Case* c, u32 bits) {
 		u32 link = isIpCall(before, beforeThumb) && ((u32) cpu.gprs[12] & ~1u) == before ? before | 1u : lr;
 		if (pc == open) open = 0;
 		if (pc == RET) {
-			if ((u32) cpu.gprs[ARM_SP] != SP0) state = LOST;
+			u32 sp = cpu.gprs[ARM_SP], popped = 0;
+			/* It gave back that frame too, with the return address in it. */
+			if (oddly && c->flavour == 3 && sp > SP0 && sp <= SP0 + ABOVE && !(sp & 3)) memcpy(&popped, mem + flat(sp - 4), 4);
+			if (sp != SP0 && (popped & ~1u) != RET) state = LOST;
+			break;
+		}
+		if (left && !inBody(pc) && inOther(pc)) {
+			put32(5); put32(cpu.gprs[ARM_SP]);
+			putLeap(pc, start);
+			putOwn();
+			ended = 2;
 			break;
 		}
 		if ((bridge || hops || pointed) && inBody(pc) && !find(pc)) { state = LOST; break; }  /* a random pointer into the middle of this function */
@@ -1135,7 +1215,7 @@ static void play(const struct Case* c, u32 bits) {
 			afterCall = outSize;
 			continue;
 		}
-		if (++steps > OWN_STEPS) {
+		if (++steps > ownSteps) {
 			if (cutAfter && callCount && !ownCount && outSize == afterCall) { ended = 1; break; }  /* it did its work, and then it waits for ever */
 			state = ENDLESS;
 			break;
@@ -1152,7 +1232,7 @@ static void play(const struct Case* c, u32 bits) {
 		stub = 0;
 		if ((cpu.gprs[ARM_LR] & ~1u) == before && (u32) cpu.gprs[ARM_LR] != lr && at() != before) { open = before; stub = at(); }
 	}
-	if (state == FINE) { put32(ended ? 4 : 3); put32(!ended && now->result ? cpu.gprs[0] : 0); put32(!ended && now->result > 4 ? cpu.gprs[1] : 0); putOwn(); }
+	if (state == FINE && ended != 2) { put32(ended ? 4 : 3); put32(!ended && now->result ? cpu.gprs[0] : 0); put32(!ended && now->result > 4 ? cpu.gprs[1] : 0); putOwn(); }
 	if (state != FINE) stuckAt = at();
 	if (callCount > mostCalls) mostCalls = callCount;
 	for (int i = undone - 1; i >= 0; --i) mem[undo[i].f] = undo[i].old;
@@ -1438,6 +1518,14 @@ static void varyValues(const struct Way* way) {
  * stack sentinel and stability perturbations used by every other case. */
 static u32 entry[22];
 static int captured;
+/* Is there a call right before this address in the cartridge? */
+static int isReturn(u32 a) {
+	u32 at = a & ~1u;
+	if (!inRom(at - 4) || !inRom(at)) return 0;
+	if (a & 1) return (opcodeAt(at - 4, 1) & 0xF800) == 0xF000 && (opcodeAt(at - 2, 1) & 0xF800) == 0xF800;
+	return !(at & 3) && (opcodeAt(at - 4, 0) & 0x0F000000) == 0x0B000000;
+}
+
 static void loadEntry(const char* prefix) {
     captured=0;
     char path[4096];
@@ -1449,6 +1537,13 @@ static void loadEntry(const char* prefix) {
         if(entry[1]==(now->address|now->thumb)) {
             memset(flavour[3],0,FLAT);
             captured=fread(flavour[3],1,SAVE_AT,f)==SAVE_AT;
+            for (int i = 0; i < ABOVE / 4; ++i) {
+                int from = flat(entry[17] + i * 4);
+                above[i] = 0;
+                if (from < 0 || from > IO_AT - 4) continue;
+                memcpy(&above[i], flavour[3] + from, 4);
+                if (isReturn(above[i])) above[i] = RET | (above[i] & 1);
+            }
             break;
         }
         if(fseek(f,SAVE_AT+entry[3],SEEK_CUR)) break;
@@ -1528,7 +1623,7 @@ static int tryOut(int runs) {
 		if (state != FINE && (ends[state] > ends[dominant] || (ends[state] == ends[dominant] && state <= dominant))) {
 			dominant = state; lastStuck = stuckAt; lastFault = state == FAULT ? faultAt : 0;
 		}
-		if (state == BIG && lowest < SP0 - room && room < DEEPEST) return -1;
+		if (state == BIG && lowest < SP0 - room && room < deepest) return -1;
 		int news = 0;
 		for (int i = 0; i < edgeCount; ++i) if (!edgeAny[edgeList[i]]) { edgeAny[edgeList[i]] = 1; ++news; }
 		if ((news || (state == FINE && rnd() % 64 == 0)) && seedCount < 256) plant(&seeds[seedCount++], &one);
@@ -1547,15 +1642,31 @@ static void forget(void) {
 	recordCount = 0;
 }
 
+static u32 copies[16][2];  /* code that the program copies to RAM: address and end */
+static int copyCount;
+
+/* The garbage on the stack stays above this code, which the tested function needs. The first STACK bytes are always there. */
+static void keepClear(u32 first, u32 end) {
+	if (first < SP0 - STACK && end <= SP0 - STACK && end > SP0 - deepest) deepest = (SP0 - end) & ~3u;
+}
+
+/* Its own code, and all that was copied with it: its constants can stand behind other functions. */
+static void keepOwn(void) {
+	deepest = DEEPEST;
+	for (int r = 0; r < now->ranges; ++r) keepClear(now->range[2 * r], now->range[2 * r + 1] + 1);
+	for (int i = 0; i < copyCount; ++i) if (now->address >= copies[i][0] && now->address < copies[i][1]) keepClear(copies[i][0], copies[i][1]);
+}
+
 static void learn(const char* folder, int runs) {
 	int done, firstEnds[5], firstUnstable = 0;
 	u32 total = 0, firstCulprits = 0, firstStuck = 0, firstFault = 0;
 	for (int i = 0; i < fnCount; ++i) fns[i].slow = 0;  /* what was slow for the function before this one can be quick here: the result must not depend on the order */
 	mostCalls = 0;
+	keepOwn();
 	for (int level = 0; level < 3; ++level) {  /* first with strict rules */
 		oddly = level > 0; loose = level > 1;
 		room = STACK; cutAfter = 0; full = "";
-		while ((done = tryOut(runs)) < 0) { forget(); room = room == STACK ? 0x1400 : room == 0x1400 ? 0x2800 : DEEPEST; full = ""; }
+		while ((done = tryOut(runs)) < 0) { forget(); room = room == STACK ? 0x1400 : room == 0x1400 ? 0x2800 : DEEPEST; if (room > deepest) room = deepest; full = ""; }
 		/* It never comes back, or does too much for one record, as the main function of a program does: compare what it does up to a number of calls. */
 		for (int most = 200; most > 4 && !recordCount && !unstable && ends[ENDLESS] + ends[BIG]; most /= 6) {
 			if (!mostCalls) break;  /* it calls nothing: every turn would be the same again */
@@ -1564,6 +1675,15 @@ static void learn(const char* folder, int runs) {
 			cutAfter = most;
 			done = tryOut(runs);
 			if (done < 0) done = 0;
+			if (!recordCount) memcpy(ends, before, sizeof(ends));
+		}
+		if (!recordCount && !unstable && ends[ENDLESS] && !mostCalls) {
+			int before[5];
+			memcpy(before, ends, sizeof(ends));
+			ownSteps = LONG_STEPS;
+			done = tryOut(runs);
+			ownSteps = OWN_STEPS;
+			if (done < 0) { forget(); done = 0; }
 			if (!recordCount) memcpy(ends, before, sizeof(ends));
 		}
 		if (!level) { memcpy(firstEnds, ends, sizeof(ends)); firstUnstable = unstable; firstCulprits = culprits; firstStuck = lastStuck; firstFault = lastFault; }
@@ -1715,6 +1835,7 @@ int main(int argc, char** argv) {
 		u32 from = strtoul(p, &p, 16), to = strtoul(p + 1, &p, 16), size = strtoul(p + 1, &p, 16);
 		int f = flat(to);
 		if (f < 0 || size > IO_AT || f + size > IO_AT || !inRom(from) || (from & (MAX_ROM - 1)) + size > romSize) fail("this copy does not fit:", argv[k]);
+		if (copyCount < 16) { copies[copyCount][0] = to; copies[copyCount++][1] = to + size; }
 		for (int i = snapshot; i < 3; ++i) memcpy(flavour[i] + f, rom + (from & (MAX_ROM - 1)), size);
 	}
 	codeRun = calloc(1 << 20, 4); covered = calloc(1 << 20, 1);

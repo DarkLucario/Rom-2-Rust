@@ -29,8 +29,10 @@ pub const BIOS: [(u32, &str); 23] = [(0, "SoftReset"), (1, "RegisterRamReset"), 
 pub const SYSTEM: &str = include_str!("../texts/rom_system.txt");
 /// Raise this after every repair that can help ROM cards that were set aside (record.c, gba.rs, lift.rs, the Ghidra scripts): they get another turn by themselves.
 /// Finished cards stay as they are.
-pub const RECORDER: u32 = 58;
+pub const RECORDER: u32 = 66;
 pub const TIMING: u32 = 1;
+/// Goes up when the lifter finds out something that finished cards can lack without a test showing it (`outgrown`).
+pub const LIFTED: u32 = 3;
 
 /// The number that counts for the cards of this program.
 pub fn recorder(data: &Value) -> u32 {
@@ -735,6 +737,71 @@ pub struct Whole {
     program: Exact,
 }
 
+/// The names of the functions that throw a part of the stack away, and of those where the program goes on after that.
+pub fn jumpers(data: &Value) -> Res<HashSet<String>> {
+    let folder = PathBuf::from(text(data, "root"));
+    let mut program = Exact::of(&folder)?;
+    let found = program.0.take().map(|x| x.2.jumpers()).unwrap_or_default(); // taken: `whole` reads it again, when it has written down which overlays there are
+    if found.is_empty() { return Ok(HashSet::new()) }
+    Ok(functions(&folder)?.into_values().filter(|f| found.contains(&f.address)).map(|f| f.name).collect())
+}
+
+/// The names of ported functions that take more than their Rust does, now that more is known of the ROM, and of those that call them.
+/// Also those whose Rust leaves out the time of a `bx rN` that it shares with another function, or was written without the instructions in the memory,
+/// and those that would be written in another way now: the tests cannot show that a caller needs a register that nobody knew of then.
+pub fn outgrown(dest: &Path, data: &mut Value) -> Res<HashSet<String>> {
+    let mut whole = whole(dest, data)?;
+    let mut files: HashMap<PathBuf, String> = HashMap::new();
+    let (mut found, mut late) = (HashSet::new(), HashSet::new());
+    let passes = whole.program.get().filter(|p| !p.nds).map(|p| p.passes()).unwrap_or_default();
+    for (cid, v) in data["generated"].as_object().into_iter().flatten().filter(|(_, v)| v["rom"] == true) {
+        let file = Path::new(text(v, "project")).join("src").join(format!("{}.rs", crate::cards::module(cid)));
+        let src = files.entry(file.clone()).or_insert_with(|| any_text(&file).unwrap_or_default());
+        let mine: Vec<&Function> = crate::cards::list(v, "addresses").iter().filter_map(|a| whole.known.get(&a.as_u64()?)).collect();
+        let now = drafts(&whole, &mine);
+        for f in mine {
+            let a = f.address;
+            if slots_of(src, &f.name).is_some_and(|n| n < f.slots().count()) { found.insert(a); }
+            if let (Some(old), Some(new)) = (body_of(src, &f.name), now["written"][&f.name].as_str())
+                && does(old) != does(new) { late.insert(a); }
+            if passes.iter().any(|(at, from, to)| *at == a && skips(src, *from, *to)) || matches!(a >> 24, 2 | 3) && unknown(src) { late.insert(a); }
+        }
+    }
+    if let Some(p) = whole.program.get().filter(|_| !found.is_empty()) { found.extend(p.callers(&found)); }
+    found.extend(late);
+    Ok(whole.known.values().filter(|f| found.contains(&f.address)).map(|f| f.name.clone()).collect())
+}
+
+/// Whether this Rust has the time of the instruction at `from`, but not that of the jump at `to` right behind it.
+fn skips(src: &str, from: u64, to: u64) -> bool {
+    let (step, next) = (format!("m.arm7_step(0x{from:08x}, "), format!("0x{to:08x}, "));
+    src.split(&step).skip(1).any(|x| x.split_once("m.arm7_step(").is_none_or(|(_, x)| !x.starts_with(&next)))
+}
+
+/// Whether it has steps of code in the memory without their instructions.
+fn unknown(src: &str) -> bool {
+    re!(STEP, r"m\.arm7_step\(0x0[23][0-9a-f]{6}, (?:true|false), 0x0, 0\);");
+    STEP.is_match(src)
+}
+
+/// What stands between the first line and the last bracket of this function.
+fn body_of<'a>(src: &'a str, name: &str) -> Option<&'a str> {
+    let (_, rest) = src.split_once(&format!("pub fn {name}("))?;
+    let (_, rest) = rest.split_once('\n')?;
+    Some(rest.split_once("\n}").map_or(rest, |x| x.0))
+}
+
+/// The lines that do something. The time of the instructions has its own test, see `skips`.
+fn does(body: &str) -> Vec<&str> {
+    body.lines().map(str::trim).filter(|x| !x.is_empty() && !x.starts_with("//") && !x.starts_with("m.arm7_step(")).collect()
+}
+
+/// How many registers and places on the stack the Rust of this function takes. None: it is not there.
+fn slots_of(src: &str, name: &str) -> Option<usize> {
+    let (_, rest) = src.split_once(&format!("pub fn {name}("))?;
+    Some(rest.split_once(')')?.0.split(',').skip(1).filter(|x| !x.trim().is_empty()).map(|x| if x.trim().ends_with("u64") { 2 } else { 1 }).sum())
+}
+
 /// Finds out what is not known yet, and writes that in `data`.
 pub fn whole(dest: &Path, data: &mut Value) -> Res<Whole> {
     let folder = PathBuf::from(text(data, "root"));
@@ -829,6 +896,9 @@ pub fn whole(dest: &Path, data: &mut Value) -> Res<Whole> {
         }
         for (a, x) in &p.leaves { // also when it left them as they were: a caller that is written by hand looks at them
             known.entry(*a).and_modify(|f| f.gives = sorted(f.gives.iter().cloned().chain(p.names_of(x)).collect()));
+        }
+        for a in p.steady() {
+            known.entry(*a).and_modify(|f| f.gives = sorted(f.gives.iter().cloned().chain(["r1".to_owned()]).collect()));
         }
         for (a, x) in &p.wants {
             // The recorder appends nonstandard registers after all normal slots, including stack slots.

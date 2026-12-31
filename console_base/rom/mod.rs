@@ -395,6 +395,8 @@ impl Beside for Console {
         }
         // Nobody on the link cable: what is sent is gone at once.
         if here(0x128) { m.set_raw(IO + 0x128, m.raw(IO + 0x128) & !0x80); }
+        // Something to send lies ready. The status says so, also after the program only clears it.
+        if a + size > IO + 0x154 && a < IO + 0x158 { m.set_raw(IO + 0x158, m.raw(IO + 0x158) | 8); }
     }
 
     fn turn(&mut self, m: &mut Gba, halt: bool) {
@@ -462,7 +464,7 @@ impl Beside for Console {
             self.seen.saved = true;
         }
     }
-    fn save_out(&mut self) -> u32 { self.bits.pop_front().unwrap_or(1) as u32 }
+    fn save_out(&mut self) -> Option<u32> { self.bits.pop_front().map(u32::from) }
     fn save_read(&self, a: u32) -> Option<u32> {
         let v = match &self.flash {
             Some(f) => f.read(a),
@@ -837,7 +839,7 @@ mod tests {
             fn interrupt(&mut self, _: &mut Gba) -> u16 { 0 }
             fn served(&mut self, _: &mut Gba, _: u16) {}
             fn save_in(&mut self, _: &[u8]) {}
-            fn save_out(&mut self) -> u32 { 0 }
+            fn save_out(&mut self) -> Option<u32> { None }
         }
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let mut m = Gba::new(vec![0; 0x400], 0x0800_0000, |_| None);
@@ -848,6 +850,69 @@ mod tests {
         m.next = 999;
         m.copy(&mut 0x0300_0000, &mut 0x0200_0000, 8, 0);
         assert_eq!(*seen.lock().unwrap(), [(999, 1000), (1005, 1005)]);
+    }
+
+    /// Games write the next 8 bytes only when the chip says that it has kept the last ones.
+    #[test]
+    fn a_serial_save_chip_needs_its_time() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut m = Gba::new(vec![0; 0x400], 0x0800_0000, |_| None);
+        let mut c = Console::new(&[], 0, Box::new(|_, _| Some(0)));
+        c.begin(&mut m);
+        m.beside = Some(Box::new(c));
+        m.next = u64::MAX;
+        for (i, bit) in [1, 0].into_iter().chain([0; 6]).chain([1; 64]).chain([0]).enumerate() { m.set_raw(0x0200_0000 + i as u32 * 2, bit); }
+        let ready = |m: &mut Gba, at: u64| { m.clock.set(at); m.arm7_step(0x0800_0200, true, 0x8800, 0); m.u16(0x0D00_0000u32) };
+        assert_eq!(ready(&mut m, 1000), 1);
+        m.clock.set(2000);
+        m.copy(&mut 0x0200_0000, &mut 0x0D00_0000, 73, 0);
+        let over = m.clock.get();
+        assert_eq!(ready(&mut m, over), 0);
+        assert_eq!(ready(&mut m, 2000 + crate::gba::KEEPING), 0, "the time begins with the last bit, not with the first");
+        assert_eq!(ready(&mut m, over + crate::gba::KEEPING), 1);
+        // Reading keeps it waiting for nothing.
+        let now = m.clock.get();
+        m.copy(&mut 0x0200_0000, &mut 0x0D00_0000, 9, 0);
+        m.copy(&mut 0x0D00_0000, &mut 0x0300_0000, 68, 0);
+        assert_eq!((m.u16(0x0300_0000u32), m.u16(0x0300_0000u32 + 67 * 2)), (0, 1), "at {now}");
+    }
+
+    #[test]
+    fn a_copy_by_the_bios_from_the_cartridge_takes_its_time() {
+        // As an original does it: 10 cycles for each word into the fast memory, with the cartridge at 4 and 2.
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let time = |words: u32| {
+            let mut m = Gba::new(vec![0; 0x400], 0x0800_0000, |_| None);
+            let mut c = Console::new(&[], 0, Box::new(|_, _| Some(0)));
+            c.begin(&mut m);
+            m.beside = Some(Box::new(c));
+            m.set_raw(IO + 0x204, 0x4014);
+            m.arm7_step(0x0800_0200, true, 0xDF0B, 0);
+            m.bios(11, &[0x0800_0100, 0x0300_0000, 0x0400_0000 | words]);
+            m.clock.get()
+        };
+        assert_eq!(time(20) - time(4), 160);
+    }
+
+    #[test]
+    fn something_to_send_shows_in_the_status_of_the_cable() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut m = Gba::new(vec![0; 0x400], 0x0800_0000, |_| None);
+        let mut c = Console::new(&[], 0, Box::new(|_, _| Some(0)));
+        c.begin(&mut m);
+        m.beside = Some(Box::new(c));
+        m.set32(IO + 0x150, 0);
+        assert_eq!(m.u16(IO + 0x158), 0);
+        m.set32(IO + 0x154, 0);
+        assert_eq!(m.u16(IO + 0x158), 8);
+        // The BIOS clears the registers that it is asked to clear, and only those.
+        m.set16(IO + 0x158, 0);
+        m.set16(IO + 0x128, 0x2003);
+        m.set16(IO + 8, 0x1F00);
+        m.bios(1, &[0x20]);
+        assert_eq!((m.u16(IO), m.u16(IO + 0x158), m.u16(IO + 0x128), m.u16(IO + 0x134), m.raw(IO + 8)), (0x80, 8, 0, 0x8000, 0x1F00));
+        m.bios(1, &[0x80]);
+        assert_eq!((m.raw(IO + 8), m.raw(IO + 0x20)), (0, 0x100));
     }
 
     /// An interrupt that is due no later than a copy goes first: the copy waits for the two cycles of its way.
@@ -988,7 +1053,7 @@ mod tests {
                 fn interrupt(&mut self, _: &mut Gba) -> u16 { 0 }
                 fn served(&mut self, _: &mut Gba, _: u16) {}
                 fn save_in(&mut self, _: &[u8]) {}
-                fn save_out(&mut self) -> u32 { 0 }
+                fn save_out(&mut self) -> Option<u32> { None }
             }
             let mut m = Gba::new(vec![0; 0x400], 0x0800_0000, |_| None);
             let mut c = Console::new(&[], 0, Box::new(|_, _| Some(0)));

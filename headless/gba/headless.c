@@ -212,7 +212,9 @@ int wmain(int argc, wchar_t** argv) {
 	_tzset();
 
 	struct VFile* romFile = loadCopy(o.rom, MAX_ROM, 0);
-	struct VFile* saveFile = o.save ? loadCopy(o.save, 0x20000, 16) : NULL; /* emulators can add 16 bytes that would change the clock */
+	/* Emulators can add 16 bytes that would change the clock. Without a save it is an empty file, as in mGBA itself:
+	 * with no file at all, mGBA leaves zeros behind the first 512 bytes of a new 8 KB EEPROM, and a new chip has 0xFF there. */
+	struct VFile* saveFile = o.save ? loadCopy(o.save, 0x20000, 16) : VFileMemChunk(NULL, 0);
 	struct VFile* biosFile = o.bios ? loadCopy(o.bios, 0x4000, 0) : NULL;
 	makeOut();
 	logFile = create(L"log.txt");

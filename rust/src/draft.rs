@@ -1866,6 +1866,26 @@ impl<'a> Draft<'_, 'a> {
                 let does = if set { format!("write_bytes({keep}, {second}, {count})") } else { format!("copy({second}, {keep}, {count})") };
                 E::new(format!("{{ let {keep} = {to}; core::ptr::{does}; {keep} }}"), bytes, LOOSE)
             }
+            "memcmp" | "strncmp" => {
+                let [left, right, limit] = given else { return no("expected two pointers and a length") };
+                let read = pointer(U8, true);
+                let (a, b, n) = (self.value(left)?, self.value(right)?, self.value(limit)?);
+                let (a, b, n) = (self.to(&a, &read)?.text, self.to(&b, &read)?.text, self.index(&n));
+                // Evaluate arguments once. Do not form a full slice: strncmp may
+                // stop at a terminator well before the supplied upper bound.
+                let end = if name == "strncmp" { "if x == 0 { break 0; } " } else { "" };
+                E::new(format!("{{ let (a, b, n) = ({a}, {b}, {n}); let mut i = 0usize; loop {{ \
+                    if i == n {{ break 0; }} let (x, y) = (*a.add(i), *b.add(i)); \
+                    if x != y {{ break x.cmp(&y) as i32; }} {end}i += 1; }} }}"), INT, LOOSE)
+            }
+            "_rotl" | "_rotr" => {
+                let [value, count] = given else { return no("expected a value and rotation count") };
+                let (value, count) = (self.value(value)?, self.value(count)?);
+                let value = self.to(&value, &U32)?;
+                let count = self.to(&count, &U32)?;
+                let op = if name == "_rotl" { "rotate_left" } else { "rotate_right" };
+                E::atom(format!("{}.{op}({})", self.exact(&value), count.text), U32)
+            }
             "strcmp" => { let (a, b) = (self.c_text(given, 0)?, self.c_text(given, 1)?); E::new(format!("{a}.cmp({b}) as i32"), INT, AS) }
             "strlen" => E::new(format!("{}.to_bytes().len() as u64", self.c_text(given, 0)?), SIZE, AS),
             "strcpy" => {

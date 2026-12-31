@@ -145,10 +145,56 @@ pub fn prepare_step(prepare: &str, given: &[OsString], folder: &Path) -> Res<()>
     if p.code != 0 { Err(format!("The prepare step failed: {}", tail(p.text.trim(), 400))) } else { Ok(()) }
 }
 
+// Keep the GNU layout used by the comparison harness. Only select MSVC header
+// branches when ordinary preprocessing failed on a header from this SDK.
+fn sdk_retry(base: &[OsString], error: &str) -> Option<Vec<OsString>> {
+    let (_, diagnostic) = error.split_once("fatal error: '")?;
+    let (header, _) = diagnostic.split_once("' file not found")?;
+    if !base.iter().any(|arg| arg == TARGET[0])
+        || !Path::new(header).components().all(|c| matches!(c, std::path::Component::Normal(_)))
+    {
+        return None;
+    }
+    let kit = base.windows(2)
+        .filter(|pair| pair[0] == "-isystem")
+        .map(|pair| Path::new(&pair[1]))
+        .find(|path| path.ends_with("ucrt"))?
+        .parent()?;
+    let dirs = [kit.join("um"), kit.join("shared")];
+    if !dirs.iter().any(|dir| dir.join(header).is_file()) {
+        return None;
+    }
+    let mut flags = Vec::new();
+    for dir in dirs {
+        flags.extend(cmd!["-isystem", dir]);
+    }
+    // Match TARGET's MS compatibility version. Omit the legacy COM headers,
+    // which require MSVC-specific declarations unsupported in GNU C mode.
+    // GNU C cannot link the UCRT inline printf helpers' function-local
+    // option storage against the MSVC engine. Use the SDK's out-of-line ABI.
+    for (name, value) in [("_MSC_VER", "1940"), ("WIN32_LEAN_AND_MEAN", "1"), ("_NO_CRT_STDIO_INLINE", "1")] {
+        let define = format!("-D{name}");
+        let undef = format!("-U{name}");
+        if !base.iter().any(|arg| {
+            let arg = arg.to_string_lossy();
+            arg == undef || arg.split('=').next() == Some(define.as_str())
+        }) {
+            flags.push(format!("-D{name}={value}").into());
+        }
+    }
+    Some(flags)
+}
+
 /// Expands the file's macros and lets the program's own prepare step, if there is one, fill in graphics and text.
 pub fn ready(base: &[OsString], source: &Path, out: &Path, root: &Path, prepare: &str) -> Res<()> {
     let mut raw = out.with_extension("raw.i");
-    let p = output(&[base, &cmd!["-E", source, "-o", &raw]].concat(), root, 120)?;
+    let preprocess = |flags: &[OsString]| output(&[base, flags, &cmd!["-E", source, "-o", &raw]].concat(), root, 120);
+    let mut p = preprocess(&[])?;
+    let mut legacy_stdio = false;
+    if p.code != 0 && let Some(flags) = sdk_retry(base, &p.errors()) {
+        legacy_stdio = flags.iter().any(|x| x == "-D_NO_CRT_STDIO_INLINE=1");
+        p = preprocess(&flags)?;
+    }
     if p.code != 0 {
         return Err(p.errors());
     }
@@ -156,7 +202,11 @@ pub fn ready(base: &[OsString], source: &Path, out: &Path, root: &Path, prepare:
         prepare_step(prepare, &cmd![raw, out], root)?;
         raw = out.into();
     }
-    std::fs::write(out, no_machine_code(&any_text(&raw)?)).map_err(|e| format!("{}: {e}", out.display()))
+    let mut code = no_machine_code(&any_text(&raw)?);
+    if legacy_stdio {
+        code.push_str("\n#pragma comment(lib, \"legacy_stdio_definitions.lib\")\n");
+    }
+    std::fs::write(out, code).map_err(|e| format!("{}: {e}", out.display()))
 }
 
 /// Assembly of the old processor cannot be compiled for this PC. A stop takes its place; functions with assembly are not compared anyway.
@@ -485,6 +535,40 @@ impl Drop for Busy {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sdk_retry_requires_a_missing_sdk_header_and_c_target() {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let kit = dir.path();
+        std::fs::create_dir(kit.join("shared")).unwrap();
+        std::fs::write(kit.join("shared/example.h"), "").unwrap();
+        let error = "fatal error: 'example.h' file not found";
+        let mut base = cmd!["clang", "-isystem", kit.join("ucrt"), "-D_MSC_VER=1930"];
+        assert!(sdk_retry(&base, error).is_none());
+        base.push(TARGET[0].into());
+        assert!(sdk_retry(&base, "fatal error: 'other.h' file not found").is_none());
+        assert!(sdk_retry(&base, "syntax error").is_none());
+        let flags = sdk_retry(&base, error).unwrap();
+        assert!(!flags.iter().any(|arg| arg.to_string_lossy().contains("_MSC_VER")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_sdk_c_source() {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let source = root.join("socket.c");
+        let out = root.join("socket.i");
+        let mut base = cmd![crate::common::clang().unwrap()];
+        base.extend(TARGET.iter().map(OsString::from));
+        base.extend(crate::common::c_flags(root, &[]));
+        std::fs::write(&source, "#include <winsock2.h>\n#ifndef _MSC_VER\n#include <strings.h>\n#endif\nSOCKET sock;\n").unwrap();
+        ready(&base, &source, &out, root, "").unwrap();
+        let result = output(&[base, cmd!["-fsyntax-only", out]].concat(), root, 30).unwrap();
+        assert_eq!(result.code, 0, "{}", result.errors());
+    }
+
     #[test]
     fn assembly_of_the_old_processor_is_taken_out() {
         assert_eq!(super::no_machine_code("int a(void) { asm volatile(\"mov r0, #1 @ )\\n\" : : \"r\"(1)); return 1; }\nextern int b asm(\"other\");\nint asmus(void);"),
