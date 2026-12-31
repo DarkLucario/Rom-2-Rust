@@ -195,13 +195,16 @@ fn draft_class_body<'a>(node: N<'a>, rust_raw_name: &str, name: String, ctx: &mu
     let shared = !union && fields.iter().any(|(_, t)| t.contains("std::sync::atomic::Atomic"));
     let plain = own.is_empty() && !unknown && !fields.iter().any(|(_, t)| t.starts_with('[') || types::is_span(t)) && !dynamic;
     let copies = if union { None } else { copier(node) };
+    let (begins, unseen) = if union { (None, false) } else { beginner(node, ctx) };
     if union || dynamic || ((shared || copies.is_some()) && !plain) {
         // Written by hand below.
     } else if shared || copies.is_some() {
-        ctx.push("#[derive(Default)]");
+        if begins.is_none() {
+            ctx.push("#[derive(Default)]");
+        }
     } else if (!own.is_empty() || unknown) || fields.iter().any(|(_, t)| t.starts_with('[') || types::is_span(t)) {
         ctx.push("#[derive(Clone)]");
-    } else if !dynamic {
+    } else if !dynamic && begins.is_none() {
         ctx.push("#[derive(Clone, Default)]");
     } else {
         ctx.push("#[derive(Clone)]");
@@ -235,12 +238,16 @@ fn draft_class_body<'a>(node: N<'a>, rust_raw_name: &str, name: String, ctx: &mu
     }
     // `derive` knows no tables of more than 32 places.
     let table = fields.iter().any(|(n, t)| n == "vptr" || t.starts_with('[') || types::is_span(t));
-    if !fields.is_empty() && (union || table || dynamic || (!own.is_empty() || unknown)) {
+    if let Some(begins) = begins {
+        for line in [&format!("impl Default for {name} {{"), "    fn default() -> Self {", &format!("        {begins}"), "    }", "}", ""] {
+            ctx.push(line);
+        }
+    } else if !fields.is_empty() && (union || table || dynamic || (!own.is_empty() || unknown)) {
         let from = ctx.out.len();
         draft_default(node, &name, &fields, &own, union, ctx);
         // Clang only works out the first values of a version where some file makes one. Another
         // file may, and what it wrote is taken before this.
-        if unknown && let Some(line) = ctx.out[from..].iter_mut().find(|l| l.contains("fn default() -> Self {")) {
+        if (unknown || unseen) && let Some(line) = ctx.out[from..].iter_mut().find(|l| l.contains("fn default() -> Self {")) {
             *line = line.replacen("{", &format!("{{ {UNSEEN}"), 1);
         }
     }
@@ -316,6 +323,33 @@ fn draft_class_body<'a>(node: N<'a>, rust_raw_name: &str, name: String, ctx: &mu
     }
 
     ctx.drafted.push(rust_raw_name.to_owned());
+}
+
+/// The call of the constructor that the class has for an object without arguments. C++ runs it for each of them.
+/// Of a version of a template, Clang only has it where the file makes such an object: else the second value is true.
+fn beginner<'a>(class: N<'a>, ctx: &mut Ctx<'a>) -> (Option<String>, bool) {
+    if !ctx.known.places.project {
+        return (None, false);
+    }
+    let found = known::made(class).into_iter().find(|(_, k)| {
+        !k.is_defaulted && !super::templates::is_version(k) && !known::taken_over(k)
+            && k.inner().iter().filter(|p| p.kind == "ParmVarDecl").all(|p| p.init)
+    });
+    let Some((new, node)) = found else { return (None, false) };
+    let version = class.kind == "ClassTemplateSpecializationDecl" || ctx.known.places.class(class.id).is_some_and(|c| c.full.contains('<'));
+    if version && !node.inner().iter().any(|k| k.kind == "CompoundStmt") {
+        return (None, true);
+    }
+    let mut args = Vec::new();
+    for (i, p) in node.inner().iter().filter(|p| p.kind == "ParmVarDecl").enumerate() {
+        // Another object among them would take the place that was said for this one.
+        if !known::is_plain(&types::map_held(p.plain_type(), ctx)) {
+            return (None, false);
+        }
+        let Ok(arg) = known::default_argument(node.id, i, ctx) else { return (None, false) };
+        args.push(arg);
+    }
+    (Some(if args.is_empty() { format!("Self::{new}()") } else { format!("unsafe {{ Self::{new}({}) }}", args.join(", ")) }), false)
 }
 
 /// What an object holds when nothing else is said: the values that the class gives, and zeros.
@@ -656,7 +690,11 @@ fn draft_ctor<'a>(
         } else if let Some(expr_rs) = inits.get(fname).filter(|_| i < first_late) {
             expr_rs.clone()
         } else {
-            types::default_value_for(fty)
+            match types::default_value_for(fty) {
+                // Its own constructor runs below, and only once.
+                v if v == "Default::default()" && inits.contains_key(fname) => "unsafe { std::mem::MaybeUninit::zeroed().assume_init() }".into(),
+                v => v,
+            }
         };
         out.push(format!("{pad}        {fname}: {val},"));
     }

@@ -31,6 +31,11 @@ fn own_class(ty: &str) -> bool {
     ty.strip_prefix("crate::cpp::").is_some_and(|t| !t.starts_with("library::") && !t.starts_with("cpp_own::"))
 }
 
+/// What a function gave belongs to nobody else, so it goes on as it is. Some of it, like a `unique_ptr`, has no copy.
+fn given_back(value: &str, from: &str, to: &str) -> Option<String> {
+    if from == to { Some(value.to_owned()) } else { turned(value, from, to) }
+}
+
 /// `*place = value` between two types, where C++ converts numbers by itself.
 fn turned(value: &str, from: &str, to: &str) -> Option<String> {
     if from == to {
@@ -449,17 +454,17 @@ fn usual(name: &str, whole: &str, says: &[&str], given: &[String], result: &str)
         "format_to" if n >= 2 && result == ty(0) && pushed(ty(0)) == Some("String") && ty(1) == "&'static str" => format!("let more = cpp_format(p1, &CppArgs(vec![{}])); (*p0.0).push_str(&more); p0", (2..n).map(|i| shown(i, ty(i), says)).collect::<Option<Vec<_>>>()?.join(", ")),
         "transform" if n == 4 && two && at(ty(2)).is_some() => {
             let (from, to) = (called("p3", ty(3), &passed(ty(3), 0, "a", e)?)?, elem(2));
-            format!("let mut to = p2; {} to", walk(&format!("*to = {}; to = to.wrapping_add(1);", turned(&from, &gives(ty(3))?, to)?)))
+            format!("let mut to = p2; {} to", walk(&format!("*to = {}; to = to.wrapping_add(1);", given_back(&from, &gives(ty(3))?, to)?)))
         }
         "transform" if n == 4 && two && let Some(of) = pushed(ty(2)).and_then(|t| t.strip_prefix("Vec<")).and_then(|t| t.strip_suffix('>')) => {
-            format!("{} p2", walk(&format!("let v = {}; (*p2.0).push(v);", turned(&called("p3", ty(3), &passed(ty(3), 0, "a", e)?)?, &gives(ty(3))?, of)?)))
+            format!("{} p2", walk(&format!("let v = {}; (*p2.0).push(v);", given_back(&called("p3", ty(3), &passed(ty(3), 0, "a", e)?)?, &gives(ty(3))?, of)?)))
         }
         "transform" if n == 5 && two && at(ty(2)).is_some() && at(ty(3)).is_some() => {
             let from = if whole.contains("bit_xor") && integer(e) && elem(2) == e { "*a ^ *b".to_owned() } else { called("p4", ty(4), &format!("{}, {}", passed(ty(4), 0, "a", e)?, passed(ty(4), 1, "b", elem(2))?))? };
             let of = if from == "*a ^ *b" { e.to_owned() } else { gives(ty(4))? };
-            format!("let (mut b, mut to) = (p2, p3); {} to", walk(&format!("*to = {}; b = b.wrapping_add(1); to = to.wrapping_add(1);", turned(&from, &of, elem(3))?)))
+            format!("let (mut b, mut to) = (p2, p3); {} to", walk(&format!("*to = {}; b = b.wrapping_add(1); to = to.wrapping_add(1);", if from == "*a ^ *b" { from.clone() } else { given_back(&from, &of, elem(3))? })))
         }
-        "generate" if n == 3 && two => format!("{}", walk(&format!("*a = {};", turned(&called("p2", ty(2), "")?, &gives(ty(2))?, e)?))),
+        "generate" if n == 3 && two => format!("{}", walk(&format!("*a = {};", given_back(&called("p2", ty(2), "")?, &gives(ty(2))?, e)?))),
         "remove" | "remove_if" if n == 3 && two && ty(0) == ty(1) => {
             let test = if name == "remove" { if !ordered(e) || elem(2) != e { return None } "*a == v".to_owned() } else { holds("p2", ty(2), &passed(ty(2), 0, "a", e)?)? };
             let (there, next) = if far { ("to.get()", "to.next()") } else { ("to", "to.wrapping_add(1)") };

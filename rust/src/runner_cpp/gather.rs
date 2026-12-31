@@ -25,7 +25,13 @@ struct Parts {
 
 /// How little an item knows of what it should do.
 fn unsure(item: &str) -> i32 {
-    if item.contains("unimplemented!(\"{}\", \"not translated yet: ") { 2 } else { i32::from(item.contains(crate::draft_cpp::class::UNSEEN)) }
+    match item {
+        i if i.contains("unimplemented!(\"{}\", \"not translated yet: ") => 3,
+        i if i.contains(crate::draft_cpp::class::UNSEEN) => 2,
+        // An older draft fills in the fields where the class has a constructor for that.
+        i if i.contains("fn default() -> Self") && !i.contains("Self::new") => 1,
+        _ => 0,
+    }
 }
 
 impl Parts {
@@ -84,11 +90,15 @@ impl Parts {
         }
     }
 
-    /// What says itself how it is copied does not also get Rust's own way, which an older draft may have.
+    /// What says itself how it is copied or made does not also get Rust's own way, which another draft may have.
     fn settle(&mut self) {
-        let own: BTreeSet<String> = self.items.iter().filter_map(|i| Some(i.0.strip_prefix("impl Clone for ")?.split(" {").next()?.to_owned())).collect();
+        let says = |of: &str| -> BTreeSet<String> { self.items.iter().filter_map(|i| Some(i.0.strip_prefix(of)?.split(" {").next()?.to_owned())).collect() };
+        let (own, made) = (says("impl Clone for "), says("impl Default for "));
         for (item, _) in &mut self.items {
             let name = item.lines().find_map(|l| l.strip_prefix("pub struct ")).map(|l| l.trim_end_matches(['{', ' ', ';']).to_owned());
+            if name.as_ref().is_some_and(|n| made.contains(n)) {
+                *item = item.replacen("#[derive(Clone, Default)]", "#[derive(Clone)]", 1).replacen("#[derive(Default)]\n", "", 1);
+            }
             if name.is_some_and(|n| own.contains(&n)) {
                 *item = item.replacen("#[derive(Clone, Default)]", "#[derive(Default)]", 1).replacen("#[derive(Clone)]\n", "", 1);
             }
@@ -475,7 +485,31 @@ fn undefined(text: &str, known: &BTreeSet<(String, String)>) -> Option<String> {
         from = end;
     }
     out.push_str(&text[from..]);
+    changed |= unmade(&mut out, known);
     changed.then_some(out)
+}
+
+/// The same for `fn default()` of a class whose constructor no file has.
+fn unmade(text: &mut String, known: &BTreeSet<(String, String)>) -> bool {
+    let (mut class, mut within, mut changed) = (String::new(), false, false);
+    let lines: Vec<String> = text.split('\n').map(|line| {
+        let said = line.trim_start();
+        if let Some(of) = said.strip_prefix("impl Default for ").and_then(|l| l.strip_suffix(" {")) {
+            class = of.to_owned();
+        }
+        if !std::mem::replace(&mut within, said == "fn default() -> Self {") || class.is_empty() {
+            return line.to_owned();
+        }
+        let does = said.split_once(" /* ").filter(|w| w.0.ends_with(": no file defines it\")")).and_then(|w| w.1.strip_suffix(" */")).unwrap_or(said);
+        let Some(new) = does.strip_prefix("unsafe { ").unwrap_or(does).strip_prefix("Self::").and_then(|c| c.split('(').next()) else { return line.to_owned() };
+        let now = if known.contains(&(class.clone(), new.to_owned())) { does.to_owned() } else { format!("unimplemented!(\"{class}::{new}: no file defines it\") /* {does} */") };
+        changed |= now != said;
+        format!("{}{now}", &line[..line.len() - said.len()])
+    }).collect();
+    if changed {
+        *text = lines.join("\n");
+    }
+    changed
 }
 
 #[test]
@@ -485,6 +519,10 @@ fn tables_stop_where_no_file_has_the_method() {
     let new = undefined(text, &known).unwrap();
     assert!(new.contains("(*(at as *mut A)).Run() } } call }") && new.contains("-> u32 { unsafe { unimplemented!(\"A::Get: no file defines it\") /* (*(at as *mut A)).Get(__a0) */ } } call }"), "{new}");
     assert!(undefined(&new, &known).is_none());
+    let made = "impl Default for A {\n    fn default() -> Self {\n        Self::new()\n    }\n}\n";
+    let gone = undefined(made, &known).unwrap();
+    assert!(gone.contains("        unimplemented!(\"A::new: no file defines it\") /* Self::new() */"), "{gone}");
+    assert_eq!(undefined(&gone, &BTreeSet::from([("A".to_owned(), "new".to_owned())])).as_deref(), Some(made));
     // The file with the method is back.
     let both = methods(&text.replace("Run(&mut self) {}\n", "Run(&mut self) {}\n    pub fn Get(&mut self) {}\n")).into_iter().collect();
     assert_eq!(undefined(&new, &both).as_deref(), Some(text));

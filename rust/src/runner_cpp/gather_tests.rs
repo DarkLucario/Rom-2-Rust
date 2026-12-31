@@ -42,6 +42,20 @@ fn versions_that_only_one_library_tells_apart_are_one() {
 
 /// Three files that use each other's names in every way that a project does. Together they must be one crate.
 #[test]
+fn a_constructor_comes_before_filled_in_fields() {
+    let plain = "#[repr(C)]\n#[derive(Clone, Default)]\npub struct Q_u8 {\n    pub at: u32,\n}\n";
+    let fills = "#[repr(C)]\n#[derive(Clone)]\npub struct Q_u8 {\n    pub at: u32,\n}\n\nimpl Default for Q_u8 {\n    fn default() -> Self {\n        Self { at: 0 }\n    }\n}\n";
+    let runs = "#[repr(C)]\n#[derive(Clone)]\npub struct Q_u8 {\n    pub at: u32,\n}\n\nimpl Default for Q_u8 {\n    fn default() -> Self {\n        Self::new()\n    }\n}\n";
+    for all in [[plain, fills, runs], [runs, fills, plain], [fills, runs, plain]] {
+        let mut parts = Parts::default();
+        all.iter().for_each(|c| parts.add(c));
+        parts.settle();
+        let code = parts.lines().collect::<Vec<_>>().join("\n");
+        assert!(code.matches("Default").count() == 1 && code.contains("Self::new()") && code.contains("#[derive(Clone)]"), "{code}");
+    }
+}
+
+#[test]
 fn files_find_each_others_names() {
     use std::ffi::OsString;
     let clang = crate::common::clang_pp().unwrap();
@@ -1151,7 +1165,10 @@ u32 views(u32 n) { Signer s{n}; std::vector<short> in{popped(n)}; u32 r = u32(in
 #[test]
 fn objects_know_their_own_address() {
     runs_alike(r#"
+#include <algorithm>
+#include <array>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <vector>
@@ -1175,7 +1192,21 @@ u32 shared(u32 n) { auto s = std::make_shared<System>(n); std::shared_ptr<System
 u32 held(u32 n) { Holder h(n % 5, "ab"); Holder g; auto e = std::make_unique<Early>(); return h.inner.Sum() * 5 + g.inner.Sum() * 3 + e->system.Sum() + u32(h.name.size() * 1000 + g.name.size()) + h.plain.b + Flat(n).b; }
 System global(12);
 u32 lasting(u32 n) { static System kept(n); return kept.Sum() + global.Sum() * 3; }
-"#, &["local", "shared", "held", "lasting"]);
+static u32 begun = 0;
+template <typename T> struct Chain { struct Link { T held{}; Link* next = nullptr; };
+    Chain() { last = first = new Link(); ++begun; } ~Chain() { while (first) { Link* n = first->next; delete first; first = n; } } Chain(const Chain&) = delete;
+    void Push(T v) { last->held = v; last->next = new Link(); last = last->next; ++size; } T Pop() { Link* f = first; T v = f->held; first = f->next; delete f; --size; return v; }
+    Link* first; Link* last; u32 size = 0; };
+template <typename T> struct Both { Chain<T> chain; u32 more = 3; void Push(T v) { chain.Push(v); } };
+struct Tally { u32 n; explicit Tally(u32 a = 5, bool b = true) : n{a + (b ? 1u : 0u)} { ++begun; } };
+struct Stool { u32 a; u32 b; Stool() : a{4} { b = a * 2; ++begun; } };
+struct Desk { Both<u32> jobs; Tally tally; Stool plain[3]; std::vector<Stool> rest; };
+u32 begins(u32 n) { begun = 0; auto d = std::make_unique<Desk>(); Desk e; d->jobs.Push(n + 1); d->jobs.Push(n + 2); e.jobs.Push(n * 7); d->rest.resize(n % 5);
+    u32 r = d->jobs.chain.Pop() * 3 + d->jobs.chain.Pop() + e.jobs.chain.Pop() + d->tally.n + e.plain[2].b; for (auto& p : d->rest) r += p.b * 100; return r * 100 + begun; }
+static std::unique_ptr<Tally> tallied(const u32& n) { return std::make_unique<Tally>(n * 3); }
+u32 turned(u32 n) { u32 from[4] = {n, n + 1, n + 2, 9}; std::array<std::unique_ptr<Tally>, 4> to; std::transform(from, from + 4, to.begin(), tallied);
+    std::vector<std::unique_ptr<Tally>> more; std::transform(from, from + 3, std::back_inserter(more), tallied); u32 r = 0; for (auto& t : to) r = r * 5 + t->n; for (auto& t : more) r = r * 3 + t->n; return r; }
+"#, &["local", "shared", "held", "lasting", "begins", "turned"]);
 }
 
 #[test]
