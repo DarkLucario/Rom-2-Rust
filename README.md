@@ -335,6 +335,8 @@ functions start; two Ghidra scripts carry that out. Things to know:
 `rom2rust split game.iso` opens a PSP disc (`.iso`, `.cso`) or a homebrew's `EBOOT.PBP`. `rust/src/split/psp.rs` takes the main program and all modules off it, and Ghidra
 recovers each one, about a minute for a module. A stopped run goes on where it was. The main program gets the addresses that it has on the console, so they fit a memory dump of `emulate --ram`.
 Modules all get the same made-up address, 09000000. Many modules carry copies of the same library: `recovered/shared.tsv` names the copies, and only the first gets a card.
+A module can also use functions and variables of the main program. Its own list of addresses does not name those places, but a file beside it can hold a second list, plain or packed, and
+the pipeline fills them in from there as the game does. Projects that were split before this keep their C with the old low addresses, while the comparison already uses the right ones.
 "The same" is about the code. The tables that it reads can still differ between modules. Encrypted programs are left out, never decrypted.
 
 PSP cards are compared with the original machine code, and `rom2rust run` and `work` handle them like GBA cards. `rom_files/psp.rs` runs one original function at a time and then the port, with the same

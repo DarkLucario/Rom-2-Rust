@@ -23,7 +23,10 @@ pub const SYSTEM: &str = include_str!("../texts/psp_system.txt");
 const RUNS: u64 = 4000;
 const KEPT: usize = 300;
 /// Raise this when a repair can help PSP cards that were set aside: they get another turn then.
-pub const RECORDER: u32 = 62;
+pub const RECORDER: u32 = 63;
+
+/// What a module has to know about a function of the main program.
+struct Outside { takes: (u8, u8), gives: machine::Gives, vectors: (u128, u128, u128) }
 
 // ---- The program in memory ----
 
@@ -32,11 +35,18 @@ pub struct Image {
     pub ram: Vec<u8>,
     pub start: u32,
     /// Its variables: these are not constant.
-    pub variables: (u32, u32),
+    pub variables: Vec<(u32, u32)>,
 }
 
 impl Image {
     pub fn word(&self, a: u32) -> Option<u32> { crate::bytes::u32_at(&self.ram, a.checked_sub(RAM)? as usize) }
+    /// A module works with the variables of the main program too, which lies before it.
+    fn beside(&mut self, main: &Image) {
+        let (from, to) = ((main.start - RAM) as usize, main.ram.len());
+        if to > (self.start - RAM) as usize { return }
+        self.ram[from..to].copy_from_slice(&main.ram[from..]);
+        self.variables.extend(&main.variables);
+    }
     fn ours(&self, a: u32) -> bool { a % 4 == 0 && a >= self.start && ((a - RAM) as usize) < self.ram.len() }
 }
 
@@ -68,7 +78,8 @@ pub fn image(data: &[u8], main: bool) -> Res<Image> {
         for (at, size) in lists {
             let rows: Vec<(u32, u32)> = data.get(at as usize..).and_then(|x| x.get(..size as usize)).ok_or_else(bad)?.as_chunks::<8>().0.iter()
                 .map(|x| (u32::from_le_bytes(x[..4].try_into().unwrap()), u32::from_le_bytes(x[4..].try_into().unwrap()))).collect();
-            relocate(&mut ram, &rows, base, &parts).ok_or_else(bad)?;
+            let part = |i: u32| Some(base.wrapping_add(parts.get(i as usize)?[2]));
+            relocate(&mut ram, &rows, &|i, a| Some(part(i)?.wrapping_add(a).checked_sub(RAM)? as usize), &part).ok_or_else(bad)?;
         }
     }
     let changing: Vec<&Vec<u32>> = sections.iter().filter(|s| s[2] & 3 == 3 && s[2] & 4 == 0 && s[5] > 0 && name_of(data, &sections, half(50).unwrap_or(0), s[0]).is_some_and(|n| n.starts_with(".data") || n.starts_with(".bss") || n.starts_with(".sdata") || n.starts_with(".sbss"))).collect();
@@ -76,7 +87,7 @@ pub fn image(data: &[u8], main: bool) -> Res<Image> {
         (Some(a), Some(b)) => (a, b.min(end)),
         _ => load.iter().skip(1).last().map_or((0, 0), |p| (base + p[2], base + p[2] + p[5])),
     };
-    Ok(Image { ram, start, variables })
+    Ok(Image { ram, start, variables: vec![variables] })
 }
 
 fn name_of<'a>(data: &'a [u8], sections: &[Vec<u32>], names: u32, at: u32) -> Option<&'a str> {
@@ -84,9 +95,9 @@ fn name_of<'a>(data: &'a [u8], sections: &[Vec<u32>], names: u32, at: u32) -> Op
     std::str::from_utf8(&from[..from.iter().position(|x| *x == 0)?]).ok()
 }
 
-fn relocate(ram: &mut [u8], rows: &[(u32, u32)], base: u32, parts: &[Vec<u32>]) -> Option<()> {
-    let part = |i: u32| Some(base.wrapping_add(parts.get(i as usize)?[2]));
-    let place = |r: &(u32, u32)| Some(part(r.1 >> 8 & 255)?.wrapping_add(r.0).checked_sub(RAM)? as usize);
+/// `at`: where a place in this part of the program is in `ram`. `part`: the address of a part that is meant.
+fn relocate(ram: &mut [u8], rows: &[(u32, u32)], at: &dyn Fn(u32, u32) -> Option<usize>, part: &dyn Fn(u32) -> Option<u32>) -> Option<()> {
+    let place = |r: &(u32, u32)| at(r.1 >> 8 & 255, r.0);
     let old: Vec<u32> = rows.iter().map(|r| crate::bytes::u32_at(ram, place(r)?)).collect::<Option<_>>()?;
     // The lower half that belongs to each upper one: the next one in the list.
     let mut low = vec![0u32; rows.len()];
@@ -112,6 +123,60 @@ fn relocate(ram: &mut [u8], rows: &[(u32, u32)], base: u32, parts: &[Vec<u32>]) 
         ram[at..at + 4].copy_from_slice(&new.to_le_bytes());
     }
     Some(())
+}
+
+/// The parts of a program that are loaded: where they are in the file, their address and their size there.
+fn loaded(data: &[u8]) -> Option<Vec<(usize, u32, u32)>> {
+    let word = |at: usize| crate::bytes::u32_at(data, at);
+    let (ph, n) = (word(28)? as usize, word(44)? as usize & 0xFFFF);
+    (0..n).map(|i| ph + i * 32).filter(|p| word(*p) == Some(1)).map(|p| Some((word(p + 4)? as usize, word(p + 8)?, word(p + 16)?))).collect()
+}
+
+/// A module can be made for one main program: it then calls its functions and uses its variables, as if that one began at 0. The module's own list
+/// of addresses does not name those places. The game keeps a second list in the same form in a file beside the module, plain or packed, and adds
+/// where the main program is. This does the same. False: there are no such places, or there is no list that names every one of them.
+pub(crate) fn join(data: &mut [u8], main: &[u8], beside: &mut dyn Iterator<Item = Vec<u8>>) -> bool {
+    let relocatable = |x: &[u8]| x.get(16..18) == Some(&[0xA0, 0xFF]);
+    let (Some(parts), Some(other)) = (loaded(data), loaded(main)) else { return false };
+    if !relocatable(data) || !relocatable(main) || parts.is_empty() { return false }
+    let word = |at: usize| crate::bytes::u32_at(data, at);
+    let place = |i: u32, a: u32| { let p = parts.get(i as usize)?; (a.checked_add(4)? <= p.2).then_some(p.0 + a as usize) };
+    let (Some(sh), Some(count)) = (word(32), word(48)) else { return false };
+    let sections: Vec<[u32; 6]> = (0..count as usize & 0xFFFF).filter_map(|i| { let at = sh as usize + i * 40; Some([word(at)?, word(at + 4)?, word(at + 8)?, word(at + 12)?, word(at + 16)?, word(at + 20)?]) }).collect();
+    let pairs = |x: &[u8]| -> Vec<(u32, u32)> { x.as_chunks::<8>().0.iter().map(|x| (u32::from_le_bytes(x[..4].try_into().unwrap()), u32::from_le_bytes(x[4..].try_into().unwrap()))).collect() };
+    let named: HashSet<usize> = sections.iter().filter(|s| s[1] == 0x7000_00A0).filter_map(|s| data.get(s[4] as usize..)?.get(..s[5] as usize)).flat_map(pairs).filter_map(|r| place(r.1 >> 8 & 255, r.0)).collect();
+    let jumps: HashSet<usize> = sections.iter().filter(|s| s[1] == 1 && s[2] & 4 != 0).flat_map(|s| (s[4]..s[4].saturating_add(s[5])).step_by(4)).map(|a| a as usize)
+        .filter(|a| word(*a).is_some_and(|w| w >> 26 == 3) && !named.contains(a)).collect();
+    if jumps.is_empty() { return false }
+    // A row of the list: the kind of address fits what is in that place.
+    let fits = |r: &(u32, u32)| r.0 % 4 == 0 && r.1 >> 24 == 0 && other.len() > (r.1 >> 16) as usize && place(r.1 >> 8 & 255, r.0).is_some_and(|at| !named.contains(&at) && match (r.1 & 255, word(at).unwrap_or(0) >> 26) {
+        (2, _) | (4, 2 | 3) | (5, 15) => true,
+        (6, op) => op >= 8 && op != 15,
+        _ => false,
+    });
+    let list = beside.flat_map(unpacked).find_map(|x| (0..8).find_map(|from| {
+        let rows = pairs(x.get(from..)?);
+        rows.split(|r| !fits(r)).find(|run| run.len() >= jumps.len() && {
+            let there: HashSet<usize> = run.iter().filter_map(|r| place(r.1 >> 8 & 255, r.0)).collect();
+            jumps.is_subset(&there)
+        }).map(<[_]>::to_vec)
+    }));
+    let Some(list) = list else { return false };
+    let base = u32::from_str_radix(MAIN, 16).unwrap();
+    let parts = parts.clone();
+    relocate(data, &list, &|i, a| Some(parts.get(i as usize)?.0 + a as usize), &|i| Some(base + other.get(i as usize)?.1)).is_some()
+}
+
+/// A file as it is, and what is packed in it when that begins near its start.
+fn unpacked(x: Vec<u8>) -> Vec<Vec<u8>> {
+    use std::io::Read;
+    let mut all: Vec<Vec<u8>> = (0..16).filter(|i| x.get(*i..i + 2).is_some_and(|h| h[0] & 15 == 8 && u16::from_be_bytes([h[0], h[1]]) % 31 == 0)).filter_map(|i| {
+        let mut out = vec![];
+        let _ = flate2::read::ZlibDecoder::new(&x[i..]).take(64 << 20).read_to_end(&mut out); // what came before an error counts too
+        (out.len() > 64).then_some(out)
+    }).collect();
+    all.push(x);
+    all
 }
 
 // ---- What the instructions do ----
@@ -456,6 +521,8 @@ pub struct Program {
     pub image: Image,
     /// Where functions begin.
     pub starts: BTreeSet<u32>,
+    /// Functions of the main program that a module calls.
+    outside: HashMap<u32, Outside>,
     code: HashMap<u32, Code>,
     /// What each reads of its arguments, and what others or Ghidra want back from it.
     reads: HashMap<u32, Set>,
@@ -475,12 +542,15 @@ fn all_of(n: (u8, u8)) -> Set { ((1 << n.0) - 1) << 4 | ((1 << n.1) - 1) << 44 }
 
 impl Program {
     /// `types`: what Ghidra says that functions give back.
-    pub fn new(image: Image, starts: BTreeSet<u32>, types: &HashMap<u32, String>) -> Program {
+    pub fn new(image: Image, starts: BTreeSet<u32>, types: &HashMap<u32, String>, main: Option<&Program>) -> Program {
+        let known: BTreeSet<u32> = starts.iter().chain(main.iter().flat_map(|m| &m.starts)).copied().collect();
         let system = starts.iter().copied().filter(|a| image.word(*a) == Some(0x03E0_0008) && image.word(a + 4) == Some(0)).collect();
         let list: Vec<u32> = starts.iter().copied().collect();
-        let codes = compare::each(8, list.len(), |i| code(&image, list[i], &starts));
+        let codes = compare::each(8, list.len(), |i| code(&image, list[i], &known));
+        let called = codes.iter().flat_map(|c| c.steps.values()).flat_map(|s| s.away.into_iter().chain(match s.goes { Some(Goes::Call { to, .. }) => Some(to), _ => None }));
+        let outside: HashMap<u32, Outside> = main.map_or_else(HashMap::new, |m| called.filter(|a| m.starts.contains(a)).map(|a| (a, Outside { takes: m.takes(a), gives: m.what(a), vectors: m.vectors.get(&a).copied().unwrap_or_default() })).collect());
         let gives = types.iter().map(|(a, t)| (*a, match t.trim() { "void" => 0, "float" => F0, t if t.contains("8") && !t.contains('*') || t.contains("longlong") => V0 | V1, _ => V0 })).collect();
-        let mut p = Program { image, code: list.iter().copied().zip(codes).collect(), starts, reads: HashMap::new(), gives, vectors: HashMap::new(), system };
+        let mut p = Program { image, code: list.iter().copied().zip(codes).collect(), starts, reads: HashMap::new(), gives, vectors: outside.iter().filter(|x| x.1.vectors.0 | x.1.vectors.1 != 0).map(|(a, x)| (*a, (x.vectors.0, x.vectors.1, 0))).collect(), outside, system };
         p.settle(&list);
         p.settle_vectors();
         p
@@ -582,10 +652,14 @@ impl Program {
 
     fn shared_vectors(&self) -> machine::Vectors { self.vectors.iter().filter(|x| x.1.0 | x.1.1 != 0).map(|(a, v)| (*a, (v.0, v.1))).collect() }
 
+    fn knows(&self, a: u32) -> bool { self.starts.contains(&a) || self.outside.contains_key(&a) }
+    fn all_takes(&self) -> machine::Takes { self.starts.iter().chain(self.outside.keys()).map(|a| (*a, self.takes(*a))).collect() }
+
     fn given(&self, a: u32) -> Set { self.gives.get(&a).copied().unwrap_or(0) }
 
     /// How many arguments go into a call. Nobody knows what the console's own functions and unknown ones take, so for these it is all of them.
     pub fn takes(&self, to: u32) -> (u8, u8) {
+        if let Some(x) = self.outside.get(&to) { return x.takes }
         if self.system.contains(&to) { return (8, 0) }
         if !self.starts.contains(&to) { return (8, 8) }
         many(self.reads.get(&to).copied().unwrap_or(0))
@@ -638,6 +712,7 @@ impl Program {
 
     /// Which parts of an answer count: v0, v1, f0.
     pub fn what(&self, a: u32) -> machine::Gives {
+        if let Some(x) = self.outside.get(&a) { return x.gives }
         let g = self.given(a);
         (g & V0 != 0 || g & V1 != 0 && g & F0 == 0, g & V1 != 0, g & F0 != 0, self.vectors.get(&a).map_or(0, |v| v.2))
     }
@@ -901,14 +976,14 @@ impl Program {
         let all = c.steps.len();
         let no = |plan: Plan, why: String| Tried { plan, reached: 0, all, why: Some(why) };
         if let Some(why) = &c.unknown { return no(plan, why.clone()) } // also when only one way through it does: that way would never be compared
-        let takes = self.starts.iter().map(|x| (*x, self.takes(*x))).collect();
-        let base = Arc::new(Base { ram: ram.clone(), variables: self.image.variables, numbers: plan.numbers.clone(), takes, vectors: self.shared_vectors() });
+        let takes = self.all_takes();
+        let base = Arc::new(Base { ram: ram.clone(), variables: self.image.variables.clone(), numbers: plan.numbers.clone(), takes, vectors: self.shared_vectors() });
         let (mut seen, mut pairs) = (HashSet::new(), HashSet::new());
         let (mut bad, mut endless, until) = (BTreeMap::<String, usize>::new(), 0, Instant::now() + Duration::from_secs(4));
         let mut others = vec![];
         for seed in 0..RUNS {
             let (mut path, mut last) = (vec![], 0);
-            match machine::original(&base, a, plan.takes, plan.gives, seed, &|x| x != a && self.starts.contains(&x), &mut |pc| { path.push((last, pc)); last = pc; }) {
+            match machine::original(&base, a, plan.takes, plan.gives, seed, &|x| x != a && self.knows(x), &mut |pc| { path.push((last, pc)); last = pc; }) {
                 // Past the end of a table, for example, because a function that checks the number got an invented answer.
                 Ok(_) if c.steps.get(&last).is_none_or(|s| s.table) || path.iter().any(|x| !c.steps.contains_key(&x.1)) => *bad.entry("it jumps out of its own code".into()).or_default() += 1,
                 Ok(_) => {
@@ -965,18 +1040,32 @@ fn kind(f: &Function) -> Option<String> {
     Some(before.rsplit('\n').next()?.trim().into())
 }
 
+static FOUND: Mutex<Vec<(PathBuf, Arc<crate::split::psp::Found>)>> = Mutex::new(vec![]);
 static LOADED: Mutex<Vec<((PathBuf, String), Arc<Whole>)>> = Mutex::new(vec![]);
 
-fn whole(data: &Value, wanted: &str) -> Res<Arc<Whole>> {
+fn whole(data: &Value, wanted: &str) -> Res<Arc<Whole>> { load(&mut LOADED.lock().unwrap_or_else(|e| e.into_inner()), data, wanted) }
+
+/// All programs of the disc. Taking them off it takes a while.
+fn found(source: &Path) -> Res<Arc<crate::split::psp::Found>> {
+    let mut kept = FOUND.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(x) = kept.iter().find(|x| x.0 == source) { return Ok(x.1.clone()) }
+    let folder = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let new = Arc::new(crate::split::psp::programs(source, folder.path())?);
+    *kept = vec![(source.into(), new.clone())];
+    Ok(new)
+}
+
+fn load(kept: &mut Vec<((PathBuf, String), Arc<Whole>)>, data: &Value, wanted: &str) -> Res<Arc<Whole>> {
     let root = PathBuf::from(text(data, "root"));
     let key = (root.clone(), wanted.to_owned());
-    let mut kept = LOADED.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(x) = kept.iter().find(|x| x.0 == key) { return Ok(x.1.clone()) }
     let source = common::resolve(Path::new(text(data, "source"))).map_err(|e| format!("{}: {e}", text(data, "source")))?;
-    let folder = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let found = crate::split::psp::programs(&source, folder.path())?;
+    let found = found(&source)?;
     let one = found.programs.iter().find(|p| p.name == wanted).ok_or_else(|| format!("The program {wanted} is not on this disc any more."))?;
-    let image = image(&one.data, one.main)?;
+    let mut image = image(&one.data, one.main)?;
+    let first = found.programs.iter().find(|p| p.main).map(|p| p.name.as_str());
+    let main = match first { Some(name) if one.joined => load(kept, data, name).ok(), _ => None };
+    if let Some(m) = &main { image.beside(&m.program.image); }
     let functions = functions(&any_text(&root.join(format!("{wanted}.c")))?);
     let mut starts: BTreeSet<u32> = functions.iter().map(|f| f.address).collect();
     starts.extend(any_text(&root.join("shared.tsv"))?.lines().filter_map(|x| { let mut x = x.split('\t'); (x.next()? == wanted).then(|| u32::from_str_radix(x.next()?, 16).ok())? }));
@@ -986,8 +1075,8 @@ fn whole(data: &Value, wanted: &str) -> Res<Arc<Whole>> {
     if std::fs::read(&ram).ok().as_ref() != Some(&image.ram) { std::fs::write(&ram, &image.ram).map_err(said)?; }
     let types = functions.iter().filter_map(|f| Some((f.address, kind(f)?))).collect();
     let bytes = Arc::new(image.ram.clone());
-    let whole = Arc::new(Whole { program: Program::new(image, starts, &types), functions, ram, bytes });
-    if kept.len() > 3 { kept.remove(0); } // a program with its memory is large
+    let whole = Arc::new(Whole { program: Program::new(image, starts, &types, main.as_ref().map(|m| &m.program)), functions, ram, bytes });
+    if kept.len() > 3 && let Some(i) = kept.iter().position(|x| Some(x.0.1.as_str()) != first) { kept.remove(i); } // a program with its memory is large
     kept.push((key, whole.clone()));
     Ok(whole)
 }
@@ -1042,8 +1131,8 @@ fn write(c: &Value, project: &Path, kept: &Path, whole: &Whole, mine: &[&Functio
     }
     if !good.is_empty() {
         let name = test_name(id(c));
-        let near: BTreeMap<u32, (u8, u8)> = p.starts.iter().map(|a| (*a, p.takes(*a))).collect();
-        let plans = Plans { ram: whole.ram.to_string_lossy().replace('\\', "/"), variables: p.image.variables, takes: near, vectors: p.shared_vectors(), plans: good.iter().map(|x| x.1.plan.clone()).collect() };
+        let near = p.all_takes();
+        let plans = Plans { ram: whole.ram.to_string_lossy().replace('\\', "/"), variables: p.image.variables.clone(), takes: near, vectors: p.shared_vectors(), plans: good.iter().map(|x| x.1.plan.clone()).collect() };
         write_plain(&kept.join(format!("{name}.rec")), &plans.text())?;
         write_plain(&kept.join(format!("{name}.rs")), &rust_test(&name, &crate::rom_calls::crate_name(project)?, &module_of(id(c)), p, &good))?;
         write_plain(&kept.join("stub.rs"), &stub(id(c), mine, whole))?;
@@ -1087,7 +1176,7 @@ fn stub(cid: &str, mine: &[&Function], whole: &Whole) -> String {
     let head = |a: u32| { let (given, gives) = p.signature(a); (given.join(", "), gives) };
     let mut rows = vec![format!("//! {cid}: ported from the PSP program {}. Fill in the functions, nothing else. The guide is in GUIDE.md.", stem(&whole.ram)),
         "#![allow(non_snake_case, unused, clippy::all)]".into(), "use crate::psp::*;".into(), "// Other functions, called by their address:".into()];
-    let called: IndexSet<u32> = mine.iter().flat_map(|f| WORD.captures_iter(&f.c).filter_map(|m| u32::from_str_radix(&m[1], 16).ok()).filter(|a| *a != f.address)).filter(|a| p.starts.contains(a)).collect();
+    let called: IndexSet<u32> = mine.iter().flat_map(|f| WORD.captures_iter(&f.c).filter_map(|m| u32::from_str_radix(&m[1], 16).ok()).filter(|a| *a != f.address)).filter(|a| p.knows(*a)).collect();
     for a in called {
         let (n, (_, gives)) = (p.takes(a), head(a));
         let list = |from: u32, n: u8| (0..n as u32).map(|i| name(from + i)).collect::<Vec<_>>().join(", ");
@@ -1127,7 +1216,7 @@ mod tests {
         let mut ram = vec![0; 0x1000];
         ram.extend(code.iter().flat_map(|w| w.to_le_bytes()));
         let at = |n: u32| START + n * 4;
-        Program::new(Image { ram, start: START, variables: (0, 0) }, starts.iter().map(|n| at(*n)).collect(), &types.iter().map(|x| (at(x.0), x.1.to_owned())).collect())
+        Program::new(Image { ram, start: START, variables: vec![] }, starts.iter().map(|n| at(*n)).collect(), &types.iter().map(|x| (at(x.0), x.1.to_owned())).collect(), None)
     }
 
     fn tried(p: &Program, n: u32) -> Tried { p.inputs(START + n * 4, &Arc::new(p.image.ram.clone())) }
@@ -1217,6 +1306,39 @@ mod tests {
         assert_eq!((left.calls[0].v.len(), left.vectors.len()), (4, 0));
         assert!(p.draft(START).unwrap().contains("m.sv_q(C(010), s0.wrapping_add(0x10));"), "{}", p.draft(START).unwrap());
         assert!(p.draft(START + 48).unwrap().contains("m.v.vadd(4, C(010), C(000), C(000));"));
+    }
+
+    /// A program for address 0 with one part for code and one for data, and its list of addresses.
+    fn module(code: &[u32], list: &[(u32, u32)]) -> Vec<u8> {
+        let words = |x: &[u32]| x.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
+        let (size, rows) = (code.len() as u32 * 4, words(&list.iter().flat_map(|r| [r.0, r.1]).collect::<Vec<_>>()));
+        let mut elf = b"\x7fELF\x01\x01\x01\0\0\0\0\0\0\0\0\0\xA0\xFF\x08\0".to_vec();
+        elf.extend(words(&[1, 0, 52, 116, 0, 52 | 32 << 16, 2 | 40 << 16, 2]));
+        elf.extend(words(&[1, 0x100, 0, 0, size, size, 5, 16, 1, 0x100 + size, 0x9000, 0, 0, 64, 6, 16]));
+        elf.extend(words(&[0, 1, 6, 0, 0x100, size, 0, 0, 0, 0, 0, 0x7000_00A0, 0, 0, 0x100 + size, rows.len() as u32, 0, 0, 0, 0]));
+        elf.resize(0x100, 0);
+        [elf, words(code), rows].concat()
+    }
+
+    #[test]
+    fn a_module_gets_the_addresses_of_the_main_program_from_the_list_beside_it() {
+        use std::io::Write;
+        let main = module(&[BACK, 0], &[]);
+        // Calls itself, the main program's function 4, and reads its variable 8010.
+        let code = [3 << 26 | 2, 0, 3 << 26 | 1, 0, i(15, 0, 2, 1), i(35, 2, 2, -0x7FF0), BACK, 0];
+        let own = module(&code, &[(0, 4)]);
+        let list: Vec<u8> = [(8u32, 4u32), (16, 5 | 1 << 16), (20, 6 | 1 << 16)].iter().flat_map(|r| [r.0.to_le_bytes(), r.1.to_le_bytes()].concat()).collect();
+        let pack = |x: &[u8]| { let mut z = flate2::write::ZlibEncoder::new(vec![1, 2, 3, 4], Default::default()); z.write_all(&[&[7; 100][..], x, &[9; 5]].concat()).unwrap(); z.finish().unwrap() };
+        for file in [list.clone(), pack(&list)] {
+            let mut data = own.clone();
+            assert!(join(&mut data, &main, &mut [vec![5; 50], file].into_iter()));
+            let p = image(&data, false).unwrap();
+            // 0x08804000 + 4, and 0x08804000 + 0x9000 + 0x8010
+            assert_eq!([0, 8, 16, 20].map(|n| p.word(0x0900_0000 + n).unwrap()), [3 << 26 | 0x0900_0008 >> 2, 3 << 26 | 0x0880_4004 >> 2, i(15, 0, 2, 0x0881), i(35, 2, 2, 0x5010)]);
+        }
+        // A list that leaves a call out is another one. Without a list nothing changes.
+        let mut data = own.clone();
+        assert!(!join(&mut data, &main, &mut [list[8..].to_vec()].into_iter()) && !join(&mut data, &main, &mut std::iter::empty()) && data == own);
     }
 
     #[test]
