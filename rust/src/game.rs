@@ -93,7 +93,11 @@ pub fn refresh_android(project: &Path, app: &Path) -> Res<String> {
         ("base/sound.rs", "4cbd8f50882d9e2dbfe6e64626e2132c52068e390cfe8be586d71b202797c896", include_str!("../../game_base/src/base/sound.rs")),
     ] {
         let path = app.join("src").join(name);
-        let current = read_text(&path)?.replace("\r\n", "\n").replace(&literal, "ROM_PATH");
+        let mut current = read_text(&path)?.replace("\r\n", "\n").replace(&literal, "ROM_PATH");
+        // With the companion in it: compared without it, and written with it again.
+        let companion = if name == "game.rs" { crate::pokemon::plain(&current) } else { None };
+        let with = companion.is_some();
+        if let Some(plain) = companion { current = plain; }
         if current == template.replace("\r\n", "\n") { continue; }
         let previous: &[&str] = match name {
             "base/android.rs" => &["ce205652042b4359ebc277e943bf2d4bb044797dd3fd39bc15fca3c0213d6155"],
@@ -109,7 +113,8 @@ pub fn refresh_android(project: &Path, app: &Path) -> Res<String> {
             return Err(format!("Unrecognized Android source {name}. Kept project unchanged."));
         }
         if name == "game.rs" { has_fallback(&project.join("port"))?; }
-        changed.push((path, template.replace("ROM_PATH", &literal)));
+        let new = if with { crate::pokemon::front(&template.replace("\r\n", "\n")).ok_or("The companion does not fit into the new template.")? } else { template.into() };
+        changed.push((path, new.replace("ROM_PATH", &literal)));
     }
     for (path, source) in &changed { fs::write(path, source).map_err(|e| e.to_string())?; }
     Ok(format!("Updated {} generated Android files.", changed.len()))

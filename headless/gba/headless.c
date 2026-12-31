@@ -24,6 +24,7 @@ static const char USAGE[] =
 	"  --clock SECONDS   the cartridge clock at the start, in seconds since 1970 (default 946684800: 1 January 2000)\n"
 	"  --bios FILE       use this BIOS instead of mGBA's own replacement\n"
 	"  --no-sound        do not write sound.wav\n"
+	"  --raw-sound       write sound.wav as the console mixes it, without the emulator's smoothing\n"
 	"  --hear 1234AB     only these sound channels: 1 and 2 tones, 3 wave, 4 noise, A and B samples\n"
 	MEMORY_USAGE
 	"  --watch           write watch.tsv: what the game did with each part of the ROM\n"
@@ -68,6 +69,26 @@ static uint32_t drainSound(struct mCore* core, FILE* f) {
 		bytes += count * 4;
 	}
 	return bytes;
+}
+
+/* The mix before it is smoothed. A game can have it made 1, 2, 4 or 8 times as often as SOUND_RATE: then the average. */
+static FILE* rawFile;
+static uint32_t rawBytes;
+static struct mCore* console;
+
+static void onSample(struct mAVStream* stream, int16_t left, int16_t right) {
+	(void) stream;
+	static int32_t sums[2];
+	static int count;
+	int fine = GBARegisterSOUNDBIASGetResolution(((struct GBA*) console->board)->audio.soundbias);
+	sums[0] += left;
+	sums[1] += right;
+	if (++count >= 1 << fine) {
+		int16_t pair[2] = { (int16_t) (sums[0] >> fine), (int16_t) (sums[1] >> fine) };
+		put(rawFile, pair, sizeof(pair));
+		rawBytes += sizeof(pair);
+		sums[0] = sums[1] = count = 0;
+	}
 }
 
 /* ---- What the game and the emulator say ---- */
@@ -127,11 +148,14 @@ static void checkpoint(struct mCore* core, const uint16_t* pixels, bool ram) {
 		}
 		putAt(frame, AREAS[i].name, data, size);
 	}
+	if (ram && watched) {
+		static uint8_t left[SIZE_WORKING_IRAM];
+		leftOver(left);
+		putAt(frame, L"leftover.bin", left, sizeof(left));
+	}
 }
 
 /* ---- Memory ---- */
-
-static struct mCore* console;
 
 /* Work memory only, and from its first address: the game itself always uses that one. */
 static bool isMemory(uint32_t at, uint32_t size) {
@@ -154,6 +178,7 @@ static bool writeMemory(uint32_t at, const void* from, uint32_t size) {
 
 int wmain(int argc, wchar_t** argv) {
 	program = "gba-headless";
+	bool raw = false;
 	bool watch = false; /* only this console has it, so it is taken out before the common options are read */
 	const wchar_t* tries = NULL;
 	const wchar_t* targets = NULL;
@@ -170,6 +195,8 @@ int wmain(int argc, wchar_t** argv) {
 		} else if (!wcscmp(argv[i], L"--try") && i + 1 < argc) {
 			watch = true;
 			tries = argv[++i];
+		} else if (!wcscmp(argv[i], L"--raw-sound")) {
+			raw = true;
 		} else if (!wcscmp(argv[i], L"--hear") && i + 1 < argc) {
 			hear = argv[++i];
 		} else {
@@ -236,6 +263,11 @@ int wmain(int argc, wchar_t** argv) {
 	FILE* trace = create(L"frames.tsv");
 	FILE* wav = o.sound ? startWav() : NULL;
 	uint32_t soundBytes = 0;
+	static struct mAVStream stream = { .postAudioFrame = onSample };
+	if (raw && wav) {
+		rawFile = wav;
+		core->setAVStream(core, &stream);
+	}
 	fputs("frame\tkeys\tpicture\tasked\n", trace);
 	clock_t started = clock();
 	static uint16_t picture[WIDTH * HEIGHT];
@@ -246,7 +278,7 @@ int wmain(int argc, wchar_t** argv) {
 		asked = false;
 		core->runFrame(core);
 		followMemory(frame);
-		soundBytes += drainSound(core, wav);
+		soundBytes += drainSound(core, rawFile ? NULL : wav);
 		if (watch) {
 			watchFrame();
 		}
@@ -279,7 +311,7 @@ int wmain(int argc, wchar_t** argv) {
 	}
 	free(save);
 	if (wav) {
-		finishWav(wav, soundBytes);
+		finishWav(wav, rawFile ? rawBytes : soundBytes);
 	}
 	finish(trace);
 	finishFollow();

@@ -126,6 +126,8 @@ C++ uses the ROM runner's round size. Here each unit is one source file and may 
 
 The runner reserves 2.5 GiB for other programs when scheduling workers. Each parallel worker and its Clang processes share a Windows job limit of at most 3 GiB. After an allocation failure the runner can retry that unit alone, using up to 8 GiB within the same available memory budget.
 
+Ghidra waits for memory too: for its heap (2 GB, or what `GHIDRA_HEADLESS_MAXMEM` says), 1 GB for the rest of it, and the 2.5 GB that stay free. After half an hour it gives up and says how much is missing. If other programs take the memory while it runs, it starts once more.
+
 The project keeps up to 3 GiB of compressed Clang listings in `cards\.rom2rust\cpp-ast`. A retry checks the compiler, flags, source and preprocessed headers before reuse. A cache hit still runs the current Rust translator. See `REPORT.md` for worker and cache counts.
 
 At the end all drafts are compiled together. A draft that compiles is not proven: only a comparison with the original does that. To look at one file, or to compile again without a new conversion:
@@ -212,13 +214,13 @@ To test a longer route, put `gameplay.json` in the conversion folder next to `po
 
 Use increasing frame numbers for the main route. Omit scenes you have yet to identify. Each input line sets the held buttons from that frame until the next change. Combine buttons with `+` and release with `-`. Supply save and reload together. The reload frame counts from a separate restart with each player's own matching save. Use a known route that loads that save. Menu, new game and gameplay each require an observed button press and a picture change since the preceding checkpoint. Ending requires all preceding milestones on the same route.
 
-The report links the run to `replays/run-*/`. Each run retains both players' frame logs, pictures, checkpoint memory and sound, plus the Rust player's recent calls. Keep these files private. The first detected difference includes exact frame order, button masks and polls, checkpoint memory, save bytes or stereo PCM samples. Audio sample positions convert to approximate frame numbers. Timing and hardware register differences can fail strict checks even with visually similar output.
+The report links the run to `replays/run-*/`. Each run retains both players' frame logs, pictures, checkpoint memory and sound, plus the Rust player's recent calls. Keep these files private. The files of the original's player are kept in `replays/originals` too. When the ROM, buttons, save and player are the same in the next run, they are checked and used again, and only the port is played. The first detected difference includes exact frame order, button masks and polls, checkpoint memory, save bytes or stereo PCM samples. Audio sample positions convert to approximate frame numbers. Timing and hardware register differences can fail strict checks even with visually similar output.
 
 Repeating the conversion checks the best matching prefix and previously verified milestones for the same ROM and route. A missing function with a unique blocked owner gets one automatic retry per address and recorder version. The pipeline reruns playback after that attempt. Unknown addresses, completed cards and ambiguous owners stay unchanged.
 
 ### Android from a GBA conversion
 
-By default `convert` builds a private debug-signed ARM64 APK under `android` when the console is available. Check `REPORT.md` for the exact path and gameplay failures. An incomplete port can still package successfully. For desktop-only conversion, clear **Build private Android APK (ARM64)** in the launcher or pass `--no-apk`. The pipeline does not install or launch the app on a device.
+By default `convert` builds a private debug-signed ARM64 APK under `android` when the port has passed its gameplay check on the PC. Otherwise it leaves out the app and its emulator test, says so in `REPORT.md`, and keeps an APK of an earlier run as it was. `--apk-anyway` builds them all the same, so an incomplete port can still package successfully. Check `REPORT.md` for the exact path and gameplay failures. For desktop-only conversion, clear **Build private Android APK (ARM64)** in the launcher or pass `--no-apk`. The pipeline does not install or launch the app on a device.
 
 For a separate Android project after the console step, choose a new folder with a distinct name for each app. The first path is the conversion folder containing `rom` and `port`. Use the Android tools from step 1.
 
@@ -229,7 +231,41 @@ For a separate Android project after the console step, choose a new folder with 
 
 The signed APK in the app's `out` folder targets Android 9 or later on ARM64 handhelds such as the AYN Thor. Keep it private because it includes the local ROM. Keep the conversion folder in place. After a port update, run only the second command. To upgrade an unmodified older ROM frontend, first run `.\rom2rust android-refresh "C:\Games\My-Game-Rust" "C:\Games\My-Game-Android"`. Conversion also checks for this upgrade automatically. Custom Android sources are preserved. The app reads the port and ROM directly at build time.
 
-Generated GBA apps request the display width automatically. On a 16:9 display, a compatible 512-pixel tile background can show 284 × 160 pixels. Narrow tile maps and bitmap scenes retain the original 240 × 160 view to avoid wrapping text and scenery. The desktop comparison stays at 240 × 160. Use the D-pad or left stick, south and east buttons for A and B, and L1 and R1 for the shoulders. Touch controls are also available. Saves use the ROM console's EEPROM support. The app runs a missing function in an interpreter, straight from the ROM, and logs its address once: `adb logcat -s game` shows `FALLBACK: unported target`. The desktop comparison keeps this off, so missing code still fails there. `headless --interp-fallback` turns it on for a manual run. A wait longer than two seconds for a frame, or a fault in the interpreted code, shows `PORT STOPPED`.
+Generated GBA apps request the display width automatically. On a 16:9 display, a compatible 512-pixel tile background can show 284 × 160 pixels. Narrow tile maps and bitmap scenes retain the original 240 × 160 view to avoid wrapping text and scenery. The desktop comparison stays at 240 × 160. Use the D-pad or left stick, south and east buttons for A and B, and L1 and R1 for the shoulders. Touch controls are also available. Saves use the ROM console's EEPROM support. The app runs a missing function in an interpreter, straight from the ROM, and logs its address once: `adb logcat -s game` shows `FALLBACK: unported target`. The desktop comparison keeps this off, so missing code still fails there. `headless --interp-fallback` turns it on for a manual run, and `--wide 284` writes the pictures as wide as the app shows them. A wait longer than two seconds for a frame, or a fault in the interpreted code, shows `PORT STOPPED`.
+
+### Test the app in an emulator
+
+`convert` does this by itself after it has built the APK, and writes the result into `REPORT.md`. It plays the route in `gameplay.json`, or the scripts in `android-test`. `--no-apk-test` leaves it out. The x86_64 test app has quicker build settings than the ARM64 app for players. `--abi arm64-v8a` tests with exactly the settings of that app, more slowly. By hand:
+
+Once: `rustup target add x86_64-linux-android`, and in Android Studio's Device Manager a virtual device with an x86_64 image. Then:
+
+```powershell
+.\rom2rust android-test "C:\Games\My-Game-Rust" --input keys.txt --frames 3000 --at 600,1500,3000
+```
+
+It needs no window and leaves other devices alone: it starts its own emulator, speaks only to that one, and closes it. The virtual device itself is not changed. The first test build takes many minutes, later ones only what changed. The test build waits 45 seconds for a frame instead of two, so that a slow PC does not end the game. The report names frames over two seconds. Only one test runs at a time on a PC, the next one waits. The emulator needs 5 GB of free memory, and 14 GB that Windows can still give out (Task Manager, Performance, Memory: the difference between the two numbers under Committed). The test waits half an hour for it, then it says `NOT TESTED`. Do not run it while `convert` works on the same project.
+
+| Option | Meaning |
+|---|---|
+| `--input FILE` | The button script, as for `rom2rust emulate`: `120 START`, `125 -`. Without it: `android-test\keys.txt` in the project, or no buttons |
+| `--input-after FILE` | The script after the restart, to open the save. Without it: `android-test\keys-after.txt`, or the first script again |
+| `--late SAVE.sav`, `--input-late FILE` | One more run, from a save that was made far into the game, and the buttons that load it. Without them: `android-test\late.sav` and `keys-late.txt`, or no such run. The save is the original's own file. It is only copied into the test app |
+| `--frames N` | How long. Without it: to the end of the longest script, at least 1800, or as long as the route in `gameplay.json` |
+| `--at 60,600` | The frames whose pictures are compared pixel by pixel and shown in the report. Without it: twelve, evenly spread. The first wrong frame is added |
+| `--pc FOLDER`, `--original FOLDER` | Results that were made before, instead of playing on the PC now |
+| `--abi arm64-v8a` | Test the ARM64 code instead. The emulator translates it, which is slower |
+| `--avd NAME`, `--screen 1080x1920` | Another virtual device, another screen |
+
+The project is a conversion with `rom`, `port` and `android`, or an app from `rom2rust game`. With more than one app, name its folder after the project. A console other than the GBA works as soon as its project has an app from `game_base` and a `port/src/bin/headless.rs` with the usual options. Until then the command ends with `NOT TESTED` and an error.
+
+`android-test\run-*\report.html` shows each check, the pictures of app, PC and original side by side, the different pixels, and the whole screen. `result.json` has the same for programs, and Android's logs lie next to it. Exit code: 0 passed, 1 failed, 2 nothing failed but something was not tested. These files are private: they show the game, and the test APK contains the ROM.
+
+What it does not tell:
+
+- Sound: every sample that the game gives to the app is compared with the port on the PC. What Android and the loudspeaker make of it is not. A game that makes its sound on a thread of its own (`Game::music`) is `not tested`.
+- A script can prove saving and loading only when the game saves in it, and looks different afterwards.
+- A game with a clock chip reads the real time, so pictures that depend on the time of day can differ.
+- The graphics chip, the speed and the controller of a real device.
 
 ## 8. With a local AI model (optional)
 

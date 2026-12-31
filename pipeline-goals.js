@@ -1,13 +1,13 @@
 // Each row is [status, milestone, evidence or next check, optional source].
 // Use verified only for a check that passed. Update the review date with the evidence.
-const reviewed = '28 Dec 2026';
+const reviewed = '30 Dec 2026';
 const goals = [
   ['GBA playability', 'Complete, playable GBA conversions', [
     ['verified','Recover GBA code','Recorder 30 reused 11 of 11 synthetic GBA functions. Changing one fingerprint reanalysed three functions and reused eight. The C, signature, memory, instruction and data exports matched the cold run.','rust/src/split/ghidra.rs'],
     ['verified','Run the converted console','A synthetic Rust port produced the expected green and red frames and stereo sample counts on PC.','rust/tests/android_rom.rs'],
-    ['partial','Reach interactive gameplay','Recorder 34 matched 10/10 synthetic pictures, 16,051/16,051 EWRAM stores to the exact cycle (2,569,029) and 2,204/2,204 IO/video writes. A real conversion passed the save menu and reached the intro on Thor. Stack parity and player-controlled gameplay remain open.','progress.md'],
-    ['open','Play through a full session','Record a route through menus, gameplay and a major scene transition on a real conversion.'],
-    ['open','Resume a saved game','Restart the converted game and verify the same position, inventory and progress.'],
+    ['verified','Reach interactive gameplay','A real conversion played a scripted route of 5,000 frames through title, menu, rooms, doors, enemies and the map. All 5,000 pictures equalled the original. Memory differed only in the stack, where the port does not keep what the original has left behind, so the strict memory check still fails there.','progress.md'],
+    ['partial','Play through a full session','A second real game was converted and played a scripted route of 21,600 frames from start-up through a new game, play, a save and a restart from it. Every picture equalled the original. A route to a later part of a game remains open.','rust/src/convert/gameplay.rs'],
+    ['partial','Resume a saved game','A game with SRAM lost its save at a restart. After the repair the same game loads it: the emulator test equals the original in every frame after the restart. A save made far into a game, with position, inventory and progress, remains open.','rust/tests/android_rom.rs'],
     ['open','Reach the ending','Document a complete playthrough from a clean start through the ending.']
   ]],
   ['Gameplay parity','Automated gameplay parity testing',[
@@ -15,7 +15,7 @@ const goals = [
     ['verified','Compare startup pictures','Rendering the forced-blank rows before the boot scanline fixed the first picture. All ten pictures matched at the same frame numbers in a synthetic replay.','progress.md'],
     ['verified','Replay identical inputs','The synthetic conversion sent the same input script to both players. Tests reject changed button masks and polling differences.','rust/tests/convert_pipeline.rs'],
     ['verified','Locate the first visual difference','The replay reports first and last picture differences, missing frames and exact same-frame matches. Tests cover an initial mismatch followed by a matching picture.','rust/src/convert/gameplay.rs'],
-    ['verified','Compare audio','A 10-frame synthetic replay detected a PCM length difference at sample 5016. The startup timing fix matched the reference at 1, 5 and 10 frames. Full game audio remains unverified.','rust/tests/convert_pipeline.rs'],
+    ['verified','Compare audio','In 24,000 played frames of a real conversion, about seven minutes, all 13,166,532 stereo samples and all pictures equal the original. Before the last repairs 483 samples differed, where copies, interrupts and sound came at the same time. Each of the seven rules has a test that fails without it.','console_base/rom/mod.rs'],
     ['verified','Compare game state','The synthetic replay reported different memory offsets. Tests also check save data, missing files and independent restarts.','rust/tests/android_rom.rs']
   ]],
   ['Android rebuilds','Reliable native Android rebuilds',[
@@ -24,7 +24,8 @@ const goals = [
     ['verified','Test the controller and saves on PC','The synthetic test checks button input, release on pause, EEPROM bytes and missing code handling.','rust/tests/android_rom.rs'],
     ['verified','Rebuild a real game','Rebuilt the same conversion and updated its existing Thor package. The installed APK hash matched the build. The save menu advanced past the former stop.','progress.md'],
     ['partial','Check AYN Thor controls','Observed Start, slot navigation and speed changes on a handheld. Stick and pause coverage remain open.','progress.md'],
-    ['partial','Measure sustained playback','The first 75 seconds on Thor ran at about 59 steps per second with zero reported output gaps. Longer sessions and save recovery remain open.','progress.md']
+    ['partial','Measure sustained playback','The first 75 seconds on Thor ran at about 59 steps per second with zero reported output gaps. Longer sessions and save recovery remain open.','progress.md'],
+    ['verified','Check the finished app in an emulator','An x86_64 test build of a real game played 9,972 frames, also after a restart, from a save far into the game and after the home button. Every frame equalled the port on PC and the original, and every sound sample the port. All eleven touch controls arrived. A synthetic game with the shape of another console passed too. A wrong picture, a wrong sound sample and a crash were reported as failures.','rust/tests/android_emulator.rs']
   ]],
   ['Readable Rust','Human-readable Rust reconstruction',[
     ['verified','Generate Rust without a model','The synthetic GBA recovery test checks that every recovered function can be translated without a model.','rust/tests/recovered.rs'],

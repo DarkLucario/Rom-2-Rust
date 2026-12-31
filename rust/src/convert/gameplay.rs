@@ -315,12 +315,33 @@ fn difference(a: &Path, b: &Path, wav: bool) -> Res<Option<usize>> {
     }
 }
 
+/// How many bytes of the fast memory differ only where the original's stack was (1), or where a function there has put registers aside (2). A port keeps
+/// those in its own variables. Or the first byte that differs anywhere else. None: it is not known what the stack was. `headless/gba/watch.h` decides it, from
+/// the original alone.
+fn stack_only(a: &Path, b: &Path, n: usize) -> Option<Result<[usize; 2], usize>> {
+    let (left, right) = (fs::read(a.join(format!("{n:06}.iwram.bin"))).ok()?, fs::read(b.join(format!("{n:06}.iwram.bin"))).ok()?);
+    let kind = fs::read(a.join(format!("{n:06}.leftover.bin"))).ok()?;
+    if left.len() != right.len() || left.len() != kind.len() { return None; }
+    let mut count = [0; 2];
+    for (at, kind) in kind.into_iter().enumerate().filter(|x| left[x.0] != right[x.0]) {
+        match kind { 1 | 2 => count[kind as usize - 1] += 1, _ => return Some(Err(at)) }
+    }
+    Some(Ok(count))
+}
+
 fn checkpoint(check: &mut Check, a: &Path, b: &Path, n: usize, save: bool) {
     for bank in BANKS {
         let name = format!("{n:06}.{bank}.bin");
         match difference(&a.join(&name), &b.join(&name), false) {
             Ok(None) => (),
-            Ok(Some(at)) => {
+            Ok(Some(mut at)) => {
+                let stack = (bank == "iwram").then(|| stack_only(a, b, n)).flatten();
+                if let Some(Err(real)) = stack { at = real; }
+                if let Some(Ok([left, aside])) = stack {
+                    let bytes = |n: usize| if n == 1 { "1 byte".into() } else { format!("{n} bytes") };
+                    check.issues.push(format!("Frame {n}: iwram differs only in the original's stack, which does not count as a failure: {} left below the stack pointer, {} of registers put aside", bytes(left), bytes(aside)));
+                    continue;
+                }
                 use std::io::{Seek, SeekFrom};
                 let byte = |dir: &Path| {
                     let mut value = [0u8];
@@ -504,6 +525,27 @@ fn picture_stats(left: &str, right: &str, frames: usize) -> Value {
     json!({"same":same,"different":different,"first":first,"last":last,"unavailable":frames-same-different})
 }
 
+/// Where the original's playback is kept between runs. None: its player is not there, and then the step says so.
+/// `args` are those for the player. The files among them count with what is in them, and the folder for the results does not.
+fn kept_original(root: &Path, p: &Places, folder: &Path, args: &[OsString]) -> Option<crate::emulate::kept::Kept> {
+    let player = crate::emulate::emulator_for(root, &p.rom)?;
+    let (mut files, mut options, mut rest) = (vec![player, p.rom.clone()], vec![], args.iter().skip(1));
+    while let Some(x) = rest.next() {
+        match x.to_str() {
+            Some("--out") => drop(rest.next()),
+            Some("--input" | "--save") => {
+                options.push(x.clone());
+                files.push(rest.next()?.into());
+            }
+            _ => options.push(x.clone()),
+        }
+    }
+    let place = p.folder.join("replays").join("originals");
+    debug_assert!(folder.starts_with(p.folder.join("replays")));
+    let files: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
+    crate::emulate::kept::Kept::new(&place, &files, &options).ok()
+}
+
 fn replay(
     root: &Path,
     exe: &Path,
@@ -567,9 +609,21 @@ fn replay(
     };
     let mut original = cmd!["emulate"];
     original.extend(args(&a, "original", frames, &at));
-    original.extend(cmd!["--writes", "1"]);
+    original.extend(cmd!["--writes", "1", "--raw-sound"]);
+    let mut kept_before = false;
     if reference.is_none() {
-        step(root, exe, "Play the original", original, &p.folder)?;
+        let kept = kept_original(root, p, folder, &original[1..]);
+        kept_before = kept.as_ref().is_some_and(|k| k.take(&a));
+        if kept_before {
+            println!("\n== Play the original\nPlayed before with the same ROM, buttons and player. Its files are used again.");
+        } else {
+            step(root, exe, "Play the original", original, &p.folder)?;
+            if let Some(k) = kept
+                && let Err(e) = k.put(&a)
+            {
+                eprintln!("The original's playback was not kept for the next time. {e}");
+            }
+        }
     }
     let mut port = cmd!["run", "--release", "--bin", "headless", "--"];
     port.extend(args(&b, "played", frames, &at));
@@ -592,6 +646,9 @@ fn replay(
         description.push_str(&format!(" First mismatch at {first}, last at {last}."));
     }
     check.issues.push(description);
+    if kept_before {
+        check.issues.push("The original was played in an earlier run with the same ROM, buttons, save and player. Its files are unchanged.".into());
+    }
     let shown = pictures(&right);
     let expected = pictures(&left);
     let visual = expected
@@ -660,7 +717,7 @@ fn replay(
             Ok(None) => (),
             Ok(Some(byte)) => {
                 // The first picture starts partway into scanline 126.
-                let elapsed = ((byte / 4) as u64 / 4 * 2 + 1) * 1024;
+                let elapsed = (byte / 4) as u64 / 2 * 1024;
                 let frame = 1 + elapsed.saturating_sub(40999).div_ceil(280896) as usize;
                 check.fail(
                     frame.min(frames),
@@ -913,8 +970,8 @@ pub(super) fn play(
         .tempdir_in(out)
         .map_err(|e| e.to_string())?
         .keep();
-    // Within one sequence of retries the original and route are immutable. Reuse only this
-    // invocations evidence, never an earlier run from the project directory.
+    // Within one sequence of retries the original and route are immutable. From earlier runs only
+    // the original's own files are used again, see `kept_original`. The port is always played.
     let reference = previous
         .filter(|x| x.identity == route.identity)
         .map(|x| x.folder.as_path());
@@ -1089,6 +1146,31 @@ mod tests {
         }
     }
     #[test]
+    fn the_original_is_known_by_what_it_reads_and_not_by_places() {
+        let temp = tempfile::tempdir().unwrap();
+        let (root, p) = (temp.path().join("root"), fixture(temp.path()));
+        fs::create_dir_all(root.join("headless/gba")).unwrap();
+        let run = |name: &str, keys: &str, save: &[u8], frames: &str| {
+            let folder = p.folder.join("replays").join(name);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("keys.txt"), keys).unwrap();
+            fs::write(folder.join("a.sav"), save).unwrap();
+            let args = cmd![&p.rom, "--out", folder.join("original"), "--frames", frames, "--input", folder.join("keys.txt"), "--save", folder.join("a.sav"), "--raw-sound"];
+            kept_original(&root, &p, &folder, &args)
+        };
+        assert!(run("run-1", "3 A\n", b"1", "9").is_none(), "no player");
+        fs::write(crate::emulate::emulator_for(&root, &p.rom).unwrap(), "player").unwrap();
+        let made = temp.path().join("made");
+        fs::create_dir(&made).unwrap();
+        fs::write(made.join("frames.tsv"), HEADER).unwrap();
+        run("run-1", "3 A\n", b"1", "9").unwrap().put(&made).unwrap();
+        let known = |k: Option<crate::emulate::kept::Kept>| k.unwrap().take(&temp.path().join("again"));
+        assert!(known(run("run-2", "3 A\n", b"1", "9")));
+        assert!(!known(run("run-2", "3 B\n", b"1", "9")));
+        assert!(!known(run("run-2", "3 A\n", b"2", "9")));
+        assert!(!known(run("run-2", "3 A\n", b"1", "8")));
+    }
+    #[test]
     fn pictures_can_converge_after_an_initial_mismatch() {
         let a = "1\t0\t0000000000000001\t0\n";
         let b = "2\t1\t0000000000000002\t1\n";
@@ -1228,6 +1310,34 @@ mod tests {
         assert_eq!(check.first, Some(10));
         assert!(check.issues[0].contains("iwram first differs at byte 0x1"));
         assert!(check.issues[1].contains("sav"));
+    }
+
+    #[test]
+    fn what_a_stack_leaves_behind_is_listed_and_does_not_fail() {
+        let t = tempfile::tempdir().unwrap();
+        let (a, b) = (t.path().join("a"), t.path().join("b"));
+        for (d, iwram) in [(&a, [1, 2, 3, 4, 5]), (&b, [1, 9, 9, 4, 5])] {
+            fs::create_dir(d).unwrap();
+            for bank in BANKS {
+                fs::write(d.join(format!("000010.{bank}.bin")), if bank == "iwram" { iwram } else { [0; 5] }).unwrap()
+            }
+        }
+        let run = |left: Option<&[u8]>| {
+            let file = a.join("000010.leftover.bin");
+            let _ = fs::remove_file(&file);
+            if let Some(x) = left { fs::write(&file, x).unwrap(); }
+            let mut check = Check::default();
+            checkpoint(&mut check, &a, &b, 10, false);
+            check
+        };
+        let good = run(Some(&[0, 1, 2, 0, 0]));
+        assert!(good.first.is_none(), "{:?}", good.issues);
+        assert!(good.issues[0].contains("1 byte left") && good.issues[0].contains("1 byte of registers"), "{:?}", good.issues);
+        // Anything else fails: another byte, another bank, no list, or a list of another length.
+        assert!(run(Some(&[0, 1, 0, 0, 0])).issues.iter().any(|x| x.contains("iwram first differs at byte 0x2")));
+        for left in [None, Some(&[0, 1, 2][..])] { assert_eq!(run(left).first, Some(10)); }
+        fs::write(b.join("000010.ewram.bin"), [0, 7, 0, 0, 0]).unwrap();
+        assert_eq!(run(Some(&[0, 1, 2, 0, 0])).first, Some(10));
     }
 
     #[test]

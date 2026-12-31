@@ -37,6 +37,7 @@ fn installed(root: &Path, tool: &str) -> bool {
             "apktool" => tools.join("apktool/apktool.jar"),
             "ffdec" => tools.join("ffdec"),
             "aapt" => sdk.join("build-tools/36.0.0/aapt.exe"),
+            "ppsspp" => root.join("headless/psp/psp-headless.exe"),
             "adb" => sdk.join("platform-tools/adb.exe"),
             _ => PathBuf::new(),
         };
@@ -63,7 +64,7 @@ pub fn ascii(data: &[u8]) -> String {
     data.iter().map(|b| if (32..127).contains(b) { *b as char } else { ' ' }).collect::<String>().trim().to_owned()
 }
 
-fn read_at(path: &Path, offset: u64, length: u64) -> Res<Vec<u8>> {
+pub(crate) fn read_at(path: &Path, offset: u64, length: u64) -> Res<Vec<u8>> {
     let mut out = vec![];
     File::open(path).and_then(|mut f| {
         f.seek(SeekFrom::Start(offset))?;
@@ -74,7 +75,7 @@ fn read_at(path: &Path, offset: u64, length: u64) -> Res<Vec<u8>> {
 }
 
 /// Name, first sector and bytes of the files on an ISO 9660 image. Damaged folders are skipped.
-fn iso_files(path: &Path, max_depth: usize) -> Res<Vec<(String, u64, u64)>> {
+pub(crate) fn iso_files(path: &Path, max_depth: usize) -> Res<Vec<(String, u64, u64)>> {
     let place = |record: &[u8]| Some((u32_at(record, 2)? as u64, u32_at(record, 10)? as u64));
     let (lba, length) = place(&read_at(path, 16 * 2048 + 156, 34)?).ok_or_else(|| short(12))?;
     let (mut todo, mut seen, mut found) = (vec![(String::new(), lba, length, 1)], HashSet::new(), vec![]);
@@ -112,12 +113,18 @@ fn iso_files(path: &Path, max_depth: usize) -> Res<Vec<(String, u64, u64)>> {
     Ok(found)
 }
 
+/// The main program or a module, by its name. The update of the console's own system is not part of the game.
+pub(crate) fn is_psp_program(name: &str) -> bool {
+    let up = name.to_uppercase();
+    !up.contains("/UPDATE/") && (up.ends_with(".PRX") || up.ends_with("BOOT.BIN"))
+}
+
 /// What code on a PSP disc can be read as it is. Encrypted programs are counted, never opened.
 fn psp_disc_facts(path: &Path) -> Res<Facts> {
     let (mut main, mut readable, mut encrypted, mut code) = (Map::new(), 0, 0, 0);
     for (name, lba, length) in iso_files(path, 6)? {
         let up = name.to_uppercase();
-        if up.contains("/UPDATE/") || !(up.ends_with(".PRX") || up.ends_with("BOOT.BIN")) {
+        if !is_psp_program(&name) {
             continue;
         }
         let state = match read_at(path, lba * 2048, 4)?.as_slice() { b"\x7fELF" => "readable", b"~PSP" | b"~SCE" => "encrypted", b"\0\0\0\0" => "blank", _ => "unknown" };

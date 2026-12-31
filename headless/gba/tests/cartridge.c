@@ -41,6 +41,15 @@ static void print(const char* text) {
 	R16(0x04FFF700) = 0x100 | 4;
 }
 
+/* Its numbers stay in the memory below the stack. */
+__attribute__((noinline)) static u32 deep(u32 keys) {
+	volatile u32 on[4];
+	for (int i = 0; i < 4; ++i) on[i] = 0xD0D0D0D0;
+	return on[keys & 3];
+}
+
+__attribute__((noinline)) static void waits(void) { __asm__ volatile("mov r4, #0xA7\n push {r4, lr}\n sub sp, #4\n mov r5, #0x5A\n str r5, [sp]\n 1: b 1b" ::: "r4", "r5"); }
+
 void play(void) {
 	u32 before = 0;
 	FOUND = FLASH(7);
@@ -52,6 +61,7 @@ void play(void) {
 		u32 keys = ~R16(0x04000130) & 0x3FF, pressed = keys & ~before;
 		before = keys;
 		++FRAMES;
+		deep(keys);
 		volatile u32* screen = (volatile u32*) 0x06000000;
 		for (int i = 0; i < 120 * 8; ++i) screen[i] = keys << 16 | keys; /* 8 lines: there is no time for more */
 		if (pressed & 1) { command(0xA0); FLASH(7) = 0x42; print("saved"); }
@@ -59,6 +69,7 @@ void play(void) {
 			R16(0x04000084) = 0x80; R16(0x04000080) = 0x1177; R16(0x04000082) = 2;
 			R16(0x04000062) = 0xF080; R16(0x04000064) = 0x8000 | 1750;
 		}
+		if ((keys & 12) == 12) waits();
 		if (pressed & 2) ((void (*)(void)) 0x01000000)();
 	}
 }

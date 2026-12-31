@@ -40,7 +40,9 @@ fn probe(m: &mut Gba, _: &[u32]) -> u64 {
     let (mut from, mut to) = (0x02000000, 0x0d000000);
     m.set_raw(from, 1);
     m.set_raw(from + 16, 1);
-    m.copy(&mut from, &mut to, 73, 0);
+    if m.u16(0x08000080u32) == 0 { m.copy(&mut from, &mut to, 73, 0); }
+    // An SRAM chip: read what was saved, by its mirror too, and write next to it.
+    if m.u8(0x08000080u32) == b'S' { for i in 0..2u32 { let v = m.u8(0x0e000000u32 + i * 0x8001); m.set8(0x0e008010u32 + i, v.wrapping_add(1)); } }
     loop {
         #[cfg(not(target_os = "android"))]
         if m.raw(0x04000130) & 2 == 0 { m.call(0x08000008, &[]); m.call(0x0800000c, &[]); }
@@ -77,6 +79,23 @@ fn probe(m: &mut Gba, _: &[u32]) -> u64 {
         }
         assert!(cmd.status().unwrap().success());
     }
+    // The whole save of a larger chip is there when the game starts.
+    let mut flash = rom.to_vec();
+    flash[0x80..0x8c].copy_from_slice(b"FLASH1M_V103");
+    fs::write(port.join("flash.gba"), flash).unwrap();
+    let large: Vec<u8> = (0..0x2_0000u32).map(|i| (i / 251) as u8).collect();
+    fs::write(port.join("large.sav"), &large).unwrap();
+    assert!(Command::new("cargo").current_dir(&port).args(["run", "--offline", "--bin", "headless", "--", "flash.gba", "--out", "flash", "--frames", "2", "--at", "2", "--save", "large.sav"]).status().unwrap().success());
+    let kept = fs::read(port.join("flash/000002.sav")).unwrap();
+    assert_eq!((kept.len(), kept.iter().zip(&large).position(|(a, b)| a != b)), (large.len(), None));
+    // A game with SRAM sees its save after a restart. The chip has 32 KB, and repeats after that.
+    let mut sram = rom.to_vec();
+    sram[0x80..0x89].copy_from_slice(b"SRAM_V113");
+    fs::write(port.join("sram.gba"), sram).unwrap();
+    fs::write(port.join("small.sav"), [40, 50]).unwrap();
+    assert!(Command::new("cargo").current_dir(&port).args(["run", "--offline", "--bin", "headless", "--", "sram.gba", "--out", "sram", "--frames", "2", "--at", "2", "--save", "small.sav"]).status().unwrap().success());
+    let kept = fs::read(port.join("sram/000002.sav")).unwrap();
+    assert_eq!((kept.len(), &kept[..3], &kept[16..19]), (0x8000, &[40, 50, 255][..], &[41, 51, 255][..]));
     let read = |dir: &str, file: &str| fs::read(port.join(dir).join(file)).unwrap();
     for file in [
         "frames.tsv",

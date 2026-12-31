@@ -102,12 +102,16 @@ pub trait Bus {
     fn note_fetch(&mut self, _pc: u32) {}
 }
 
-struct GbaBus<'a>(&'a mut Gba);
+/// With the instruction that is read next, when `arm7_step` has counted that already: its address and its code.
+struct GbaBus<'a>(&'a mut Gba, Option<(u32, u32)>);
+impl GbaBus<'_> {
+    fn fetched(&mut self, addr: u32) -> Option<u32> { self.1.take_if(|f| f.0 == addr).map(|f| f.1) }
+}
 
 impl Bus for GbaBus<'_> {
     fn read8(&mut self, addr: u32) -> u8 { self.0.u8(addr) }
-    fn read16(&mut self, addr: u32) -> u16 { self.0.u16(addr) }
-    fn read32(&mut self, addr: u32) -> u32 { self.0.u32(addr) }
+    fn read16(&mut self, addr: u32) -> u16 { if let Some(op) = self.fetched(addr) { op as u16 } else { self.0.u16(addr) } }
+    fn read32(&mut self, addr: u32) -> u32 { if let Some(op) = self.fetched(addr) { op } else { self.0.u32(addr) } }
     fn write8(&mut self, addr: u32, value: u8) { self.0.set8(addr, value); }
     fn write16(&mut self, addr: u32, value: u16) { self.0.set16(addr, value); }
     fn write32(&mut self, addr: u32, value: u32) { self.0.set32(addr, value); }
@@ -165,6 +169,7 @@ pub fn ram_irq(m: &mut Gba, entry: u32, system_sp: u32) {
     let mut cpu = Cpu::new();
     cpu.regs[SP as usize] = system_sp;
     cpu.regs[4..13].copy_from_slice(&m.kept[4..13]);
+    cpu.set_thumb(m.interrupted() & 1 != 0);
     cpu.enter_exception(super::cpu::Exception::Irq, RETURN_SENTINEL);
     cpu.branch = None;
     cpu.regs[PC as usize] = entry;
@@ -238,6 +243,7 @@ fn execute(m: &mut Gba, entry: u32, arguments: &[u32], ret_address: u32) -> u64 
     let mut cache = take_cache();
     let mut step = 0;
     let mut frame = m.trace_frame;
+    let mut pair = false; // the second half of a long Thumb call comes next
     loop {
         // A switch can continue in the main loop indefinitely. Keep the
         // runaway guard per frame for those continuations.
@@ -259,7 +265,18 @@ fn execute(m: &mut Gba, entry: u32, arguments: &[u32], ret_address: u32) -> u64 
             };
             panic!("FALLBACK: step limit ({MAX_STEPS}) hit in 0x{:08x} at pc=0x{pc:08x} ({insn})", entry & !1);
         }
-        let instr = exec::step_hle_cached(&mut cpu, &mut GbaBus(m), &mut cache);
+        // An interrupt during this instruction puts its own things below the stack of this code.
+        m.sp = cpu.regs[SP as usize];
+        // It takes as long as the same code in Rust.
+        let fetched = (m.timed() && m.beside.is_some()).then(|| {
+            let thumb = cpu.thumb();
+            let at = pc & if thumb { !1 } else { !3 };
+            let op = if thumb { m.quiet32(at & !3) >> ((at & 2) * 8) & 0xFFFF } else { m.quiet32(at) };
+            let by = if thumb { op & 7 } else { op >> 8 & 15 };
+            if !std::mem::replace(&mut pair, thumb && op & 0xF800 == 0xF000) { m.arm7_step(at, thumb, op, cpu.regs[by as usize]); }
+            (at, op)
+        });
+        let instr = exec::step_hle_cached(&mut cpu, &mut GbaBus(m, fetched), &mut cache);
         // When interpreted code calls a function that IS already ported, jump back to native Rust.
         if matches!(instr.op, Op::Branch { link: true, .. } | Op::ThumbBlLow { .. }) {
             let next_pc = cpu.regs[PC as usize] & !1;
@@ -303,6 +320,61 @@ mod tests {
             if a == 0x0800_0200 { Some(|_, args| u64::from(args[0].wrapping_mul(3))) } else { None }
         };
         Gba::new(rom, 0x0800_0000, ported)
+    }
+
+    /// Gives the stack that an interrupt would use now.
+    struct Stack;
+    impl crate::gba::Beside for Stack {
+        fn read(&self, m: &Gba, _: u32) -> Option<u32> { Some(m.sp & 0xffff) }
+        fn written(&mut self, _: &mut Gba, _: u32, _: u32, _: u32) {}
+        fn turn(&mut self, _: &mut Gba, _: bool) {}
+        fn begin(&mut self, _: &mut Gba) {}
+        fn interrupt(&mut self, _: &mut Gba) -> u16 { 0 }
+        fn served(&mut self, _: &mut Gba, _: u16) {}
+        fn save_in(&mut self, _: &[u8]) {}
+        fn save_out(&mut self) -> u32 { 0 }
+    }
+    #[test]
+    fn an_interrupt_leaves_the_stack_of_interpreted_code_alone() {
+        let mut rom = vec![0; 256];
+        // push {r4,lr}; ldrh r0,[r0]; pop {r4,pc}
+        for (i, h) in [0xb510u16, 0x8800, 0xbd10].iter().enumerate() { rom[i * 2..i * 2 + 2].copy_from_slice(&h.to_le_bytes()); }
+        let mut m = test_gba(rom);
+        let before = m.sp;
+        m.beside = Some(Box::new(Stack));
+        assert_eq!(run(&mut m, 0x0800_0001, &[0x0400_0006]) as u32, (before - 8) & 0xffff);
+        assert_eq!(m.sp, before);
+    }
+
+    #[test]
+    fn interpreted_code_takes_as_long_as_the_same_code_in_rust() {
+        // ldr r1,[pc,#4]; muls r1,r0; strh r1,[r2]; bx lr
+        const CODE: [u16; 4] = [0x4901, 0x4341, 0x8011, 0x4770];
+        let mut rom = vec![0; 256];
+        for (i, h) in CODE.iter().enumerate() { rom[i * 2..i * 2 + 2].copy_from_slice(&h.to_le_bytes()); }
+        rom[8] = 3;
+        for control in [0, 0x4317] {
+            let mut m = test_gba(rom.clone());
+            m.beside = Some(Box::new(Stack));
+            m.set_raw(0x0400_0204, control);
+            let begin = |m: &mut Gba| { m.clock.set(0); m.arm7_step(0x0800_0040, true, 0x4687, 0); };
+            begin(&mut m);
+            execute(&mut m, 0x0800_0001, &[500, 0, 0x0200_0000], crate::gba::in_lr);
+            let interpreted = m.clock.get();
+            assert_eq!(m.u16(0x0200_0000), 1500);
+            m.clock.set(0);
+            let mut n = test_gba(rom.clone());
+            n.beside = Some(Box::new(Stack));
+            n.set_raw(0x0400_0204, control);
+            begin(&mut n);
+            n.arm7_step(0x0800_0000, true, 0x4901, 0);
+            n.arm7_data(0x0800_0008, 4, true);
+            n.arm7_step(0x0800_0002, true, 0x4341, 3);
+            n.arm7_step(0x0800_0004, true, 0x8011, 0);
+            n.arm7_data(0x0200_0000, 2, false);
+            n.arm7_step(0x0800_0006, true, 0x4770, 0);
+            assert_eq!(interpreted, n.clock.get(), "{control:x}");
+        }
     }
 
     #[test]

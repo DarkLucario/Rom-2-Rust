@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 // Match only the exact dispatcher emitted by lift for a guarded block with
 // a common exit. The middle block may have a conditional back edge.
-pub(super) fn structured(body: &str) -> Option<String> {
+pub(crate) fn structured(body: &str) -> Option<String> {
     let (prefix, arms) = body
         .split_once("    let mut at = 0;\n    loop {\n        match at {\n            0 => {\n")?;
     let (head, arms) = arms.split_once("\n            }\n            1 => {\n")?;

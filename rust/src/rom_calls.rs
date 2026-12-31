@@ -18,7 +18,7 @@ use crate::common::{Res, any_text, ending, plain, stem, tail, write_plain, write
 use crate::leash::{Out, Problem, Program as Run};
 use crate::lift::{self, Known, Program};
 use crate::source::re;
-use crate::{cmd, common, compare, json as python, leash, packed, roms};
+use crate::{cmd, common, compare, json as python, leash, packed, psp_calls, roms};
 
 /// Functions that one recorder does, one after the other.
 const PIECE: usize = 12;
@@ -29,8 +29,13 @@ pub const BIOS: [(u32, &str); 23] = [(0, "SoftReset"), (1, "RegisterRamReset"), 
 pub const SYSTEM: &str = include_str!("../texts/rom_system.txt");
 /// Raise this after every repair that can help ROM cards that were set aside (record.c, gba.rs, lift.rs, the Ghidra scripts): they get another turn by themselves.
 /// Finished cards stay as they are.
-pub const RECORDER: u32 = 56;
+pub const RECORDER: u32 = 58;
 pub const TIMING: u32 = 1;
+
+/// The number that counts for the cards of this program.
+pub fn recorder(data: &Value) -> u32 {
+    if psp_calls::is_psp(data) { psp_calls::RECORDER } else { RECORDER }
+}
 
 /// What is known of one function of the ROM.
 #[derive(Clone, Debug, Default)]
@@ -354,7 +359,8 @@ fn read_functions(files: &[PathBuf; 3], overlays: &lift::Overlays) -> Res<Functi
             some
         };
         let arguments = if arguments == "-" { vec![] } else { arguments.split(',').map(parts).collect() };
-        out.insert(address, Function { name: name.into(), address, thumb: mode == "T", ranges: OVERLAY.replace_all(ranges, "").into(), arguments, result: size, c: brackets(&text), overlays: roms::overlay_of(address).into_iter().collect(), ..Default::default() });
+        out.insert(address, Function { name: name.replace("::", "__"), address, // `switchdataD_ov021::021d0e58` is no name in Rust
+            thumb: mode == "T", ranges: OVERLAY.replace_all(ranges, "").into(), arguments, result: size, c: brackets(&if name.contains("::") { text.replace(name, &name.replace("::", "__")) } else { text }), overlays: roms::overlay_of(address).into_iter().collect(), ..Default::default() });
     }
     for row in any_text(&files[2])?.lines() {
         let [at, name, place, size, kind] = row.split('\t').collect::<Vec<_>>()[..] else { return Err(short(row)) };
@@ -712,6 +718,7 @@ fn rust_test(name: &str, krate: &str, module: &str, rom: &Path, base: u32, mine:
 
 /// Cards of a GBA or DS ROM can be compared with the ROM itself.
 pub fn from_rom(data: &Value, c: &Value) -> bool {
+    if c["recovered"] == true && psp_calls::is_psp(data) { return true }
     c["recovered"] == true && [".gba", ".agb", ".nds"].contains(&ending(Path::new(text(data, "source"))).as_str()) && Path::new(text(data, "root")).join("memory.tsv").is_file()
 }
 
@@ -846,6 +853,7 @@ fn records() -> Res<tempfile::TempDir> {
 
 /// Makes the records, the test and the stub of one card in `kept`. Returns {"compared", "not_compared", ...}.
 pub fn build(dest: &Path, data: &mut Value, c: &Value, project: &Path, kept: &Path) -> Res<Value> {
+    if psp_calls::is_psp(data) { return psp_calls::build(data, c, project, kept) }
     let (whole, tmp, names) = (whole(dest, data)?, records()?, strs(c, "defines"));
     let todo: Vec<u64> = whole.known.values().filter(|f| names.contains(&f.name) && f.odd().is_none()).map(|f| f.address).collect();
     let done = if todo.is_empty() { IndexMap::new() } else { record(&whole.rom, whole.base, &whole.known, &todo, tmp.path(), &whole.snapshot, RUNS, &|| false)? };
@@ -854,6 +862,7 @@ pub fn build(dest: &Path, data: &mut Value, c: &Value, project: &Path, kept: &Pa
 
 /// The same for many cards: the recorders get the functions of all of them at once, so the processor is never idle between two cards. Nothing in the project changes.
 pub fn several(dest: &Path, data: &mut Value, todo: &[Value], project: &Path, over: &(dyn Fn() -> bool + Sync)) -> Res<IndexMap<String, Value>> {
+    if psp_calls::is_psp(data) { return psp_calls::several(dest, data, todo, project, over) }
     let (whole, tmp) = (whole(dest, data)?, records()?);
     let names: HashSet<String> = todo.iter().flat_map(|c| strs(c, "defines")).collect();
     let wanted: Vec<u64> = whole.known.values().filter(|f| names.contains(&f.name) && f.odd().is_none()).map(|f| f.address).collect();
@@ -922,7 +931,7 @@ fn write(c: &Value, project: &Path, kept: &Path, whole: &Whole, done: &IndexMap<
     let coverage = (!good.is_empty()).then(|| 100 * reached.iter().map(|r| r.reached).sum::<u64>() / reached.iter().map(|r| r.all).sum::<u64>().max(1));
     let compared: Vec<&str> = good.iter().map(|f| f.name.as_str()).collect();
     Ok(json!({"compared": compared, "not_compared": apart, "must": {}, "exports": compared.iter().map(|n| (*n, *n)).collect::<IndexMap<_, _>>(), "kit": compare::KIT, "ask": compare::ASK, "rom": true,
-        "timing": TIMING, "addresses": good.iter().map(|f| f.address).collect::<Vec<_>>(), "coverage": coverage, "low": low}))
+        "recorder": RECORDER, "timing": TIMING, "addresses": good.iter().map(|f| f.address).collect::<Vec<_>>(), "coverage": coverage, "low": low}))
 }
 
 type Kept = (PathBuf, SystemTime, Program);
@@ -966,6 +975,7 @@ impl Drop for Exact {
 /// Give hardware literals a name without changing their width or value.
 #[path = "readable.rs"]
 mod readability;
+pub(crate) use readability::structured;
 
 pub fn readable(f: &Function, body: &str) -> String {
     let structured = readability::structured(body);
@@ -1053,6 +1063,7 @@ fn survey(rom: &Path, base: u32, known: &mut Functions, snapshot: &str, which: i
 }
 
 pub fn write_calls(data: &Value, project: &Path) -> Res<()> {
+    if psp_calls::is_psp(data) { return Ok(()) } // those ports call by address, through m
     let folder = PathBuf::from(text(data, "root"));
     let mut known = functions(&folder)?;
     for (a, bits) in data["hidden"].as_object().into_iter().flatten() {
@@ -1064,6 +1075,15 @@ pub fn write_calls(data: &Value, project: &Path) -> Res<()> {
     let ported: BTreeMap<u64, String> = mine.flat_map(|(cid, v)| crate::cards::list(v, "addresses").iter().filter_map(|a| Some((a.as_u64()?, module_of(cid))))).collect();
     let alt = (|| {
         let source = Path::new(text(data, "source"));
+        if is_nds(source) { // what `whole` has read and written is used again: a DS game has hundreds of MB of it
+            let program = common::resolve(folder.parent()?).ok()?.join(DATA).join("program".to_owned() + IMAGE);
+            let mut there = parts(&std::fs::read(&program).ok()?);
+            for n in lift::overlays(&folder).into_keys() {
+                there.extend(parts(&std::fs::read(overlay_file(&program, n)).ok()?).into_iter().filter_map(|(at, body)| Some((roms::overlay_number(n, at as u64)? as u32, body))));
+            }
+            let mut exact = Exact::of(&folder).ok()?;
+            return Some(lift::alternate_entries(exact.get()?, &for_lift(&known), &ported, &lift::reader_of(there)));
+        }
         let rom = common::resolve(source).ok()?;
         let bytes = std::fs::read(&rom).ok()?;
         let base = roms::gba(&bytes, "").ok()?.base;
