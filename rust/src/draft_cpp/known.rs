@@ -376,6 +376,27 @@ pub fn offset_of<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<String, String> {
     Ok(format!("(({}) as u64)", sum.join(" + ")))
 }
 
+/// `((Room *) 0)->door`, the older way to ask where a field stands. Rust never looks behind an empty pointer.
+pub fn offset_from_nothing<'a>(place: N<'a>, ctx: &Ctx<'a>) -> Option<String> {
+    let (mut at, mut steps) = (super::expr::bare(place), Vec::new());
+    while at.kind == "MemberExpr" {
+        let base = super::expr::bare(*at.inner().first()?);
+        let id = at.decl_id;
+        let (name, owner) = (&ctx.known.fields.get(id)?.name, ctx.known.records.values().flatten().find(|r| r.1.inner().iter().any(|f| f.id == id))?.1);
+        steps.push(format!("std::mem::offset_of!({}, {name})", ctx.known.places.class(owner.id)?.path));
+        if at.arrow {
+            let zero = base.kind.ends_with("CastExpr") && crate::ast::walk(base).last().is_some_and(|z| z.kind == "IntegerLiteral" && z.value == Some("0"))
+                && crate::ast::walk(base).all(|k| k.kind.ends_with("CastExpr") || matches!(k.kind, "ParenExpr" | "IntegerLiteral"));
+            if !zero {
+                return None;
+            }
+            return Some(format!("({})", steps.join(" + ")));
+        }
+        at = base;
+    }
+    None
+}
+
 /// True for a field of the record or of an unnamed record in it.
 fn has_field(record: N<'_>, field: &str) -> bool {
     record.inner().iter().any(|k| (matches!(k.kind, "FieldDecl" | "IndirectFieldDecl")) && k.name() == field)

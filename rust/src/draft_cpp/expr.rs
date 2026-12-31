@@ -967,6 +967,9 @@ pub fn draft_expr<'a>(node: N<'a>, ctx: &mut Ctx<'a>) -> Result<String, String> 
             if node.opcode == "!" && node.plain_type() == "int" {
                 return Ok(format!("!({})", self::truth(inner, ctx)?));
             }
+            if node.opcode == "&" && let Some(at) = known::offset_from_nothing(*inner, ctx) {
+                return Ok(format!("({at} as usize as {})", types::map_cpp_type(node.plain_type(), ctx)));
+            }
             let x = draft_expr(inner, ctx)?;
             match node.opcode {
                 "++" | "--" => Ok(step(node, inner, &x, true, ctx)),

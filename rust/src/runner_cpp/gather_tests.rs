@@ -343,10 +343,11 @@ static Kind kind(u32 n) { return n > 6 ? WIDE : SMALL; }
 typedef struct { void (*stop)(void); u32 n; } Hooks;
 static Hooks hooks = { abort, 3 };
 static int with(void* add, void const* a, void const* b) { u32 x = *(const u32*)a + *(u32*)add, y = *(const u32*)b; return x < y ? -1 : x > y; }
+u32 places(u32 n) { return (u32)((size_t) & ((Room *) 0) -> next) + (u32)(size_t)&((Both*)0)->acknowledge.all * 100 + n; }
 u32 chosen(u32 n) { u32 all[3] = {n % 7, 5, n % 3}, add = 0; Kind k = n & 1 ? WIDE : (Kind)0; qsort_s(all, 3, sizeof(u32), n > 4 ? with : order, &add); return all[0] + all[1] * 10 + all[2] * 100 + (k && n > 2 ? 1000 : 0) + (hooks.stop ? hooks.n : 0) * 10000; }
 u32 kinds(u32 n) { u8 all[4] = {5, 6, 7, 8}, got; const u8* at = all; step_on(&at, &got); Kind k = kind(n); _Bool yes = n & 2; u32 r = got + *at * 10 + k * 100 + yes; switch (n) { case (1 << 1) | (0 & 1): r += 1; break; case ((3u) + 1): r += 2; break; case WIDE + 5: r += 3; } return r + pick(n > 3 ? &order : order, n, 7) * 1000; }
 u32 literals(u32 n) { u32 r = length(&(Buffer){n, "abc"}, 3); Buffer all[2] = {{1, "x"}, {0}}; r += length(&all[1], 2) + length(all, 4); u8* p = malloc(n + 1); if (!p) return 0; memset(p, (int)n, n + 1); r += p[n / 2]; free(p); return r; }
-"#, &["asks", "rooms", "unions", "labels", "literals", "kinds", "chosen"]);
+"#, &["asks", "rooms", "unions", "labels", "literals", "kinds", "chosen", "places"]);
 }
 
 /// Tables of instructions as an emulator makes them: from lists of types, some of them inside a class that is a version itself.

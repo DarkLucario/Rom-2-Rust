@@ -451,6 +451,7 @@ fn methods(text: &str) -> Vec<(String, String)> {
 }
 
 /// A table of virtual methods names all of them, also one that no file of the project gives a body. That one stops when it is called.
+/// The call stays beside it as a comment: the file that has the method may only be missing in this round.
 fn undefined(text: &str, known: &BTreeSet<(String, String)>) -> Option<String> {
     let mut out = String::with_capacity(text.len());
     let (mut from, mut changed) = (0, false);
@@ -458,7 +459,8 @@ fn undefined(text: &str, known: &BTreeSet<(String, String)>) -> Option<String> {
         let Some(end) = text[i..].find(" } } call }").map(|e| e + i) else { break };
         let open = "{ unsafe { ";
         let Some(body) = text[i..end].rfind(open).map(|b| b + i + open.len()) else { break };
-        let does = &text[body..end];
+        let was = &text[body..end];
+        let does = was.split_once(" /* ").filter(|w| w.0.ends_with(": no file defines it\")")).and_then(|w| w.1.strip_suffix(" */")).unwrap_or(was);
         // `(*(at as *mut Class)).method(__a0)`
         let gone = does.starts_with("(*(").then(|| does.split_once(")).")).flatten().and_then(|(object, call)| {
             let class = object.rsplit_once(" as *mut ")?.1;
@@ -467,10 +469,9 @@ fn undefined(text: &str, known: &BTreeSet<(String, String)>) -> Option<String> {
             (class.chars().all(|c| c.is_alphanumeric() || c == '_') && !known.contains(&(class.to_owned(), method.to_owned()))).then(|| format!("{class}::{method}"))
         });
         out.push_str(&text[from..body]);
-        match gone {
-            Some(name) => { out.push_str(&format!("unimplemented!(\"{name}: no file defines it\")")); changed = true; }
-            None => out.push_str(does),
-        }
+        let now = gone.map_or_else(|| does.to_owned(), |name| format!("unimplemented!(\"{name}: no file defines it\") /* {does} */"));
+        changed |= now != was;
+        out.push_str(&now);
         from = end;
     }
     out.push_str(&text[from..]);
@@ -482,8 +483,11 @@ fn tables_stop_where_no_file_has_the_method() {
     let text = "impl A {\n    pub fn Run(&mut self) {}\n}\nRun: { unsafe fn call(at: *mut A) { unsafe { (*(at as *mut A)).Run() } } call }, Get: { unsafe fn call(at: *mut A, __a0: bool) -> u32 { unsafe { (*(at as *mut A)).Get(__a0) } } call }, }";
     let known = methods(text).into_iter().collect();
     let new = undefined(text, &known).unwrap();
-    assert!(new.contains("(*(at as *mut A)).Run() } } call }") && new.contains("-> u32 { unsafe { unimplemented!(\"A::Get: no file defines it\") } } call }"), "{new}");
+    assert!(new.contains("(*(at as *mut A)).Run() } } call }") && new.contains("-> u32 { unsafe { unimplemented!(\"A::Get: no file defines it\") /* (*(at as *mut A)).Get(__a0) */ } } call }"), "{new}");
     assert!(undefined(&new, &known).is_none());
+    // The file with the method is back.
+    let both = methods(&text.replace("Run(&mut self) {}\n", "Run(&mut self) {}\n    pub fn Get(&mut self) {}\n")).into_iter().collect();
+    assert_eq!(undefined(&new, &both).as_deref(), Some(text));
 }
 
 /// A name with nothing in the place of each number that stands for itself.
